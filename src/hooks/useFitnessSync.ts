@@ -11,8 +11,12 @@ import {
   sanitizeSessionLog
 } from '../utils/fitnessCalculations';
 import {
-  getDeletedIdsTracker,
+  readDeletedIdsTracker,
+  flushPendingInMemoryTombstones,
+  hasTombstonePersistenceFailure,
+  getTombstonePersistenceError,
   removeDeletedId,
+  removeDeletedWeightDate,
   clearDeletedIdsTracker,
   filterTombstonesExcludingSnapshot,
   resolveLocalCloudRecord,
@@ -34,6 +38,7 @@ import {
   saveWorkoutsBatch,
   saveLogsBatch,
   saveAppState,
+  deleteBodyWeightFields,
   deleteExerciseDefinition,
   deleteWorkout,
   deleteLog,
@@ -354,10 +359,28 @@ export function useFitnessSync({
         ? { uid, generation: currentGen, record: pendingReconciliation }
         : null;
 
-      // 0. Purge offline deleted items for this UID (excluding pending restored snapshot items)
-      const rawDeletedTracker = getDeletedIdsTracker(uid);
+      // 0. Purge offline deleted items for this UID (excluding pending restored snapshot items).
+      // Abort cloud reconciliation before touching cloud/local state if tombstone state is unavailable or invalid.
+      const flushBeforeSync = flushPendingInMemoryTombstones(uid);
+      if (!flushBeforeSync.success) {
+        const abortMsg = `Aborted background sync: failed to persist pending deletion tombstones (${flushBeforeSync.error || 'storage unavailable'}).`;
+        setDomainSyncOverride({ status: 'failed', error: abortMsg });
+        throw new Error(abortMsg);
+      }
+      const rawTrackerRead = readDeletedIdsTracker(uid);
+      if (!rawTrackerRead.ok) {
+        const abortMsg = `Aborted background sync: deletion tombstone state is unavailable or corrupt (${rawTrackerRead.error}).`;
+        setDomainSyncOverride({ status: 'failed', error: abortMsg });
+        throw new Error(abortMsg);
+      }
+      if (hasTombstonePersistenceFailure(uid)) {
+        const abortMsg = getTombstonePersistenceError(uid) || 'Aborted background sync: unresolved tombstone persistence failure.';
+        setDomainSyncOverride({ status: 'failed', error: abortMsg });
+        throw new Error(abortMsg);
+      }
+
       const deletedTracker = filterTombstonesExcludingSnapshot(
-        rawDeletedTracker,
+        rawTrackerRead.tracker,
         pendingReconciliation?.snapshot
       );
       const purgedDefs = new Set<string>();
@@ -425,14 +448,34 @@ export function useFitnessSync({
         ? { uid, generation: currentGen, record: pendingReconciliation }
         : null;
 
+      if (pendingReconciliation || hasPendingReconciliationForUidRef.current?.(uid)) {
+        // Pending backup restore/import reconciliation is active for this UID:
+        // preserve local restored state intact and do not merge pre-restore cloud data over it.
+        if (!isStale()) {
+          dispatchSync({ type: 'SYNC_SUCCEEDED', uid, generation: currentGen, timestamp: Date.now() });
+        }
+        return;
+      }
+
+      const refreshedTrackerRead = readDeletedIdsTracker(uid);
+      if (!refreshedTrackerRead.ok || hasTombstonePersistenceFailure(uid)) {
+        const abortMsg =
+          (!refreshedTrackerRead.ok ? refreshedTrackerRead.error : null) ||
+          getTombstonePersistenceError(uid) ||
+          'Aborted cloud reconciliation: tombstone tracker became unreadable or invalid.';
+        setDomainSyncOverride({ status: 'failed', error: abortMsg });
+        throw new Error(abortMsg);
+      }
+
       const baseActiveTracker = filterTombstonesExcludingSnapshot(
-        getDeletedIdsTracker(uid),
+        refreshedTrackerRead.tracker,
         pendingReconciliation?.snapshot
       );
       const activeTracker = {
         defs: Array.from(new Set([...baseActiveTracker.defs, ...purgedDefs])),
         workouts: Array.from(new Set([...baseActiveTracker.workouts, ...purgedWorkouts])),
-        logs: Array.from(new Set([...baseActiveTracker.logs, ...purgedLogs]))
+        logs: Array.from(new Set([...baseActiveTracker.logs, ...purgedLogs])),
+        weightDates: baseActiveTracker.weightDates || {}
       };
       const cloudDefs = rawCloudDefs.filter(d => !activeTracker.defs.includes(d.id));
       const cloudWorkouts = rawCloudWorkouts.filter(w => !activeTracker.workouts.includes(w.id));
@@ -443,20 +486,28 @@ export function useFitnessSync({
         }
       });
 
-      if (pendingReconciliation || hasPendingReconciliationForUidRef.current?.(uid)) {
-        // Pending backup restore/import reconciliation is active for this UID:
-        // preserve local restored state intact and do not merge pre-restore cloud data over it.
-        if (!isStale()) {
-          dispatchSync({ type: 'SYNC_SUCCEEDED', uid, generation: currentGen, timestamp: Date.now() });
-        }
-        return;
-      }
-
-      // 1. Deterministic App State Sync
-      const { merged: mergedState, needsUpload: stateNeedsUpload } = mergeAppState(appStateRef.current, cloudState);
+      // 1. Deterministic App State Sync (including individual deleted weight dates)
+      const {
+        merged: mergedState,
+        needsUpload: stateNeedsUpload,
+        deletedWeightDatesToSync,
+        clearedWeightTombstones
+      } = mergeAppState(appStateRef.current, cloudState, activeTracker.weightDates);
       if (stateNeedsUpload) {
         if (isStale()) return;
         await saveAppState(uid, mergedState, true);
+      }
+      if (deletedWeightDatesToSync.length > 0) {
+        if (isStale()) return;
+        await deleteBodyWeightFields(uid, deletedWeightDatesToSync, mergedState.updatedAt || Date.now());
+        deletedWeightDatesToSync.forEach(date => {
+          removeDeletedWeightDate(date, uid);
+        });
+      }
+      if (clearedWeightTombstones.length > 0) {
+        clearedWeightTombstones.forEach(date => {
+          removeDeletedWeightDate(date, uid);
+        });
       }
 
       // 2. Deterministic Defs Sync
@@ -604,17 +655,37 @@ export function useFitnessSync({
 
     executeWithRetry();
 
+    const readActiveTombstonesOrPause = () => {
+      if (hasTombstonePersistenceFailure(user.uid)) {
+        setDomainSyncStatus('failed');
+        setDomainSyncError(
+          getTombstonePersistenceError(user.uid) ||
+          'Deletion tombstone state is unavailable; cloud sync is paused to prevent deleted records from reappearing.'
+        );
+        return null;
+      }
+      const res = readDeletedIdsTracker(user.uid);
+      if (!res.ok) {
+        setDomainSyncStatus('failed');
+        setDomainSyncError(res.error);
+        return null;
+      }
+      const cachedPending = pendingReconciliationRef.current;
+      return filterTombstonesExcludingSnapshot(
+        res.tracker,
+        cachedPending?.uid === user.uid ? cachedPending.record.snapshot : undefined
+      );
+    };
+
     const unsubDefs = subscribeExerciseDefinitions(
       user.uid,
       (changes) => {
         if (!isListenerValid() || isPendingReconcileActive(user.uid)) return;
+        const activeTracker = readActiveTombstonesOrPause();
+        if (!activeTracker) return;
         let hasChanges = false;
         const current = [...exerciseDefsRef.current];
-        const cachedPending = pendingReconciliationRef.current;
-        const tombstones = filterTombstonesExcludingSnapshot(
-          getDeletedIdsTracker(user.uid),
-          cachedPending?.uid === user.uid ? cachedPending.record.snapshot : undefined
-        ).defs;
+        const tombstones = activeTracker.defs;
         changes.forEach(change => {
           const id = change.doc.id;
           const isTombstoned = tombstones.includes(id);
@@ -670,13 +741,11 @@ export function useFitnessSync({
       user.uid,
       (changes) => {
         if (!isListenerValid() || isPendingReconcileActive(user.uid)) return;
+        const activeTracker = readActiveTombstonesOrPause();
+        if (!activeTracker) return;
         let hasChanges = false;
         const current = [...workoutsRef.current];
-        const cachedPending = pendingReconciliationRef.current;
-        const tombstones = filterTombstonesExcludingSnapshot(
-          getDeletedIdsTracker(user.uid),
-          cachedPending?.uid === user.uid ? cachedPending.record.snapshot : undefined
-        ).workouts;
+        const tombstones = activeTracker.workouts;
         changes.forEach(change => {
           const id = change.doc.id;
           const isTombstoned = tombstones.includes(id);
@@ -732,13 +801,11 @@ export function useFitnessSync({
       user.uid,
       (changes) => {
         if (!isListenerValid() || isPendingReconcileActive(user.uid)) return;
+        const activeTracker = readActiveTombstonesOrPause();
+        if (!activeTracker) return;
         let hasChanges = false;
         const current = { ...logsRef.current };
-        const cachedPending = pendingReconciliationRef.current;
-        const tombstones = filterTombstonesExcludingSnapshot(
-          getDeletedIdsTracker(user.uid),
-          cachedPending?.uid === user.uid ? cachedPending.record.snapshot : undefined
-        ).logs;
+        const tombstones = activeTracker.logs;
         changes.forEach(change => {
           const id = change.doc.id;
           const isTombstoned = tombstones.includes(id);
@@ -789,8 +856,10 @@ export function useFitnessSync({
       (cloudState, hasPendingWrites) => {
         if (!isListenerValid() || isPendingReconcileActive(user.uid)) return;
         if (!hasPendingWrites && cloudState) {
+          const activeTracker = readActiveTombstonesOrPause();
+          if (!activeTracker) return;
           const localState = appStateRef.current;
-          const { merged } = mergeAppState(localState, cloudState);
+          const { merged } = mergeAppState(localState, cloudState, activeTracker.weightDates || {});
           if (JSON.stringify(localState) !== JSON.stringify(merged)) {
             try {
               const commitResult = commitFitnessSnapshot({ appState: merged });

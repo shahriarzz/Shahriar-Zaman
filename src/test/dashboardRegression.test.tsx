@@ -808,14 +808,37 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
         expect(document.body.querySelector('[role="dialog"]')).toBeNull();
       });
 
-      // KPI drill-down triggers Analytics sections
-      (container.querySelector('button[aria-label="View Scheduled Streak consistency in Analytics"]') as HTMLButtonElement).click();
+      // KPI drill-down triggers Analytics sections (accessible name preserves visible value+unit and action context)
+      const findKpiButtonByAccessibleText = (expectedPhrase: string) => {
+        return Array.from(container.querySelectorAll('button')).find((btn) => {
+          const labelledBy = btn.getAttribute('aria-labelledby');
+          if (!labelledBy) return false;
+          const accName = labelledBy
+            .split(/\s+/)
+            .map((id) => document.getElementById(id)?.textContent || '')
+            .join(' ')
+            .replace(/\s+/g, ' ');
+          return accName.includes(expectedPhrase);
+        }) as HTMLButtonElement;
+      };
+
+      const streakBtn = findKpiButtonByAccessibleText('View Scheduled Streak consistency in Analytics');
+      expect(streakBtn).toBeTruthy();
+      expect(streakBtn.textContent).toContain('4');
+      expect(streakBtn.textContent).toContain('sessions');
+      streakBtn.click();
       expect(mockOnNavigateToAnalytics).toHaveBeenCalledWith('consistency');
 
-      (container.querySelector('button[aria-label="View Training Frequency cadence in Analytics"]') as HTMLButtonElement).click();
+      const freqBtn = findKpiButtonByAccessibleText('View Training Frequency cadence in Analytics');
+      expect(freqBtn).toBeTruthy();
+      expect(freqBtn.textContent).toContain('4.2');
+      expect(freqBtn.textContent).toContain('/ week');
+      freqBtn.click();
       expect(mockOnNavigateToAnalytics).toHaveBeenCalledWith('frequency');
 
-      (container.querySelector('button[aria-label="View Strength Progress chart in Analytics"]') as HTMLButtonElement).click();
+      const strengthBtn = findKpiButtonByAccessibleText('View Strength Progress chart in Analytics');
+      expect(strengthBtn).toBeTruthy();
+      strengthBtn.click();
       expect(mockOnNavigateToAnalytics).toHaveBeenCalledWith('strength');
     });
 

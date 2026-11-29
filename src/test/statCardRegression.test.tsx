@@ -906,11 +906,30 @@ describe('StatCard Architecture & Display Regression Suite', () => {
         );
       });
 
+      const resolveAccessibleName = (btn: Element | null): string => {
+        if (!btn) return '';
+        const labelledBy = btn.getAttribute('aria-labelledby');
+        if (labelledBy) {
+          return labelledBy
+            .split(/\s+/)
+            .map((id) => document.getElementById(id)?.textContent || '')
+            .join(' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        }
+        return (btn.getAttribute('aria-label') || btn.textContent || '').replace(/\s+/g, ' ').trim();
+      };
+
       const infoBtn = container!.querySelector('button[aria-label="Explain Strength Progress"]') as HTMLButtonElement;
-      const detailBtn = container!.querySelector('button[aria-label="View Strength Progress chart in Analytics"]') as HTMLButtonElement;
+      const detailBtn = Array.from(container!.querySelectorAll('button')).find((b) =>
+        resolveAccessibleName(b).includes('View Strength Progress chart in Analytics')
+      ) as HTMLButtonElement;
 
       expect(infoBtn).toBeTruthy();
       expect(detailBtn).toBeTruthy();
+      expect(detailBtn.hasAttribute('aria-label')).toBe(false);
+      expect(detailBtn.getAttribute('aria-labelledby')).toBeTruthy();
+      expect(resolveAccessibleName(detailBtn)).toContain('+3.5 %');
       expect(infoBtn.getAttribute('aria-haspopup')).toBe('dialog');
       expect(infoBtn.getAttribute('aria-expanded')).toBe('false');
       // Never nest interactive buttons inside each other
@@ -963,6 +982,56 @@ describe('StatCard Architecture & Display Regression Suite', () => {
       expect(document.body.querySelector('[role="dialog"]')).toBeNull();
       expect(infoBtn.getAttribute('aria-expanded')).toBe('false');
       expect(document.activeElement).toBe(infoBtn);
+    });
+
+    it('includes visible numeric value and unit in detailAction button accessible name (WCAG 2.5.3)', () => {
+      const resolveAccessibleName = (btn: Element): string => {
+        const labelledBy = btn.getAttribute('aria-labelledby');
+        if (!labelledBy) return btn.getAttribute('aria-label') || '';
+        return labelledBy
+          .split(/\s+/)
+          .map((id) => document.getElementById(id)?.textContent || '')
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+      };
+
+      act(() => {
+        root!.render(
+          <div>
+            <StatCard
+              label="Scheduled Streak"
+              value={3}
+              unit="sessions"
+              detailAction={{
+                label: 'View Scheduled Streak consistency in Analytics',
+                onClick: vi.fn(),
+              }}
+            />
+            <StatCard
+              label="Training Frequency"
+              value={2.5}
+              formatValue={(v) => v.toFixed(1)}
+              unit="/ week"
+              detailAction={{
+                label: 'View Training Frequency cadence in Analytics',
+                onClick: vi.fn(),
+              }}
+            />
+          </div>
+        );
+      });
+
+      const buttons = Array.from(container!.querySelectorAll('button'));
+      expect(buttons).toHaveLength(2);
+
+      const streakName = resolveAccessibleName(buttons[0]);
+      expect(streakName).toContain('3 sessions');
+      expect(streakName).toContain('View Scheduled Streak consistency in Analytics');
+
+      const freqName = resolveAccessibleName(buttons[1]);
+      expect(freqName).toContain('2.5 / week');
+      expect(freqName).toContain('View Training Frequency cadence in Analytics');
     });
   });
 });

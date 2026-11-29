@@ -1,7 +1,12 @@
 import { Workout, SessionLog, AppState, WorkoutExercise, ExerciseDefinition, CURRENT_SCHEMA_VERSION } from '../types/fitness';
 import { INITIAL_WORKOUTS, INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
 import { dk, generateId } from './fitnessHelpers';
-import { sanitizeSessionLog, isValidCalendarDate } from './fitnessCalculations';
+import {
+  sanitizeSessionLog,
+  isValidCalendarDate,
+  parseStrictBoolean,
+  sanitizeWorkoutSetCount
+} from './fitnessCalculations';
 import {
   SafeStorageError,
   probeLocalStorageWritable,
@@ -44,7 +49,7 @@ export function canonicalizeWorkoutExercise(
 
   return {
     exerciseDefinitionId: defId,
-    sets: typeof rawEx.sets === 'number' && rawEx.sets > 0 ? rawEx.sets : 3,
+    sets: sanitizeWorkoutSetCount(rawEx.sets, 3),
     reps: String(rawEx.reps || '10–12'),
     rest: String(rawEx.rest || '90s'),
     note: String(rawEx.note || ''),
@@ -149,14 +154,18 @@ export function migrateV1ToV2(raw: {
   if (raw.rawState && typeof raw.rawState === 'object') {
     const rawCycleStart = raw.rawState.cycleStart;
     const cycleStart = isValidCalendarDate(rawCycleStart) ? rawCycleStart : dk();
-    let weightLog: Record<string, number | { weight: number; updatedAt: number }> = {};
+    let weightLog: Record<string, number | { weight: number; updatedAt?: number }> = {};
 
     if (raw.rawState.weightLog && typeof raw.rawState.weightLog === 'object') {
       weightLog = { ...raw.rawState.weightLog };
     } else if (Array.isArray(raw.rawState.bodyWeightLogs)) {
       raw.rawState.bodyWeightLogs.forEach((entry: any) => {
         if (entry && entry.date && typeof entry.weightKg === 'number') {
-          weightLog[entry.date] = { weight: entry.weightKg, updatedAt: Number(entry.timestamp) || 0 };
+          const hasValidTs =
+            typeof entry.timestamp === 'number' && Number.isFinite(entry.timestamp) && entry.timestamp >= 0;
+          weightLog[entry.date] = hasValidTs
+            ? { weight: entry.weightKg, updatedAt: Math.floor(entry.timestamp) }
+            : { weight: entry.weightKg };
         }
       });
     }
@@ -268,7 +277,7 @@ export function validateAndSanitizeFitnessData(parsed: any): {
       exercises: sanitizedExercises,
       cardio: w.cardio ?? null,
       cycleDay: typeof w.cycleDay === 'number' ? w.cycleDay : null,
-      isCore: Boolean(w.isCore),
+      isCore: parseStrictBoolean(w.isCore),
       restNotes: Array.isArray(w.restNotes) ? w.restNotes : []
     };
   });

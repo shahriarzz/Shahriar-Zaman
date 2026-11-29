@@ -2,7 +2,12 @@ import React, { useCallback, useMemo } from 'react';
 import { User } from 'firebase/auth';
 import { Workout, WorkoutExercise, SessionLog, AppState } from '../types/fitness';
 import { extractExerciseDefinitionsFromWorkouts } from '../utils/fitnessMigration';
-import { trackDeletedId, removeDeletedId } from '../utils/fitnessSyncHelpers';
+import {
+  trackDeletedId,
+  removeDeletedId,
+  hasTombstonePersistenceFailure,
+  getTombstonePersistenceError
+} from '../utils/fitnessSyncHelpers';
 import { saveWorkout, saveWorkoutsBatch, deleteWorkout as deleteWorkoutFirestore } from '../services/fitnessFirestore';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrorHandler';
 import { FitnessDatabaseSnapshot } from './useFitnessData';
@@ -239,17 +244,25 @@ export function useFitnessWorkouts({
     if (!commitRes || commitRes.success !== true) {
       throw new Error("Local snapshot commit did not report success when deleting workout.");
     }
-    trackDeletedId('workouts', workoutId, user?.uid);
+    const tombRes = trackDeletedId('workouts', workoutId, user?.uid);
 
     if (user) {
       try {
         await deleteWorkoutFirestore(user.uid, workoutId);
         removeDeletedId('workouts', workoutId, user.uid);
+        if (!tombRes.success && hasTombstonePersistenceFailure(user.uid)) {
+          setSyncStatus('failed');
+          setSyncError(getTombstonePersistenceError(user.uid) || 'Deletion marker storage is unavailable.');
+        }
       } catch (e) {
         console.error("Failed to delete workout from cloud", e);
         handleFirestoreError(e, OperationType.DELETE, `users/${user.uid}/workouts/${workoutId}`);
         setSyncStatus('failed');
-        setSyncError("Deleted workout locally, but cloud sync failed.");
+        setSyncError(
+          tombRes.success
+            ? "Deleted workout locally, but cloud sync failed."
+            : "Deleted workout locally, but failed to save deletion marker for cloud sync. Cloud sync is paused to prevent deleted records from reappearing."
+        );
       }
     }
   }, [user, workoutsRef, commitFitnessSnapshot, setSyncStatus, setSyncError]);

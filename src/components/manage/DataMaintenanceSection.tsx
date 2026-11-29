@@ -16,6 +16,7 @@ import { useFitness } from '../../context/FitnessContext';
 import { useConfirm } from '../../context/ConfirmContext';
 import { SessionLog } from '../../types/fitness';
 import { INITIAL_WORKOUTS } from '../../types/initialData';
+import { isCompletedSession } from '../../utils/fitnessCalculations';
 import { haptics } from '../../utils/haptics';
 import {
   Section,
@@ -89,7 +90,7 @@ export const DataMaintenanceSection: React.FC = () => {
   const dataHealthInfo = useMemo(() => {
     const totalWorkouts = workouts.length;
     const totalExercises = (exerciseDefinitions || []).length;
-    const completedSessions = (Object.values(logs || {}) as SessionLog[]).filter(l => Boolean(l?.complete)).length;
+    const completedSessions = (Object.values(logs || {}) as SessionLog[]).filter(l => isCompletedSession(l)).length;
     return `${totalWorkouts} Workouts · ${totalExercises} Exercises · ${completedSessions} Completed Sessions`;
   }, [workouts, exerciseDefinitions, logs]);
 

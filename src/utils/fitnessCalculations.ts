@@ -29,6 +29,32 @@ export function sanitizeTimestamp(raw: any, fallback: number = 0): number {
 }
 
 /**
+ * Strictly parses persisted boolean flags so stringified falsey values like "false" or "0"
+ * never coerce to true via Boolean(val).
+ */
+export function parseStrictBoolean(val: unknown): boolean {
+  return val === true;
+}
+
+/**
+ * Canonical integer set count sanitizer enforcing bounds [1, 50].
+ * Rejects booleans, non-finite numbers, negative/zero values, and unreasonable counts.
+ */
+export function sanitizeWorkoutSetCount(rawSets: unknown, fallback: number = 3): number {
+  if (typeof rawSets === 'boolean' || rawSets === null || rawSets === undefined) {
+    return fallback;
+  }
+  if (typeof rawSets === 'string' && rawSets.trim() === '') {
+    return fallback;
+  }
+  const num = typeof rawSets === 'number' ? rawSets : Number(String(rawSets).trim());
+  if (!Number.isFinite(num) || num < 1 || num > 50) {
+    return fallback;
+  }
+  return Math.floor(num);
+}
+
+/**
  * Standard date key formatter: YYYY-MM-DD
  */
 export function dk(d: Date = new Date()): string {
@@ -175,7 +201,7 @@ export function sanitizeSetLog(set: RawSetLog | null | undefined, fallbackId: st
 
   const parsedR = parseStrictReps(set?.reps, 0, 1000);
   const repsStr = parsedR !== null ? String(set?.reps).trim() : '';
-  const done = Boolean(set?.done ?? set?.completed);
+  const done = parseStrictBoolean(set?.done ?? set?.completed);
 
   return {
     id,
@@ -288,10 +314,7 @@ export function sanitizeWorkout(raw: any, fallbackId: string = ''): Workout {
   const rawExercises = Array.isArray(raw?.exercises) ? raw.exercises : [];
   const exercises: WorkoutExercise[] = rawExercises.map((e: any) => ({
     exerciseDefinitionId: String(e?.exerciseDefinitionId || e?.exerciseId || e?.id || '').trim(),
-    sets: (() => {
-      const numSets = Number(e?.sets);
-      return Number.isFinite(numSets) && numSets >= 1 && numSets <= 50 ? Math.floor(numSets) : 3;
-    })(),
+    sets: sanitizeWorkoutSetCount(e?.sets, 3),
     reps: String(e?.reps || '10–12').trim(),
     rest: String(e?.rest || '90s').trim(),
     note: String(e?.note || '').trim(),
@@ -323,7 +346,7 @@ export function sanitizeWorkout(raw: any, fallbackId: string = ''): Workout {
     exercises,
     cardio,
     cycleDay,
-    isCore: Boolean(raw?.isCore),
+    isCore: parseStrictBoolean(raw?.isCore),
     restNotes: Array.isArray(raw?.restNotes) ? raw.restNotes.map(String) : [],
     updatedAt: sanitizeTimestamp(raw?.updatedAt, 0)
   };
@@ -766,9 +789,11 @@ export function normalizeWeightEntry(
     return Number.isFinite(entry) ? { weight: entry, updatedAt: safeDefault } : null;
   }
   if (typeof entry === 'object' && typeof entry.weight === 'number' && Number.isFinite(entry.weight)) {
+    const hasValidEntryTimestamp =
+      typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt) && entry.updatedAt >= 0;
     return {
       weight: entry.weight,
-      updatedAt: entry.updatedAt !== undefined ? sanitizeTimestamp(entry.updatedAt, safeDefault) : safeDefault
+      updatedAt: hasValidEntryTimestamp ? sanitizeTimestamp(entry.updatedAt, safeDefault) : safeDefault
     };
   }
   return null;
@@ -794,16 +819,20 @@ export function sanitizeAppState(raw: any): AppState {
       if (typeof entry === 'number') {
         sanitizedWeightLog[date] = norm.weight;
       } else {
-        sanitizedWeightLog[date] = {
-          weight: norm.weight,
-          updatedAt: norm.updatedAt
-        };
+        const hasExplicitUpdatedAtKey =
+          entry !== null && typeof entry === 'object' && (entry as any).updatedAt !== undefined;
+        sanitizedWeightLog[date] = hasExplicitUpdatedAtKey
+          ? { weight: norm.weight, updatedAt: sanitizeTimestamp((entry as any).updatedAt, 0) }
+          : { weight: norm.weight };
       }
     });
   }
 
   return {
     cycleStart,
+    ...(raw?.cycleStartUpdatedAt !== undefined
+      ? { cycleStartUpdatedAt: sanitizeTimestamp(raw.cycleStartUpdatedAt, 0) }
+      : {}),
     ...(hasWeightLog ? { weightLog: sanitizedWeightLog } : {}),
     ...(raw?.updatedAt !== undefined ? { updatedAt: sanitizeTimestamp(raw.updatedAt, 0) } : {})
   };

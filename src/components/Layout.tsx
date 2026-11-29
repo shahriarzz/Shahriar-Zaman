@@ -4,6 +4,7 @@ import { LayoutDashboard, History, BarChart3, Settings, Dumbbell } from 'lucide-
 import { haptics } from '../utils/haptics';
 import { cn } from '../lib/utils';
 import { useFitness } from '../context/FitnessContext';
+import { useActiveSessionMeta } from '../context/ActiveSessionContext';
 import { TYPOGRAPHY, BORDER, INTERACTIVE, SURFACE, RADIUS, NAV, GAP, SHADOW, TRANSITION, FOCUS, DURATION, CONTROL_HEIGHT } from '../styles/tokens';
 import { Banner, Button } from './ui';
 
@@ -131,6 +132,10 @@ export const Layout: React.FC<LayoutProps> = ({ activeTab, onTabChange, onPrewar
     databaseLifecycleState,
     retryStorageCommit
   } = useFitness();
+  const {
+    persistenceError: activeSessionPersistenceError,
+    flushActiveSession
+  } = useActiveSessionMeta();
   const [showTooltip, setShowTooltip] = useState(false);
   const syncTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const shouldReduceMotion = useReducedMotion();
@@ -392,6 +397,22 @@ export const Layout: React.FC<LayoutProps> = ({ activeTab, onTabChange, onPrewar
                     Retry Save
                   </Button>
                 ) : undefined
+              }
+            />
+          </div>
+        )}
+        {activeTab !== 'session' && activeSessionPersistenceError && (
+          <div className="pt-4">
+            <Banner
+              variant="warning"
+              size="compact"
+              badge="DRAFT STORAGE ISSUE"
+              title="Unable to sync or read active workout draft locally"
+              description={activeSessionPersistenceError}
+              action={
+                <Button variant="secondary" size="sm" onClick={() => flushActiveSession()}>
+                  Retry
+                </Button>
               }
             />
           </div>

@@ -1,26 +1,32 @@
 import React, { createContext, useContext, useMemo, useState, useCallback, useRef } from 'react';
-import { useActiveSession, ActiveSession, ActiveSessionMeta } from '../hooks/useActiveSession';
+import {
+  useActiveSession,
+  ActiveSession,
+  ActiveSessionMeta,
+  ActiveSessionPersistenceResult
+} from '../hooks/useActiveSession';
 import { SetLog } from '../types/fitness';
 
 export interface ActiveSessionMetaContextType {
   activeSession: ActiveSessionMeta | null;
   activeSessionMeta: ActiveSessionMeta | null;
-  startActiveSession: (workoutId: string, sets: Record<string, SetLog[]>, startTime?: number) => void;
-  clearActiveSession: () => void;
-  flushActiveSession: () => void;
+  startActiveSession: (workoutId: string, sets: Record<string, SetLog[]>, startTime?: number) => void | ActiveSessionPersistenceResult;
+  clearActiveSession: () => void | ActiveSessionPersistenceResult;
+  flushActiveSession: (options?: { onlyIfPending?: boolean }) => void | ActiveSessionPersistenceResult;
+  persistenceError?: string | null;
 }
 
 export interface ActiveSessionContextType {
   activeSession: ActiveSession | null;
   activeSessionMeta: ActiveSessionMeta | null;
-  startActiveSession: (workoutId: string, sets: Record<string, SetLog[]>, startTime?: number) => void;
+  startActiveSession: (workoutId: string, sets: Record<string, SetLog[]>, startTime?: number) => void | ActiveSessionPersistenceResult;
   updateActiveSessionSets: (
     updater: Record<string, SetLog[]> | ((prev: Record<string, SetLog[]>) => Record<string, SetLog[]>),
     flushImmediately?: boolean
   ) => void;
-  clearActiveSession: () => void;
-  flushActiveSession: () => void;
-  recordCompletionLogId?: (logId: string) => void;
+  clearActiveSession: () => void | ActiveSessionPersistenceResult;
+  flushActiveSession: (options?: { onlyIfPending?: boolean }) => void | ActiveSessionPersistenceResult;
+  recordCompletionLogId?: (logId: string) => void | ActiveSessionPersistenceResult;
   persistenceError?: string | null;
 }
 
@@ -41,12 +47,14 @@ export const ActiveSessionProvider: React.FC<{ children: React.ReactNode }> = ({
     activeSessionMeta: sessionManager.activeSessionMeta,
     startActiveSession: sessionManager.startActiveSession,
     clearActiveSession: sessionManager.clearActiveSession,
-    flushActiveSession: sessionManager.flushActiveSession
+    flushActiveSession: sessionManager.flushActiveSession,
+    persistenceError: sessionManager.persistenceError
   }), [
     sessionManager.activeSessionMeta,
     sessionManager.startActiveSession,
     sessionManager.clearActiveSession,
-    sessionManager.flushActiveSession
+    sessionManager.flushActiveSession,
+    sessionManager.persistenceError
   ]);
 
   const combinedValue = useMemo<ActiveSessionContextType>(() => ({
@@ -99,7 +107,8 @@ export const useActiveSessionMeta = (): ActiveSessionMetaContextType => {
       activeSessionMeta: metaObj,
       startActiveSession: fitness.startActiveSession ?? (() => {}),
       clearActiveSession: fitness.clearActiveSession ?? (() => {}),
-      flushActiveSession: () => {}
+      flushActiveSession: () => {},
+      persistenceError: null
     };
   }
 
@@ -108,7 +117,8 @@ export const useActiveSessionMeta = (): ActiveSessionMetaContextType => {
     activeSessionMeta: null,
     startActiveSession: () => {},
     clearActiveSession: () => {},
-    flushActiveSession: () => {}
+    flushActiveSession: () => {},
+    persistenceError: null
   };
 };
 

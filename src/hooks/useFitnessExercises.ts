@@ -2,7 +2,12 @@ import React, { useCallback, useMemo } from 'react';
 import { User } from 'firebase/auth';
 import { ExerciseDefinition, Workout, SessionLog, AppState } from '../types/fitness';
 import { generateId } from '../utils/fitnessHelpers';
-import { trackDeletedId, removeDeletedId } from '../utils/fitnessSyncHelpers';
+import {
+  trackDeletedId,
+  removeDeletedId,
+  hasTombstonePersistenceFailure,
+  getTombstonePersistenceError
+} from '../utils/fitnessSyncHelpers';
 import {
   saveExerciseDefinition,
   deleteExerciseDefinitionWithWorkouts
@@ -131,18 +136,26 @@ export function useFitnessExercises({
       throw new Error("Local snapshot commit did not report success when deleting exercise definition.");
     }
 
-    trackDeletedId('defs', id, user?.uid);
+    const tombRes = trackDeletedId('defs', id, user?.uid);
     void pushAutoBackup(nextWorkouts, logsRef.current, appStateRef.current, 'auto-edit', `Deleted exercise definition: ${id}`, nextDefs);
 
     if (user) {
       try {
         await deleteExerciseDefinitionWithWorkouts(user.uid, id, modifiedWorkouts);
         removeDeletedId('defs', id, user.uid);
+        if (!tombRes.success && hasTombstonePersistenceFailure(user.uid)) {
+          setSyncStatus('failed');
+          setSyncError(getTombstonePersistenceError(user.uid) || 'Deletion marker storage is unavailable.');
+        }
       } catch (e) {
         console.error("Failed to sync deletions to cloud", e);
         handleFirestoreError(e, OperationType.DELETE, `users/${user.uid}/exerciseDefinitions/${id}`);
         setSyncStatus('failed');
-        setSyncError("Deleted exercise definition locally, but cloud sync failed.");
+        setSyncError(
+          tombRes.success
+            ? "Deleted exercise definition locally, but cloud sync failed."
+            : "Deleted exercise definition locally, but failed to save deletion marker for cloud sync. Cloud sync is paused to prevent deleted records from reappearing."
+        );
       }
     }
   }, [user, exerciseDefsRef, workoutsRef, commitFitnessSnapshot, pushAutoBackup, setSyncStatus, setSyncError, logsRef, appStateRef]);

@@ -1,12 +1,13 @@
 import type { DocumentChange } from 'firebase/firestore';
-import { 
-  db, 
-  doc, 
-  setDoc, 
-  getDoc, 
-  getDocs, 
-  collection, 
-  deleteDoc, 
+import {
+  db,
+  doc,
+  setDoc,
+  getDoc,
+  getDocs,
+  collection,
+  deleteDoc,
+  deleteField,
   onSnapshot
 } from '../lib/firebase';
 import { ExerciseDefinition, Workout, SessionLog, AppState } from '../types/fitness';
@@ -193,6 +194,17 @@ export function subscribeLogs(
 export async function saveAppState(uid: string, appState: Partial<AppState>, merge = true): Promise<void> {
   const ref = doc(db, 'users', uid);
   await setDoc(ref, appState, { merge });
+}
+
+export async function deleteBodyWeightFields(uid: string, dates: string[], updatedAt: number): Promise<void> {
+  const validDates = Array.from(new Set(dates.filter(d => typeof d === 'string' && d.trim().length > 0)));
+  if (validDates.length === 0) return;
+  const ref = doc(db, 'users', uid);
+  const weightDeletions: Record<string, ReturnType<typeof deleteField>> = {};
+  for (const date of validDates) {
+    weightDeletions[date] = deleteField();
+  }
+  await setDoc(ref, { weightLog: weightDeletions, updatedAt } as any, { merge: true });
 }
 
 export async function getAppState(uid: string): Promise<AppState | null> {

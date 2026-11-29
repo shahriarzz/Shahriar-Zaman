@@ -56,9 +56,9 @@ Every machine in this registry has a verified, active production consumer. No un
 - **Invariants**:
   - Exactly one authoritative session lifecycle owner (`SessionView.tsx`). Misleading derived lifecycle states in hooks are eliminated.
   - A session cannot be finished more than once: `finishSession` gates on active phase and validates parameters.
-  - Session sets remain canonically owned by `gl_active_session` in `ActiveSessionContext`.
-  - A failed commit preserves the complete active draft and transitions to recoverable `error`.
-  - Draft is cleared from `localStorage` ONLY after `addLog()` and cycle anchor adjustment have completed.
+  - Session sets remain canonically owned by `gl_active_session` in `ActiveSessionContext`: weight/reps typing debounces (250ms), while discrete set completions/additions/deletions, `SessionView`/provider unmount, `finishSession()`, `pagehide`, `beforeunload`, and `visibilitychange: hidden` flush synchronously.
+  - A failed commit preserves the complete active draft and transitions to recoverable `error`. Corrupt or unreadable `gl_active_session` storage surfaces `persistenceError` via visible warning banners without wiping or overwriting storage across lifecycle transitions.
+  - Draft is cleared from `localStorage` ONLY after `addLog()` and cycle anchor adjustment have completed; if `clearActiveSession()` fails, `completionLogId` stays pinned, `persistenceError` surfaces visibly (`DRAFT CLEAR FAILED`), and a retryable action prevents claiming a clean completion state.
   - PR calculation is snapshotted against pre-session canonical history prior to `addLog()`.
 
 ### 3. AI Coaching Request Machine (`src/state/session/coachingMachine.ts`)
@@ -75,7 +75,7 @@ Every machine in this registry has a verified, active production consumer. No un
 - **Invariants**:
   - Generation, sequence-token, and UID isolation: in-flight auth reset callbacks capture a monotonic `authEventSeqRef` token and ignore superseded callbacks after awaiting isolation cleanup; in-flight sync callbacks verify matching `uid`, `authGenerationRef`, and `!resetFencedRef.current`.
   - Account reset fencing: if `resetToDefaultData()` (including `clearAutoBackupsForAccountReset()`) fails during an account switch/logout, `resetFencedRef.current` stays `true`, `user` remains fenced (`null`), and `accountResetStatus` becomes `'failed'` with a retryable `retryAccountReset()` path rather than silently publishing a mixed `currentUidRef`/`user` state.
-  - UID-partitioned tombstone retention: account switching and `logout()` do NOT delete `gl_deleted_ids_${uid}`. Only anonymous tombstones (`gl_deleted_ids_anon`) are cleared (`FitnessContext.tsx` / `useFitnessSync.ts`) when entering an authenticated account from anonymous mode. Before running Step 0 cloud deletions, `syncDataBackground()` requires `getPendingCloudReconciliationFromDb(uid)` or a valid same-UID/same-generation cached record (aborting before any cloud delete if unknown), and `filterTombstonesExcludingSnapshot()` shields records in any `PendingCloudReconciliation` snapshot alongside Step 0 purged IDs.
+  - UID-partitioned tombstone retention (`defs`, `workouts`, `logs`, `weightDates`): account switching and `logout()` do NOT delete `gl_deleted_ids_${uid}`. Only anonymous tombstones (`gl_deleted_ids_anon`) are cleared (`FitnessContext.tsx` / `useFitnessSync.ts`) when entering an authenticated account from anonymous mode. `readDeletedIdsTracker()` distinguishes a valid empty tracker from read/parse/corruption failures and `saveDeletedIdsTracker()` returns an explicit result; `syncDataBackground()` and `reconcilePendingSnapshotToCloud()` abort cloud reconciliation cleanly whenever tombstone state is unreadable/corrupt or failed to persist. `syncDataBackground()` also requires `getPendingCloudReconciliationFromDb(uid)` or a valid same-UID/same-generation cached record before Step 0 deletions, and `filterTombstonesExcludingSnapshot()` shields records (and `weightDates`) in any `PendingCloudReconciliation` snapshot alongside Step 0 purged items.
   - Differentiates `initial_sync`, `syncing`, `synced`, `offline`, `retrying`, and `failed`. Domain cloud write hooks report failures via `setSyncStatus` / `setSyncError`.
   - Offline network detection pauses retry backoff and cleanly transitions to `offline` status without reporting false generic failures.
 

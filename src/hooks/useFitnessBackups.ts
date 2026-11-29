@@ -2,7 +2,11 @@ import React, { useState, useEffect, useRef, useCallback, useMemo, useReducer } 
 import { User } from 'firebase/auth';
 import { Workout, SessionLog, AppState, ExerciseDefinition, FitnessDatabase, CURRENT_SCHEMA_VERSION } from '../types/fitness';
 import { validateAndSanitizeFitnessData, readCanonicalSnapshotEnvelope } from '../utils/fitnessMigration';
-import { clearDeletedIdsTracker, syncCloudDataWithRestored } from '../utils/fitnessSyncHelpers';
+import {
+  clearDeletedIdsTracker,
+  reconcileTombstonesWithRestoredSnapshot,
+  syncCloudDataWithRestored
+} from '../utils/fitnessSyncHelpers';
 import { saveAppState } from '../services/fitnessFirestore';
 import { FitnessDatabaseSnapshot, CommitFitnessSnapshotOptions } from './useFitnessData';
 import { safeRemoveItem, safeSetItem } from '../lib/safeStorage';
@@ -550,6 +554,7 @@ export function useFitnessBackups({
     // If pending-record write-ahead persistence failed, DO NOT start cloud writes,
     // DO NOT report fully_synced or durable cloud_sync_pending; expose recovery retry action cleanly.
     if (!durablePendingPersisted) {
+      reconcileTombstonesWithRestoredSnapshot(restoredSnapshot, opUid);
       const recoveryFallback: PendingCloudReconciliation = {
         ...pendingRecord,
         status: 'failed',
@@ -666,8 +671,14 @@ export function useFitnessBackups({
     setPendingCloudSync(null);
 
     // Clear old UID tombstones ONLY after durable deletion of pending record succeeds
-    clearDeletedIdsTracker(opUid);
-    clearDeletedIdsTracker();
+    const clearUidRes = clearDeletedIdsTracker(opUid);
+    const clearAnonRes = clearDeletedIdsTracker();
+    if (!clearUidRes.success) {
+      reconcileTombstonesWithRestoredSnapshot(restoredSnapshot, opUid);
+    }
+    if (!clearAnonRes.success) {
+      reconcileTombstonesWithRestoredSnapshot(restoredSnapshot, null);
+    }
 
     succeedPhase();
     return {
@@ -796,7 +807,10 @@ export function useFitnessBackups({
           transitionBackupPhase({ type: 'RESTORE_FAILED', error: errMsg });
           return { success: false, message: errMsg, restoreStatus: 'restore_failed' };
         }
-        clearDeletedIdsTracker();
+        const clearRes = clearDeletedIdsTracker();
+        if (!clearRes.success) {
+          reconcileTombstonesWithRestoredSnapshot(restoredSnapshot, null);
+        }
         transitionBackupPhase({ type: 'RESTORE_SUCCEEDED', count: backupsCacheRef.current.length });
         return {
           success: true,
@@ -954,7 +968,10 @@ export function useFitnessBackups({
           transitionBackupPhase({ type: 'IMPORT_FAILED', error: errMsg });
           return { success: false, message: errMsg, restoreStatus: 'restore_failed' };
         }
-        clearDeletedIdsTracker();
+        const clearRes = clearDeletedIdsTracker();
+        if (!clearRes.success) {
+          reconcileTombstonesWithRestoredSnapshot(restoredSnapshot, null);
+        }
         transitionBackupPhase({ type: 'IMPORT_SUCCEEDED', count: backupsCacheRef.current.length });
         return {
           success: true,
@@ -1319,8 +1336,14 @@ export function useFitnessBackups({
       setPendingCloudSync(null);
 
       // Clear corresponding UID tombstone tracker ONLY after durable pending record deletion succeeds
-      clearDeletedIdsTracker(activeUid);
-      clearDeletedIdsTracker();
+      const clearUidRes = clearDeletedIdsTracker(activeUid);
+      const clearAnonRes = clearDeletedIdsTracker();
+      if (!clearUidRes.success) {
+        reconcileTombstonesWithRestoredSnapshot(pending.snapshot, activeUid);
+      }
+      if (!clearAnonRes.success) {
+        reconcileTombstonesWithRestoredSnapshot(pending.snapshot, null);
+      }
 
       if (pending.kind === 'import') {
         transitionBackupPhase({ type: 'IMPORT_SUCCEEDED', count: backupsCacheRef.current.length });

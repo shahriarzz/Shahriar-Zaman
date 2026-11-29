@@ -305,7 +305,7 @@ describe('Step 9 — Regression and Reliability Hardening Test Suite', () => {
     } as any);
 
     expect(malformedLog.sets.missing_def_xyz[0].id).toBeDefined();
-    expect(malformedLog.sets.missing_def_xyz[0].done).toBe(true);
+    expect(malformedLog.sets.missing_def_xyz[0].done).toBe(false);
 
     // Build index with missing definition & verify no crash
     const index = buildFitnessIndex({ [malformedLog.id]: malformedLog }, emptyDefsMap);

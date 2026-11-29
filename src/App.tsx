@@ -3,8 +3,9 @@ import { Capacitor, PluginListenerHandle } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
 import { SplashScreen } from '@capacitor/splash-screen';
 import { StatusBar, Style } from '@capacitor/status-bar';
-import { FitnessProvider } from './context/FitnessContext';
+import { FitnessProvider, useFitness } from './context/FitnessContext';
 import { useActiveSessionMeta } from './context/ActiveSessionContext';
+import { parseDeepLinkUrl } from './utils/deepLinking';
 import { ConfirmProvider, useConfirm } from './context/ConfirmContext';
 import { Layout, ActiveTab } from './components/Layout';
 import { Dashboard } from './components/Dashboard';
@@ -33,6 +34,7 @@ import {
 } from './state/app/navigationMachine';
 
 function AppContent() {
+  const { workouts } = useFitness();
   const { activeSession, clearActiveSession } = useActiveSessionMeta();
   const { confirm } = useConfirm();
   const [navState, dispatchNav] = React.useReducer(navigationTransition, initialNavigationState);
@@ -186,9 +188,10 @@ function AppContent() {
     };
   }, []);
 
-  const handleStartSession = async (workoutId: string) => {
-    if (activeSession && activeSession.workoutId !== workoutId) {
-      const confirmed = await confirm({
+  const handleStartSession = useCallback(async (workoutId: string) => {
+    const active = activeSessionRef.current;
+    if (active && active.workoutId !== workoutId) {
+      const confirmed = await confirmRef.current({
         title: 'Discard Unfinished Session?',
         message: 'All unsubmitted progress and logged sets in this active session will be lost.',
         confirmText: 'Discard Session',
@@ -197,10 +200,114 @@ function AppContent() {
       if (!confirmed) {
         return;
       }
-      clearActiveSession();
+      clearActiveSessionRef.current();
     }
     dispatchNav({ type: 'START_SESSION', workoutId });
-  };
+  }, []);
+
+  const workoutsRef = useRef(workouts);
+  workoutsRef.current = workouts;
+
+  const handleStartSessionRef = useRef(handleStartSession);
+  handleStartSessionRef.current = handleStartSession;
+
+  const handleDeepLink = useCallback(async (rawUrl: string | null | undefined): Promise<boolean> => {
+    const action = parseDeepLinkUrl(rawUrl);
+    if (!action) {
+      return false;
+    }
+
+    if (action.tab === 'session') {
+      const targetExists = workoutsRef.current.some((w) => w.id === action.workoutId);
+      if (!targetExists) {
+        return false;
+      }
+      prewarmTab('session');
+      if (activeSessionRef.current?.workoutId === action.workoutId) {
+        dispatchNav({ type: 'RESUME_SESSION', workoutId: action.workoutId });
+        return true;
+      }
+      await handleStartSessionRef.current(action.workoutId);
+      return true;
+    }
+
+    if (activeTabRef.current === 'session' && activeSessionRef.current) {
+      const canLeave = await leaveSessionRef.current(action.tab);
+      if (!canLeave) {
+        return false;
+      }
+    } else {
+      dispatchNav({ type: 'NAVIGATE', to: action.tab });
+    }
+
+    if (action.tab === 'history') {
+      prewarmTab('history');
+      setHistoryNavTarget(action.target);
+    } else if (action.tab === 'analytics') {
+      prewarmTab('analytics');
+      setAnalyticsFocusSection(action.focusSection);
+    } else if (action.tab === 'manage') {
+      prewarmTab('manage');
+    }
+
+    return true;
+  }, [prewarmTab]);
+
+  const handleDeepLinkRef = useRef(handleDeepLink);
+  handleDeepLinkRef.current = handleDeepLink;
+
+  // Handle native Android deep links on cold launch (getLaunchUrl) and warm resume (appUrlOpen)
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+
+    let isCleanedUp = false;
+    let sawAppUrlOpen = false;
+    let urlOpenSub: PluginListenerHandle | null = null;
+
+    const initDeepLinking = async () => {
+      try {
+        const handle = await CapApp.addListener('appUrlOpen', (event) => {
+          if (isCleanedUp) return;
+          sawAppUrlOpen = true;
+          handleDeepLinkRef.current(event?.url).catch((err) => {
+            console.warn('Failed to handle appUrlOpen deep link:', err);
+          });
+        });
+
+        if (isCleanedUp) {
+          await handle.remove().catch((err) => {
+            console.warn('Failed removing in-flight appUrlOpen listener:', err);
+          });
+          return;
+        }
+        urlOpenSub = handle;
+      } catch (err) {
+        console.warn('Failed to register native appUrlOpen listener:', err);
+      }
+
+      try {
+        const launch = await CapApp.getLaunchUrl();
+        if (!isCleanedUp && !sawAppUrlOpen && launch?.url) {
+          await handleDeepLinkRef.current(launch.url);
+        }
+      } catch (err) {
+        console.warn('Failed to inspect native launch URL:', err);
+      }
+    };
+
+    initDeepLinking();
+
+    return () => {
+      isCleanedUp = true;
+      if (urlOpenSub && typeof urlOpenSub.remove === 'function') {
+        const handleToRemove = urlOpenSub;
+        urlOpenSub = null;
+        handleToRemove.remove().catch((err) => {
+          console.warn('Failed removing appUrlOpen listener on unmount:', err);
+        });
+      }
+    };
+  }, []);
 
   const handleTabChange = async (tab: string) => {
     if (activeTab === 'session' && tab !== 'session') {

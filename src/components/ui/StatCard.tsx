@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useId, useMemo, useState } from 'react';
 import { useReducedMotion } from 'motion/react';
 import { Info, ArrowUpRight } from 'lucide-react';
 import { Card, CardProps } from './Card';
@@ -190,6 +190,8 @@ export const StatCard: React.FC<StatCardProps> = ({
   className
 }) => {
   const [isInfoOpen, setIsInfoOpen] = useState(false);
+  const valueGroupId = useId();
+  const detailHintId = useId();
 
   const effectiveUnavailable =
     isUnavailable ||
@@ -291,11 +293,13 @@ export const StatCard: React.FC<StatCardProps> = ({
       >
         {displayString}
       </span>
-
       {unit && !effectiveUnavailable && (
-        <span className={cn(TYPOGRAPHY.unit, "shrink-0")}>
-          {unit}
-        </span>
+        <>
+          {' '}
+          <span className={cn(TYPOGRAPHY.unit, "shrink-0")}>
+            {unit}
+          </span>
+        </>
       )}
     </>
   );
@@ -358,19 +362,29 @@ export const StatCard: React.FC<StatCardProps> = ({
 
         {/* Primary Value + Unit (anchored baseline alignment; optional sibling Analytics drill-down trigger) */}
         {detailAction ? (
-          <button
-            type="button"
-            onClick={detailAction.onClick}
-            aria-label={detailAction.label}
-            className={cn(
-              "group/kpi relative flex min-w-0 max-w-full flex-wrap items-baseline gap-x-1.5 gap-y-0.5 mt-1 text-left cursor-pointer",
-              "hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500",
-              "after:content-[''] after:absolute after:-inset-1",
-              RADIUS.button
-            )}
-          >
-            {valueContent}
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={detailAction.onClick}
+              aria-labelledby={`${valueGroupId} ${detailHintId}`}
+              className={cn(
+                "group/kpi relative flex min-w-0 max-w-full flex-wrap items-baseline gap-x-1.5 gap-y-0.5 mt-1 text-left cursor-pointer",
+                "hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500",
+                "after:content-[''] after:absolute after:-inset-1",
+                RADIUS.button
+              )}
+            >
+              <span
+                id={valueGroupId}
+                className="inline-flex min-w-0 max-w-full flex-wrap items-baseline gap-x-1.5 gap-y-0.5"
+              >
+                {valueContent}
+              </span>
+            </button>
+            <span id={detailHintId} className="sr-only">
+              , {detailAction.label}
+            </span>
+          </>
         ) : (
           <div className="flex min-w-0 max-w-full flex-wrap items-baseline gap-x-1.5 gap-y-0.5 mt-1">
             {valueContent}

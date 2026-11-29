@@ -23,6 +23,7 @@ import {
   getDocs as fbGetDocs,
   collection as fbCollection,
   deleteDoc as fbDeleteDoc,
+  deleteField as fbDeleteField,
   onSnapshot as fbOnSnapshot,
   writeBatch as fbWriteBatch,
   Firestore
@@ -156,6 +157,7 @@ let getDocFunc: typeof fbGetDoc;
 let getDocsFunc: typeof fbGetDocs;
 let collectionFunc: typeof fbCollection;
 let deleteDocFunc: typeof fbDeleteDoc;
+let deleteFieldFunc: typeof fbDeleteField;
 let onSnapshotFunc: typeof fbOnSnapshot;
 let writeBatchFunc: typeof fbWriteBatch;
 
@@ -186,6 +188,7 @@ function applyOfflineStubs() {
   getDocsFunc = (async () => ({ docs: [] } as any)) as any;
   collectionFunc = (() => ({} as any)) as any;
   deleteDocFunc = (async () => {}) as any;
+  deleteFieldFunc = (() => ({ __deleteField: true })) as any;
   onSnapshotFunc = (() => () => {}) as any;
   writeBatchFunc = (() => ({
     set: () => {},
@@ -295,6 +298,7 @@ if (isFirebaseConfigured) {
     getDocsFunc = fbGetDocs;
     collectionFunc = fbCollection;
     deleteDocFunc = fbDeleteDoc;
+    deleteFieldFunc = fbDeleteField;
     onSnapshotFunc = fbOnSnapshot;
     writeBatchFunc = fbWriteBatch;
 
@@ -321,6 +325,7 @@ export {
   getDocsFunc as getDocs,
   collectionFunc as collection,
   deleteDocFunc as deleteDoc,
+  deleteFieldFunc as deleteField,
   onSnapshotFunc as onSnapshot,
   writeBatchFunc as writeBatch
 };

@@ -6,7 +6,16 @@ import { useActiveSessionContext } from '../context/ActiveSessionContext';
 import { useConfirm } from '../context/ConfirmContext';
 import { Workout, Exercise, SetLog, WorkoutType, ExerciseDefinition } from '../types/fitness';
 import { WORKOUT_COLORS, dk, generateId, getAdjustedCycleStart, resolveWorkoutExercise, formatCompactWeight } from '../utils/fitnessHelpers';
-import { sanitizeSessionLog, calculateSetsVolume, calculateE1RM, parseStrictWeight, parseStrictReps, CYCLE_LENGTH, isValidCalendarDate } from '../utils/fitnessCalculations';
+import {
+  sanitizeSessionLog,
+  calculateSetsVolume,
+  calculateE1RM,
+  parseStrictWeight,
+  parseStrictReps,
+  sanitizeWorkoutSetCount,
+  CYCLE_LENGTH,
+  isValidCalendarDate
+} from '../utils/fitnessCalculations';
 import { useFitnessDerivedData } from '../hooks/useFitnessDerivedData';
 import { ExerciseSessionHistoryEntry, WeightPRRecord, E1RMPRRecord, isNewPersonalBest } from '../utils/fitnessDerivedSelectors';
 import { cn } from '../lib/utils';
@@ -177,7 +186,7 @@ export function getSessionSetCounts(
 
   workout.exercises.forEach((ex) => {
     const setsForEx = sessionSets[ex.exerciseDefinitionId] || [];
-    const exCompleted = setsForEx.filter((s) => Boolean(s?.done)).length;
+    const exCompleted = setsForEx.filter((s) => s?.done === true).length;
     const exTarget = Math.max(ex.sets || 0, setsForEx.length);
     completedSets += exCompleted;
     targetSets += exTarget;
@@ -200,7 +209,7 @@ export function areAllProgrammedSetsDone(
     const setsForEx = sessionSets[ex.exerciseDefinitionId] || [];
     return (
       setsForEx.length >= ex.sets &&
-      setsForEx.every((s) => Boolean(s?.done))
+      setsForEx.every((s) => s?.done === true)
     );
   });
 }
@@ -287,7 +296,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
   const isDone =
     setsForEx.length >= minProgrammedSets &&
     setsForEx.length > 0 &&
-    setsForEx.every((s) => Boolean(s?.done));
+    setsForEx.every((s) => s?.done === true);
 
   const prevIsDoneRef = useRef(false);
   const [justCompleted, setJustCompleted] = useState(false);
@@ -340,7 +349,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
     updateSet(exId, si, 'done', !currentDone);
   };
 
-  const doneCount = setsForEx.filter((s) => Boolean(s?.done)).length;
+  const doneCount = setsForEx.filter((s) => s?.done === true).length;
   const totalSets = Math.max(minProgrammedSets, setsForEx.length);
   const shouldReduceMotion = useReducedMotion();
 
@@ -633,7 +642,9 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
     startActiveSession,
     updateActiveSessionSets,
     clearActiveSession,
-    recordCompletionLogId
+    flushActiveSession,
+    recordCompletionLogId,
+    persistenceError
   } = useActiveSessionContext();
   const { getLatestForExercise, getWeightPRForExercise, getE1RMPRForExercise, getHistoryForExercise } = useFitnessDerivedData();
   const { confirm } = useConfirm();
@@ -704,6 +715,25 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
     setActiveWorkout(resolvedWorkout);
   }, [targetWorkoutId, workouts]);
 
+  // Clean up AbortControllers on unmount
+  useEffect(() => {
+    return () => {
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      abortControllersRef.current.forEach(controller => controller.abort());
+    };
+  }, []);
+
+  // Flush any pending 250ms debounced active-session edits when leaving SessionView
+  const flushActiveSessionRef = useRef(flushActiveSession);
+  flushActiveSessionRef.current = flushActiveSession;
+  useEffect(() => {
+    return () => {
+      if (activeSessionRef.current) {
+        flushActiveSessionRef.current?.({ onlyIfPending: true });
+      }
+    };
+  }, []);
+
   // Auto-expand first incomplete exercise on load
   useEffect(() => {
     if (!activeWorkout || expandedExId) return;
@@ -712,19 +742,11 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
       return !(
         setsForEx.length >= (ex.sets || 0) &&
         setsForEx.length > 0 &&
-        setsForEx.every((s) => Boolean(s?.done))
+        setsForEx.every((s) => s?.done === true)
       );
     });
     setExpandedExId(firstIncomplete?.exerciseDefinitionId || activeWorkout.exercises[0]?.exerciseDefinitionId || null);
   }, [activeWorkout?.id, sessionSets, expandedExId]);
-
-  // Clean up AbortControllers on unmount
-  useEffect(() => {
-    return () => {
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-      abortControllersRef.current.forEach(controller => controller.abort());
-    };
-  }, []);
 
   // Session Initialization:
   // Depends only on targetWorkoutId and workouts.
@@ -777,8 +799,9 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
       const latestHistorical = getLatestForExerciseRef.current(exDefId);
       const lastExSets = latestHistorical?.sets || null;
 
-      // Programmed sets count (ex.sets) determines initial displayed rows
-      initialSets[exDefId] = Array.from({ length: ex.sets }, (_, idx) => {
+      // Programmed sets count (bounded 1..50) determines initial displayed rows
+      const safeSetCount = sanitizeWorkoutSetCount(ex.sets, 3);
+      initialSets[exDefId] = Array.from({ length: safeSetCount }, (_, idx) => {
         const prevSet = lastExSets?.[idx];
         return {
           id: generateId(),
@@ -838,6 +861,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
     let shouldExpandNextId: string | null = null;
 
     const isMarkingDone = field === 'done' && value === true;
+    const shouldFlushImmediately = field === 'done';
     updateActiveSessionSetsRef.current(prev => {
       const currentSets = prev[exId] || [];
       if (setIndex < 0 || setIndex >= currentSets.length) return prev;
@@ -850,14 +874,14 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
           const isNowDone =
             updatedExSets.length >= (ex.sets || 0) &&
             updatedExSets.length > 0 &&
-            updatedExSets.every((s) => Boolean(s?.done));
+            updatedExSets.every((s) => s?.done === true);
           if (isNowDone) {
             const nextIncomplete = activeWorkoutRef.current.exercises.find((e) => {
               const eSets = nextSets[e.exerciseDefinitionId] || [];
               return !(
                 eSets.length >= (e.sets || 0) &&
                 eSets.length > 0 &&
-                eSets.every((s) => Boolean(s?.done))
+                eSets.every((s) => s?.done === true)
               );
             });
             if (nextIncomplete) {
@@ -868,7 +892,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
       }
 
       return nextSets;
-    }, isMarkingDone);
+    }, shouldFlushImmediately);
 
     if (shouldExpandNextId) {
       setExpandedExId(shouldExpandNextId);
@@ -882,7 +906,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
         ...prev,
         [exId]: [...currentSets, { id: generateId(), weight: '', reps: '', done: false }]
       };
-    });
+    }, true);
   }, []);
 
   const deleteSet = useCallback(async (exId: string, setIndex: number) => {
@@ -906,7 +930,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
         ...prev,
         [exId]: currentSets.filter((_, i) => i !== setIndex)
       };
-    });
+    }, true);
   }, [confirm]);
 
   const handleToggleExpand = useCallback((exDefId: string) => {
@@ -1056,6 +1080,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
     finishInFlightRef.current = true;
 
     try {
+      flushActiveSessionRef.current?.();
       dispatchSessionLifecycle({
         type: 'REQUEST_FINISH',
         workoutId: activeWorkout.id,
@@ -1068,7 +1093,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
         const ex = activeWorkout.exercises.find(e => e.exerciseDefinitionId === exDefId);
         const exName = ex ? resolveWorkoutExercise(ex, exerciseDefinitions).name : 'Exercise';
         (sets as SetLog[]).forEach((s: SetLog) => {
-          if (s.done) {
+          if (s.done === true) {
             const w = parseStrictWeight(s.weight, 0.0001, 5000) || 0;
             const r = parseStrictReps(s.reps, 1, 1000) || 0;
             if (w > 500 || r > 100) {
@@ -1245,6 +1270,25 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
 
   if (!activeWorkout) return (
     <Stack spacing="xl" className="py-20">
+      {persistenceError && (
+        <Banner
+          variant="warning"
+          size="compact"
+          badge="DRAFT STORAGE ISSUE"
+          title="Active workout storage error"
+          description={persistenceError}
+          action={
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => flushActiveSession()}
+              className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
+            >
+              Retry
+            </Button>
+          }
+        />
+      )}
       <SectionHeader
         size="section"
         title="Select a Protocol to Begin"
@@ -1287,8 +1331,32 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
         </div>
         <div className="space-y-2">
           <h1 className={TYPOGRAPHY.titlePage}>Session Cleared</h1>
-          <p className={TYPOGRAPHY.metadata}>Target Achieved · Stats Synchronized</p>
+          <p className={TYPOGRAPHY.metadata}>
+            {persistenceError
+              ? 'Workout Logged · Active Draft Clear Pending'
+              : 'Target Achieved · Stats Synchronized'}
+          </p>
         </div>
+        {persistenceError && (
+          <Banner
+            variant="warning"
+            size="compact"
+            badge="DRAFT CLEAR FAILED"
+            title="Completed workout saved, but failed to clear active session draft"
+            description={persistenceError}
+            className="text-left"
+            action={
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => flushActiveSession()}
+                className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
+              >
+                Retry Clear
+              </Button>
+            }
+          />
+        )}
 
         <Grid cols={2} gap="md">
           <StatCard
@@ -1495,6 +1563,26 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
               className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
             >
               Retry Finish
+            </Button>
+          }
+        />
+      )}
+
+      {persistenceError && (
+        <Banner
+          variant="warning"
+          size="compact"
+          badge="DRAFT SAVE ISSUE"
+          title="Unable to save active session draft locally"
+          description={persistenceError}
+          action={
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => flushActiveSession()}
+              className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
+            >
+              Retry Save
             </Button>
           }
         />

@@ -391,7 +391,7 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
         complete: 'yes' as any, // Non-boolean string strictly parsed to false
         sets: {
           def_bench: [
-            { weight: ' 100 ', reps: ' 10 ', done: 1 as any }, // whitespace and truthy number
+            { weight: ' 100 ', reps: ' 10 ', done: 1 as any }, // whitespace; non-boolean truthy number strictly parsed to false
             null as any, // Null set
             { id: 'custom_id' } as any // Empty set
           ]
@@ -402,7 +402,7 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
       expect(sanitized.durationMinutes).toBe(0); // Coerced to 0
       expect(sanitized.complete).toBe(false); // Non-boolean value rejected
       expect(sanitized.sets['def_bench']).toHaveLength(3);
-      expect(sanitized.sets['def_bench'][0]).toEqual({ id: 'def_bench_set_0', weight: '100', reps: '10', done: true });
+      expect(sanitized.sets['def_bench'][0]).toEqual({ id: 'def_bench_set_0', weight: '100', reps: '10', done: false });
       expect(sanitized.sets['def_bench'][1]).toEqual({ id: 'def_bench_set_1', weight: '', reps: '', done: false });
       expect(sanitized.sets['def_bench'][2]).toEqual({ id: 'custom_id', weight: '', reps: '', done: false });
     });

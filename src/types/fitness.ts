@@ -60,11 +60,12 @@ export interface SessionLog {
 
 export interface WeightLogEntry {
   weight: number;
-  updatedAt: number;
+  updatedAt?: number;
 }
 
 export interface AppState {
   cycleStart: string; // YYYY-MM-DD
+  cycleStartUpdatedAt?: number; // Epoch milliseconds of last cycleStart change
   weightLog?: Record<string, number | WeightLogEntry>; // date -> kg or { weight, updatedAt }
   updatedAt?: number;
 }

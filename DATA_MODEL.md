@@ -128,13 +128,14 @@ export interface SessionLog {
 Tracks global training configuration, cycle anchor, and body weight logs:
 ```typescript
 export interface WeightLogEntry {
-  weight: number;     // Body weight in kilograms (finite number)
-  updatedAt: number;  // Epoch milliseconds timestamp
+  weight: number;      // Body weight in kilograms (finite number)
+  updatedAt?: number;  // Optional epoch milliseconds timestamp (omitted on legacy entries until entry-level timestamped write so parent AppState.updatedAt fallback remains distinct from explicit 0)
 }
 
 export interface AppState {
   cycleStart: string;                                   // Calendar date string ('YYYY-MM-DD') anchoring Day 1 of the 8-day cycle
-  weightLog?: Record<string, number | WeightLogEntry>;  // Map of 'YYYY-MM-DD' -> kg number OR { weight, updatedAt }
+  cycleStartUpdatedAt?: number;                         // Epoch milliseconds timestamp updated solely by cycleStart mutations (falls back to updatedAt on legacy docs)
+  weightLog?: Record<string, number | WeightLogEntry>;  // Map of 'YYYY-MM-DD' -> kg number OR { weight, updatedAt? }
   updatedAt?: number;                                   // Epoch milliseconds timestamp
 }
 ```
@@ -236,15 +237,15 @@ All inputs passing through JSON imports, network responses, and data mutations a
 |---|---|---|---|---|
 | **Weight** | `string` (in `SetLog`) | `0 <= weight <= 5,000` (numeric string or finite number, regex `/^\d+(\.\d+)?$/`) | `parseStrictWeight()` | Rejects negative, non-numeric (e.g. `'12abc'`), and `> 5,000`. Sets invalid values to `''`. |
 | **Reps** | `string` (in `SetLog`) | `0 <= reps <= 1,000` (integer only, regex `/^\d+$/`) | `parseStrictReps()` | Rejects decimals (e.g. `'5.5'`), negative, and non-numeric. Sets invalid values to `''`. |
-| **Workout Sets** | `number` | `1 <= sets <= 50` (integer) | `sanitizeWorkout()` | Non-finite or out-of-range defaults to `3`. |
+| **Workout Sets** | `number` | `1 <= sets <= 50` (integer) | `sanitizeWorkoutSetCount()` / `sanitizeWorkout()` / `canonicalizeWorkoutExercise()` | Decimals are floored if within `1..50`; non-finite, boolean, non-numeric, or out-of-range defaults to `3`. |
 | **Workout Reps / Rest** | `string` | Freeform prescription string | `sanitizeWorkout()` | Default reps: `'10–12'`; default rest: `'90s'`. |
 | **Workout Type** | `WorkoutType` | Must match `'push' \| 'pull' \| 'hybrid' \| 'rest' \| 'date' \| 'upper' \| 'lower' \| 'custom'` | `sanitizeWorkout()` | Invalid or unlisted types normalize to `'custom'`. |
 | **Cycle Day** | `number \| null` | Integer `1 <= cycleDay <= 8`, or `null` | `sanitizeWorkout()` | Out-of-range or non-integer becomes `null`. |
 | **Session Duration** | `number` | Finite number `>= 0` (integer minutes) | `sanitizeSessionLog()` | `Math.floor(durationMin)`. Negative or non-finite defaults to `0`. |
 | **Session Date** | `string` | Regex `/^\d{4}-\d{2}-\d{2}$/`, valid calendar date via `isValid(parseISO())` | `sanitizeSessionLog()` | Invalid date becomes empty string `''` (never silently defaults to today). |
-| **Session Completion** | `boolean` | Strictly boolean `=== true` | `sanitizeSessionLog()` | Coerced to `false` if `id`, `workoutId`, or `date` is empty or invalid. |
+| **Strict Booleans (`complete`, `done`, `isCore`)** | `boolean` | Strictly boolean `=== true` | `parseStrictBoolean()` | Non-boolean truthy values (`"false"`, `"0"`, `"yes"`, `1`) evaluate strictly to `false`; `complete` also forces `false` if `id`, `workoutId`, or `date` is invalid. |
 | **Exercise Definition** | `ExerciseDefinition` | `id`, `name`, `target`, `equipment`, `instructions` | `sanitizeExerciseDefinition()` | `name` defaults to `'Exercise'`, `target` defaults to `'General'`. |
-| **Updated Timestamp** | `number` | Finite number `>= 0` | All sanitizers | Coerced to `Number(updatedAt) \|\| 0`. |
+| **Updated Timestamp** | `number` | Finite number `>= 0` | All sanitizers | Coerced to `0` (except omitted `WeightLogEntry.updatedAt`, which remains `undefined` to preserve legacy `AppState.updatedAt` fallback). |
 
 ### 2.2 Boundary A: Import & Migration Validation (`src/utils/fitnessMigration.ts`)
 - **JSON Structure Check**: `validateAndSanitizeFitnessData(parsed)` checks that `parsed` is a non-null object and not an array. Non-JSON text or malformed structures return `{ success: false, message: 'Invalid JSON file structure.' }`.
@@ -276,7 +277,7 @@ All inputs passing through JSON imports, network responses, and data mutations a
   - `getExerciseDefinitions()` passes each document through `sanitizeExerciseDefinition()`.
   - `getWorkouts()` passes each document through `sanitizeWorkout()`.
   - `getLogs()` passes each document through `sanitizeSessionLog()`.
-  - `getAppState()` casts directly to `AppState` without running a deep sanitizer.
+  - `getAppState()` passes the Firestore root document through `sanitizeAppState()`.
   - Real-time snapshot listeners pass individual changes through their respective entity sanitizers.
 - **Server-Side Security Rules Responsibilities (`firestore.rules`)**:
   - Enforces authenticated access (`request.auth != null`).
@@ -309,7 +310,7 @@ All local persistence in GAINLOG is managed across browser `localStorage` and In
 | **`gl_active_session`** | Active Workout Draft | JSON string of `ActiveSession` (`{ workoutId, startTime, sessionSets }`) | `src/hooks/useActiveSession.ts` |
 | **`gl_auto_backups`** | Legacy Checkpoint Vault (Migrated) | Legacy `AutoBackupEntry[]` retained until atomic IndexedDB migration commits (`migrateLegacyLocalStorageBackups()`) | `src/utils/fitnessBackupDb.ts` |
 | **`gl_auto_backups_meta`** | Checkpoint Metadata Summary | Lightweight checkpoint metadata (`timestamp`, `desc`, `changeType`) synced after durable IndexedDB writes | `src/hooks/useFitnessBackups.ts` |
-| **`gl_deleted_ids_${uid}`** | Scoped Sync Tombstones | JSON object `{ defs: string[], workouts: string[], logs: string[] }` partitioned by UID and retained across logout/switch | `src/utils/fitnessSyncHelpers.ts` |
+| **`gl_deleted_ids_${uid}`** | Scoped Sync Tombstones | JSON object `{ defs: string[], workouts: string[], logs: string[], weightDates: string[] }` partitioned by UID and retained across logout/switch | `src/utils/fitnessSyncHelpers.ts` |
 | **`gl_deleted_ids_anon`** | Unauthenticated Tombstones | JSON object of tombstones for unauthenticated/offline sessions (cleared on login) | `src/utils/fitnessSyncHelpers.ts` |
 | **`gl_deleted_ids`** | Legacy Fallback Tombstones | Fallback tombstone key for backward compatibility | `src/utils/fitnessSyncHelpers.ts` |
 
@@ -442,7 +443,8 @@ All user data is strictly scoped under `/users/{userId}`:
 ```
 /users/{userId}                                     (Root user document: stores AppState fields)
   ├── cycleStart: string                            (YYYY-MM-DD)
-  ├── weightLog: map<string, number | map>          (date -> weight or { weight, updatedAt })
+  ├── cycleStartUpdatedAt?: number                  (Epoch milliseconds isolated from weight updates)
+  ├── weightLog: map<string, number | map>          (date -> weight or { weight, updatedAt? })
   ├── updatedAt: number                             (Epoch milliseconds)
   │
   ├── /exerciseDefinitions/{exerciseDefId}          (Subcollection: ExerciseDefinition documents)
@@ -466,13 +468,15 @@ All user data is strictly scoped under `/users/{userId}`:
    - If `cloud.updatedAt > local.updatedAt`: Cloud record replaces local (`winner: 'cloud'`).
    - If timestamps are equal: If stringified content matches, considered equal. If content differs, **local wins** as tie-breaker (`winner: 'local'`) and is uploaded to cloud.
 3. **Tombstones & Resurrection Prevention**:
-   - Deletions in local UI register IDs in `gl_deleted_ids_${uid}` (`{ defs: [], workouts: [], logs: [] }`).
+   - Deletions in local UI register IDs/dates in `gl_deleted_ids_${uid}` (`{ defs: [], workouts: [], logs: [], weightDates: [] }`).
+   - Deleting an individual weight date removes its Firestore `weightLog.<date>` field via `deleteField()` (`deleteBodyWeightFields()`).
+   - `readDeletedIdsTracker()` and `saveDeletedIdsTracker()` return explicit read/write status; cloud reconciliation aborts safely if tombstone storage is unreadable, corrupt, or fails to persist.
    - Sync purges queued tombstones from Firestore first.
-   - Incoming cloud records matching active tombstones are filtered out immediately, preventing deleted items from resurrecting.
+   - Incoming cloud records or deleted weight dates matching active tombstones are filtered out immediately, preventing deleted items from resurrecting.
 4. **Retry & Network Awareness**:
    - On initial connection failure, background sync retries up to 3 times with exponential backoff (2000 ms, 4000 ms).
    - If `navigator.onLine === false` or Firestore reports `unavailable`, retry pauses and waits for the `window` `'online'` event.
-   - `isSyncingRef` mutex prevents concurrent sync passes; `syncQueuedRef` ensures that rapid consecutive local mutations trigger exactly one follow-up sync.
+   - `isSyncingRef` mutex prevents concurrent sync passes; `queuedSyncRef` ensures that rapid consecutive local mutations trigger one consolidated follow-up sync for the active UID/generation.
 5. **Account Isolation & Sign-Out**:
    - When switching accounts (`prevUid !== currentUid`) or signing out (`logout()`), **UID-scoped tombstones (`gl_deleted_ids_${uid}`) are preserved** per UID so offline deletions still propagate when that user signs in again. Only unauthenticated tombstones (`gl_deleted_ids_anon`) are cleared when entering an authenticated account from anonymous mode.
    - `resetToDefaultData()` in `useFitnessData.ts` wipes snapshot/discrete keys (`gl_database_snapshot`, `gl_snapshot_staging`, `gl_exercise_definitions`, `gl_workouts`, `gl_logs`, `gl_state`) and re-seeds fresh default data, `clearActiveSession()` removes `gl_active_session`, `FitnessContext.tsx` / `useFitnessSync.ts` own clearing anonymous/legacy tombstones (`gl_deleted_ids_anon` / `gl_deleted_ids`), and `FitnessContext` awaits `clearAutoBackupsForAccountReset()` (which clears `gl_auto_backups`, `gl_auto_backups_meta`, and IndexedDB `auto_backups` via `clearBackupCheckpointsFromDb()` while leaving per-UID `pending_cloud_sync` records intact). If reset fails, `useFitnessSync` fences the incoming account (`accountResetStatus: 'failed'`, `retryAccountReset()`) rather than publishing mixed state.
