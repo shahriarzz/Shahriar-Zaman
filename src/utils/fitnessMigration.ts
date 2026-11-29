@@ -3,6 +3,8 @@ import { INITIAL_WORKOUTS, INITIAL_EXERCISE_DEFINITIONS } from '../types/initial
 import { dk, generateId } from './fitnessHelpers';
 import {
   sanitizeSessionLog,
+  sanitizeDeletedWeightDatesMap,
+  sanitizeTimestamp,
   isValidCalendarDate,
   parseStrictBoolean,
   sanitizeWorkoutSetCount
@@ -170,9 +172,20 @@ export function migrateV1ToV2(raw: {
       });
     }
 
+    const sanitizedDeletedWeightDates = sanitizeDeletedWeightDatesMap(raw.rawState.deletedWeightDates);
+
     appState = {
       cycleStart,
-      weightLog
+      ...(raw.rawState.cycleStartUpdatedAt !== undefined
+        ? { cycleStartUpdatedAt: sanitizeTimestamp(raw.rawState.cycleStartUpdatedAt, 0) }
+        : {}),
+      weightLog,
+      ...(sanitizedDeletedWeightDates !== undefined
+        ? { deletedWeightDates: sanitizedDeletedWeightDates }
+        : {}),
+      ...(raw.rawState.updatedAt !== undefined
+        ? { updatedAt: sanitizeTimestamp(raw.rawState.updatedAt, 0) }
+        : {})
     };
   }
 

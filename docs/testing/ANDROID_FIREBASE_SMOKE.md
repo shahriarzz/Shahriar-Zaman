@@ -56,6 +56,41 @@
 
 ---
 
+## Android App Links Verification (`http` / `https` `gainlog.app` & `com.gainlog.app://`)
+
+`android/app/src/main/AndroidManifest.xml` declares `<intent-filter android:autoVerify="true">` for both `http` and `https` schemes with `android:host="gainlog.app"`, alongside a separate custom-scheme `<intent-filter>` for `com.gainlog.app://`.
+
+### 1. Hosted Digital Asset Links & Signing Fingerprints (Release Gate)
+
+- Verify `https://gainlog.app/.well-known/assetlinks.json` is publicly reachable over HTTPS (`HTTP 200`, `Content-Type: application/json`, no redirect on `.well-known/assetlinks.json`).
+- Obtain the exact SHA-256 certificate fingerprints from your real signing keys (**never** fabricate or reuse placeholder hashes):
+  - Upload keystore: `keytool -list -v -keystore <release-keystore.jks> -alias <alias>`
+  - Google Play App Signing key: Google Play Console -> **Setup -> App signing -> App signing key certificate (SHA-256)**.
+- Confirm `assetlinks.json` contains `package_name: "com.gainlog.app"` and every active release + Play App Signing SHA-256 fingerprint under `sha256_cert_fingerprints`.
+
+### 2. Reproducible Device / Emulator Verification (`adb`)
+
+1. Inspect Android App Links verification state after installing a signed release or test build:
+   ```bash
+   adb shell pm get-app-links com.gainlog.app
+   adb shell pm verify-app-links --re-verify com.gainlog.app
+   ```
+   Confirm `gainlog.app` transitions from `legacy_failure` / `undefined` to `verified` once DNS + `assetlinks.json` + matching APK signing key are live.
+2. **Cold-start routing verification** (force-stop app first, then launch via `https`, `http`, and custom scheme):
+   ```bash
+   adb shell am force-stop com.gainlog.app
+   adb shell am start -W -a android.intent.action.VIEW -d "https://gainlog.app/history?date=2026-10-12&logId=log_42" com.gainlog.app
+   adb shell am force-stop com.gainlog.app
+   adb shell am start -W -a android.intent.action.VIEW -d "http://gainlog.app/analytics?section=frequency" com.gainlog.app
+   ```
+3. **Warm-resume routing verification** (leave GAINLOG backgrounded without force-stop, then fire a different link):
+   ```bash
+   adb shell am start -W -a android.intent.action.VIEW -d "https://gainlog.app/session/push_a"
+   ```
+   Confirm `CapApp.addListener('appUrlOpen')` updates the active tab/session inside the running `singleTask` `MainActivity` without spawning duplicate activity instances.
+
+---
+
 ## Sign-Off Record
 
 | Build / Version | Device / Android API | Test Firebase Project | Tester | Date | Result |

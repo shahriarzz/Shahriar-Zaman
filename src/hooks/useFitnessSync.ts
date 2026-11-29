@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, useReducer } from 'react';
-import { auth, signInWithGoogle, onAuthStateChanged, getRedirectResult, User } from '../lib/firebase';
+import { auth, signInWithGoogle, onAuthStateChanged, getRedirectResult, User, deleteField } from '../lib/firebase';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrorHandler';
 import { ExerciseDefinition, Workout, SessionLog, AppState } from '../types/fitness';
 import { authTransition, initialAuthState } from '../state/sync/authMachine';
@@ -486,20 +486,43 @@ export function useFitnessSync({
         }
       });
 
-      // 1. Deterministic App State Sync (including individual deleted weight dates)
+      // 1. Deterministic App State Sync (including cloud-persisted deletedWeightDates markers)
       const {
         merged: mergedState,
         needsUpload: stateNeedsUpload,
         deletedWeightDatesToSync,
+        deletedWeightTimestamps,
+        clearedCloudWeightMarkers,
         clearedWeightTombstones
       } = mergeAppState(appStateRef.current, cloudState, activeTracker.weightDates);
-      if (stateNeedsUpload) {
+      if (stateNeedsUpload || clearedCloudWeightMarkers.length > 0) {
         if (isStale()) return;
-        await saveAppState(uid, mergedState, true);
+        if (clearedCloudWeightMarkers.length > 0) {
+          const deletedWeightMarkersPatch: Record<string, number | ReturnType<typeof deleteField>> = {
+            ...(stateNeedsUpload ? (mergedState.deletedWeightDates || {}) : {})
+          };
+          clearedCloudWeightMarkers.forEach(date => {
+            deletedWeightMarkersPatch[date] = deleteField();
+          });
+          const appStateUploadPayload = stateNeedsUpload
+            ? { ...mergedState, deletedWeightDates: deletedWeightMarkersPatch }
+            : {
+                updatedAt: mergedState.updatedAt || Date.now(),
+                deletedWeightDates: deletedWeightMarkersPatch
+              };
+          await saveAppState(uid, appStateUploadPayload, true);
+        } else {
+          await saveAppState(uid, mergedState, true);
+        }
       }
       if (deletedWeightDatesToSync.length > 0) {
         if (isStale()) return;
-        await deleteBodyWeightFields(uid, deletedWeightDatesToSync, mergedState.updatedAt || Date.now());
+        await deleteBodyWeightFields(
+          uid,
+          deletedWeightDatesToSync,
+          mergedState.updatedAt || Date.now(),
+          deletedWeightTimestamps
+        );
         deletedWeightDatesToSync.forEach(date => {
           removeDeletedWeightDate(date, uid);
         });

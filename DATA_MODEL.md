@@ -136,6 +136,7 @@ export interface AppState {
   cycleStart: string;                                   // Calendar date string ('YYYY-MM-DD') anchoring Day 1 of the 8-day cycle
   cycleStartUpdatedAt?: number;                         // Epoch milliseconds timestamp updated solely by cycleStart mutations (falls back to updatedAt on legacy docs)
   weightLog?: Record<string, number | WeightLogEntry>;  // Map of 'YYYY-MM-DD' -> kg number OR { weight, updatedAt? }
+  deletedWeightDates?: Record<string, number>;          // Map of 'YYYY-MM-DD' -> epoch milliseconds deletion marker persisted cross-device in Firestore
   updatedAt?: number;                                   // Epoch milliseconds timestamp
 }
 ```
@@ -152,6 +153,7 @@ export interface ActiveSession {
   completionLogId?: string;               // Stable ID pinned during finishSession() so retries stay idempotent if a later step fails
 }
 ```
+*Durability Boundary*: Weight/reps keystrokes coalesce via a 250ms debounce (`scheduleDebouncedSave`), while session start, discrete set done/add/delete actions, `finishSession()`, `SessionView`/provider unmount, `visibilitychange: hidden`, `pagehide`, and `beforeunload` flush synchronously to `gl_active_session`. Unflushed keystrokes within <=250ms prior to abrupt process termination (`SIGKILL`, Android Force Stop, or sudden power loss) are not guaranteed to survive if lifecycle hooks do not fire.
 
 ---
 
@@ -445,6 +447,7 @@ All user data is strictly scoped under `/users/{userId}`:
   ├── cycleStart: string                            (YYYY-MM-DD)
   ├── cycleStartUpdatedAt?: number                  (Epoch milliseconds isolated from weight updates)
   ├── weightLog: map<string, number | map>          (date -> weight or { weight, updatedAt? })
+  ├── deletedWeightDates?: map<string, number>      (date -> canonical cloud deletion epoch milliseconds)
   ├── updatedAt: number                             (Epoch milliseconds)
   │
   ├── /exerciseDefinitions/{exerciseDefId}          (Subcollection: ExerciseDefinition documents)
@@ -468,11 +471,11 @@ All user data is strictly scoped under `/users/{userId}`:
    - If `cloud.updatedAt > local.updatedAt`: Cloud record replaces local (`winner: 'cloud'`).
    - If timestamps are equal: If stringified content matches, considered equal. If content differs, **local wins** as tie-breaker (`winner: 'local'`) and is uploaded to cloud.
 3. **Tombstones & Resurrection Prevention**:
-   - Deletions in local UI register IDs/dates in `gl_deleted_ids_${uid}` (`{ defs: [], workouts: [], logs: [], weightDates: [] }`).
-   - Deleting an individual weight date removes its Firestore `weightLog.<date>` field via `deleteField()` (`deleteBodyWeightFields()`).
+   - Deletions in local UI register IDs/dates in `gl_deleted_ids_${uid}` (`{ defs: [], workouts: [], logs: [], weightDates: {} }`).
+   - Deleting an individual weight date also persists `appState.deletedWeightDates[date]` locally and in Firestore while removing `weightLog.<date>` via `deleteField()` (`deleteBodyWeightFields()`). Clearing `gl_deleted_ids_${uid}.weightDates` after cloud sync does NOT delete `deletedWeightDates.<date>`, so offline devices reconnecting later continue to observe the deletion marker (`<= deletedAt` and legacy un-timestamped entries remain suppressed unless a deliberate re-log carries an explicit weight timestamp `> deletedAt`, which resolves `deletedWeightDates.<date>` atomically via `deleteField()`).
    - `readDeletedIdsTracker()` and `saveDeletedIdsTracker()` return explicit read/write status; cloud reconciliation aborts safely if tombstone storage is unreadable, corrupt, or fails to persist.
    - Sync purges queued tombstones from Firestore first.
-   - Incoming cloud records or deleted weight dates matching active tombstones are filtered out immediately, preventing deleted items from resurrecting.
+   - Incoming cloud records or deleted weight dates matching active tombstones or deletion markers are filtered out immediately, preventing deleted items from resurrecting.
 4. **Retry & Network Awareness**:
    - On initial connection failure, background sync retries up to 3 times with exponential backoff (2000 ms, 4000 ms).
    - If `navigator.onLine === false` or Firestore reports `unavailable`, retry pauses and waits for the `window` `'online'` event.

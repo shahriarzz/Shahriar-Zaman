@@ -67,6 +67,7 @@ export interface AppState {
   cycleStart: string; // YYYY-MM-DD
   cycleStartUpdatedAt?: number; // Epoch milliseconds of last cycleStart change
   weightLog?: Record<string, number | WeightLogEntry>; // date -> kg or { weight, updatedAt }
+  deletedWeightDates?: Record<string, number>; // date -> epoch milliseconds of latest body-weight deletion
   updatedAt?: number;
 }
 

@@ -685,4 +685,325 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
       expect(newerRes.clearedWeightTombstones).toEqual(['2026-08-01']);
     });
   });
+
+  describe('Issue #3B: Durable Cross-Device Body-Weight Deletion Markers', () => {
+    function isDeleteFieldSentinel(val: unknown): boolean {
+      return Boolean(
+        val &&
+        typeof val === 'object' &&
+        ((val as any).__deleteField === true || (val as any)._methodName === 'deleteField')
+      );
+    }
+
+    function applyFirestorePatch(target: Record<string, any>, patch: Record<string, any>) {
+      const next: Record<string, any> = { ...target };
+      for (const [k, v] of Object.entries(patch)) {
+        if (isDeleteFieldSentinel(v)) {
+          delete next[k];
+        } else if (
+          v &&
+          typeof v === 'object' &&
+          !Array.isArray(v) &&
+          !(v instanceof Date) &&
+          (k === 'weightLog' ||
+            k === 'deletedWeightDates' ||
+            Object.values(v).some(isDeleteFieldSentinel))
+        ) {
+          const mergedSub: Record<string, any> = { ...(next[k] || {}) };
+          for (const [sk, sv] of Object.entries(v)) {
+            if (isDeleteFieldSentinel(sv)) {
+              delete mergedSub[sk];
+            } else {
+              mergedSub[sk] = sv;
+            }
+          }
+          next[k] = mergedSub;
+        } else {
+          next[k] = v;
+        }
+      }
+      return next;
+    }
+
+    it('keeps deletion durable across devices after Device A clears local tombstones, suppresses stale offline copies, allows deliberate newer re-log, and preserves siblings', async () => {
+      const uid = 'uid-cross-device-weight-del';
+      const { sanitizeAppState } = await import('../utils/fitnessCalculations');
+
+      // Shared simulated Firestore /users/{uid} document
+      let cloudDoc: Record<string, any> = {
+        cycleStart: '2026-08-01',
+        cycleStartUpdatedAt: 1000,
+        weightLog: {
+          '2026-08-01': { weight: 80.0, updatedAt: 1000 },
+          '2026-08-02': { weight: 80.5, updatedAt: 2000 },
+        },
+        updatedAt: 2000,
+      };
+
+      const cloneSanitizedCloud = () => sanitizeAppState(JSON.parse(JSON.stringify(cloudDoc)));
+
+      vi.spyOn(firestoreService, 'getExerciseDefinitions').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getWorkouts').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getLogs').mockResolvedValue({});
+      vi.spyOn(firestoreService, 'getAppState').mockImplementation(async () => cloneSanitizedCloud());
+      vi.spyOn(firestoreService, 'saveExerciseDefinitionsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveWorkoutsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveLogsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'subscribeExerciseDefinitions').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribeWorkouts').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribeLogs').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribeAppState').mockReturnValue(vi.fn());
+      vi.spyOn(backupDb, 'getPendingCloudReconciliationFromDb').mockResolvedValue(null);
+
+      const saveAppStateSpy = vi.spyOn(firestoreService, 'saveAppState').mockImplementation(async (_u, patch: any, merge = true) => {
+        cloudDoc = merge ? applyFirestorePatch(cloudDoc, patch) : JSON.parse(JSON.stringify(patch));
+      });
+      vi.spyOn(firestoreService, 'deleteBodyWeightFields').mockImplementation(async (_u, dates, updatedAt, deletedTimestamps) => {
+        const nextWeight = { ...(cloudDoc.weightLog || {}) };
+        const nextDeleted = { ...(cloudDoc.deletedWeightDates || {}) };
+        for (const d of dates) {
+          delete nextWeight[d];
+          nextDeleted[d] = deletedTimestamps?.[d] ?? updatedAt;
+        }
+        cloudDoc = {
+          ...cloudDoc,
+          weightLog: nextWeight,
+          deletedWeightDates: nextDeleted,
+          updatedAt,
+        };
+      });
+
+      // ---- STEP 1: Device A deletes '2026-08-01' while online ----
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(5000);
+      const appStateARef = {
+        current: {
+          cycleStart: '2026-08-01',
+          cycleStartUpdatedAt: 1000,
+          weightLog: {
+            '2026-08-01': { weight: 80.0, updatedAt: 1000 },
+            '2026-08-02': { weight: 80.5, updatedAt: 2000 },
+          },
+          updatedAt: 2000,
+        } as AppState,
+      };
+      const commitA = vi.fn((partial: any) => {
+        if (partial.appState) appStateARef.current = partial.appState;
+        return {
+          success: true,
+          snapshot: { exerciseDefinitions: [], workouts: [], logs: {}, appState: appStateARef.current },
+        };
+      });
+
+      const logsARef = { current: {} };
+      const workoutsARef = { current: [] };
+      const pushAutoBackupA = vi.fn().mockResolvedValue({ success: true });
+      const setSyncStatusA = vi.fn();
+      const setSyncErrorA = vi.fn();
+      let logsHookA: any;
+      const HarnessA = () => {
+        logsHookA = useFitnessLogs({
+          user: { uid } as any,
+          logsRef: logsARef,
+          appStateRef: appStateARef,
+          workoutsRef: workoutsARef,
+          commitFitnessSnapshot: commitA,
+          pushAutoBackup: pushAutoBackupA,
+          setSyncStatus: setSyncStatusA,
+          setSyncError: setSyncErrorA,
+        });
+        return null;
+      };
+
+      root = createRoot(container);
+      await act(async () => {
+        root!.render(React.createElement(HarnessA));
+      });
+      await act(async () => {
+        await logsHookA.deleteBodyWeight('2026-08-01');
+      });
+
+      // Device A local retry tombstone has been cleared after Firestore delete succeeded,
+      // yet canonical cloud deletedWeightDates['2026-08-01'] remains persisted at 5000!
+      expect(getDeletedIdsTracker(uid).weightDates?.['2026-08-01']).toBeUndefined();
+      expect(cloudDoc.weightLog['2026-08-01']).toBeUndefined();
+      expect(cloudDoc.deletedWeightDates['2026-08-01']).toBe(5000);
+      expect(cloudDoc.weightLog['2026-08-02']).toEqual({ weight: 80.5, updatedAt: 2000 });
+
+      await act(async () => {
+        root?.unmount();
+      });
+      root = null;
+      localStorage.clear();
+      _resetInMemoryTombstoneGuardsForTests();
+
+      // ---- STEP 2: Device B retains older local copy while offline + makes unrelated sibling weight/cycle changes ----
+      let authCbB: any;
+      vi.spyOn(await import('../lib/firebase'), 'onAuthStateChanged').mockImplementation((_auth, cb: any) => {
+        authCbB = cb;
+        return vi.fn();
+      });
+
+      const appStateBRef = {
+        current: {
+          cycleStart: '2026-08-01',
+          cycleStartUpdatedAt: 1000,
+          weightLog: {
+            '2026-08-01': { weight: 80.0, updatedAt: 1000 }, // Older local entry before deletion at 5000
+            '2026-08-02': { weight: 80.5, updatedAt: 2000 },
+            '2026-08-03': { weight: 81.0, updatedAt: 6000 }, // Unrelated newer entry bumping AppState.updatedAt to 6000
+          },
+          updatedAt: 6000,
+        } as AppState,
+      };
+      const commitB = vi.fn((partial: any) => {
+        if (partial.appState) appStateBRef.current = partial.appState;
+        return {
+          success: true,
+          snapshot: { exerciseDefinitions: [], workouts: [], logs: {}, appState: appStateBRef.current },
+        };
+      });
+
+      const exerciseDefsBRef = { current: [] as any[] };
+      const workoutsBRef = { current: [] as Workout[] };
+      const logsBRef = { current: {} as Record<string, SessionLog> };
+      const pushAutoBackupB = vi.fn().mockResolvedValue({ success: true });
+
+      let syncHookB: any;
+      let logsHookB: any;
+      const HarnessB = () => {
+        syncHookB = useFitnessSync({
+          exerciseDefsRef: exerciseDefsBRef,
+          workoutsRef: workoutsBRef,
+          logsRef: logsBRef,
+          appStateRef: appStateBRef,
+          commitFitnessSnapshot: commitB,
+        });
+        logsHookB = useFitnessLogs({
+          user: syncHookB.user,
+          logsRef: logsBRef,
+          appStateRef: appStateBRef,
+          workoutsRef: workoutsBRef,
+          commitFitnessSnapshot: commitB,
+          pushAutoBackup: pushAutoBackupB,
+          setSyncStatus: syncHookB.setSyncStatus,
+          setSyncError: syncHookB.setSyncError,
+        });
+        return null;
+      };
+
+      // ---- STEP 3 & 4: Device B reconnects AFTER Device A's local tombstone was cleared ----
+      saveAppStateSpy.mockClear();
+      root = createRoot(container);
+      await act(async () => {
+        root!.render(React.createElement(HarnessB));
+      });
+      await act(async () => {
+        await authCbB({ uid, email: 'cross@test.com' });
+        await new Promise((r) => setTimeout(r, 30));
+      });
+
+      // Deleted date MUST stay suppressed locally and MUST NOT upload to Firestore;
+      // unrelated AppState.updatedAt (6000) MUST NOT overwrite deletedWeightDates['2026-08-01'] (5000)
+      expect(appStateBRef.current.weightLog?.['2026-08-01']).toBeUndefined();
+      expect(cloudDoc.weightLog['2026-08-01']).toBeUndefined();
+      expect(cloudDoc.deletedWeightDates['2026-08-01']).toBe(5000);
+      expect(appStateBRef.current.deletedWeightDates?.['2026-08-01']).toBe(5000);
+      // Sibling dates remain intact across both local and cloud
+      expect(cloudDoc.weightLog['2026-08-02']).toEqual({ weight: 80.5, updatedAt: 2000 });
+      expect(cloudDoc.weightLog['2026-08-03']).toEqual({ weight: 81.0, updatedAt: 6000 });
+      expect(appStateBRef.current.cycleStart).toBe('2026-08-01');
+
+      // ---- STEP 5 & 6: Deliberate newer re-log of '2026-08-01' supersedes marker cleanly & keeps siblings unchanged ----
+      nowSpy.mockReturnValue(7000);
+      await act(async () => {
+        await logsHookB.logBodyWeight('2026-08-01', 81.6);
+      });
+
+      expect(appStateBRef.current.weightLog?.['2026-08-01']).toEqual({ weight: 81.6, updatedAt: 7000 });
+      expect(appStateBRef.current.deletedWeightDates?.['2026-08-01']).toBeUndefined();
+      expect(cloudDoc.weightLog['2026-08-01']).toEqual({ weight: 81.6, updatedAt: 7000 });
+      expect(cloudDoc.deletedWeightDates?.['2026-08-01']).toBeUndefined();
+      expect(cloudDoc.weightLog['2026-08-02']).toEqual({ weight: 80.5, updatedAt: 2000 });
+      expect(cloudDoc.weightLog['2026-08-03']).toEqual({ weight: 81.0, updatedAt: 6000 });
+    });
+
+    it('suppresses legacy untimestamped weights and prevents unrelated cycleStart updates from overriding deletion markers', async () => {
+      const { sanitizeAppState } = await import('../utils/fitnessCalculations');
+      const { migrateV1ToV2 } = await import('../utils/fitnessMigration');
+
+      // Sanitization validates calendar dates & timestamps strictly
+      const sanitized = sanitizeAppState({
+        cycleStart: '2026-08-01',
+        deletedWeightDates: {
+          '2026-08-01': 5000.9,
+          '2026-02-31': 9000, // invalid calendar date
+          '2026-08-02': -1,   // negative timestamp
+          '2026-08-03': Number.NaN,
+        },
+      });
+      expect(sanitized.deletedWeightDates).toEqual({ '2026-08-01': 5000 });
+
+      // migrateV1ToV2 preserves deletedWeightDates, cycleStartUpdatedAt, and updatedAt
+      const migrated = migrateV1ToV2({
+        rawDefs: [],
+        rawWorkouts: [],
+        rawLogs: {},
+        rawState: {
+          cycleStart: '2026-08-01',
+          cycleStartUpdatedAt: 1200,
+          weightLog: { '2026-08-02': 80 },
+          deletedWeightDates: { '2026-08-01': 5000 },
+          updatedAt: 5000,
+        },
+      });
+      expect(migrated.appState.deletedWeightDates).toEqual({ '2026-08-01': 5000 });
+      expect(migrated.appState.cycleStartUpdatedAt).toBe(1200);
+      expect(migrated.appState.updatedAt).toBe(5000);
+
+      // Legacy numeric weight (no entry-level updatedAt) on Device B with bumped cycleStart/AppState.updatedAt
+      // must still be suppressed by cloud deletion marker at 5000
+      const localWithLegacyAndCycleBump: AppState = {
+        cycleStart: '2026-08-05',
+        cycleStartUpdatedAt: 9000,
+        weightLog: {
+          '2026-08-01': 79.5, // Legacy numeric entry (no explicit entry timestamp)
+          '2026-08-02': 80.2, // Sibling legacy entry untouched
+        },
+        updatedAt: 9000,
+      };
+      const cloudWithMarker: AppState = {
+        cycleStart: '2026-08-01',
+        cycleStartUpdatedAt: 1000,
+        weightLog: {
+          '2026-08-02': 80.2,
+        },
+        deletedWeightDates: {
+          '2026-08-01': 5000,
+        },
+        updatedAt: 5000,
+      };
+
+      const mergedRes = mergeAppState(localWithLegacyAndCycleBump, cloudWithMarker);
+      expect(mergedRes.merged.weightLog?.['2026-08-01']).toBeUndefined();
+      expect(mergedRes.merged.weightLog?.['2026-08-02']).toBe(80.2);
+      expect(mergedRes.merged.deletedWeightDates).toEqual({ '2026-08-01': 5000 });
+      expect(mergedRes.merged.cycleStart).toBe('2026-08-05');
+      expect(mergedRes.needsUpload).toBe(true); // Pushes cycleStart=2026-08-05 without restoring 2026-08-01
+
+      // Offline re-log strictly newer than cloud marker sets clearedCloudWeightMarkers for atomic deleteField()
+      const localRelogOffline: AppState = {
+        cycleStart: '2026-08-01',
+        weightLog: {
+          '2026-08-01': { weight: 82.0, updatedAt: 7500 },
+          '2026-08-02': 80.2,
+        },
+        updatedAt: 7500,
+      };
+      const relogMerge = mergeAppState(localRelogOffline, cloudWithMarker);
+      expect(relogMerge.merged.weightLog?.['2026-08-01']).toEqual({ weight: 82.0, updatedAt: 7500 });
+      expect(relogMerge.merged.deletedWeightDates).toBeUndefined();
+      expect(relogMerge.clearedCloudWeightMarkers).toEqual(['2026-08-01']);
+      expect(relogMerge.needsUpload).toBe(true);
+    });
+  });
 });

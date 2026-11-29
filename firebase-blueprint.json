@@ -6,7 +6,10 @@
       "type": "object",
       "properties": {
         "cycleStart": { "type": "string", "format": "date", "description": "The date the 8-day cycle started" },
-        "weightLog": { "type": "object", "description": "Map of date string to body weight number" }
+        "cycleStartUpdatedAt": { "type": "number", "description": "Epoch milliseconds timestamp isolated to cycleStart mutations" },
+        "weightLog": { "type": "object", "description": "Map of date string to body weight number or { weight, updatedAt }" },
+        "deletedWeightDates": { "type": "object", "description": "Map of date string to canonical deletion epoch milliseconds" },
+        "updatedAt": { "type": "number", "description": "Last mutation epoch milliseconds timestamp" }
       },
       "required": ["cycleStart"]
     },

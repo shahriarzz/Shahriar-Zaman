@@ -865,23 +865,86 @@ function hasExplicitWeightTimestamp(raw: number | WeightLogEntry | undefined): b
   );
 }
 
+function isValidDeletionMarkerTimestamp(val: unknown): val is number {
+  return typeof val === 'number' && Number.isFinite(val) && val >= 0;
+}
+
+export interface MergeAppStateResult {
+  merged: AppState;
+  needsUpload: boolean;
+  deletedWeightDatesToSync: string[];
+  deletedWeightTimestamps: Record<string, number>;
+  clearedCloudWeightMarkers: string[];
+  clearedWeightTombstones: string[];
+}
+
 export function mergeAppState(
   localState: AppState,
   cloudState: AppState | null,
   weightTombstones: Record<string, number> = {}
-): {
-  merged: AppState;
-  needsUpload: boolean;
-  deletedWeightDatesToSync: string[];
-  clearedWeightTombstones: string[];
-} {
+): MergeAppStateResult {
   if (!cloudState) {
-    const activeTombstones = Object.keys(weightTombstones);
+    const localDeletedDates = localState.deletedWeightDates || {};
+    const mergedWeight: Record<string, number | WeightLogEntry> = {};
+    const mergedDeletedWeightDates: Record<string, number> = {};
+    const clearedWeightTombstones: string[] = [];
+    const localUpdated = localState.updatedAt || 0;
+
+    const allDates = new Set([
+      ...Object.keys(localState.weightLog || {}),
+      ...Object.keys(localDeletedDates),
+      ...Object.keys(weightTombstones || {})
+    ]);
+
+    allDates.forEach(date => {
+      const localRaw = localState.weightLog?.[date];
+      const localEntry = normalizeWeightEntry(localRaw, localUpdated);
+      const localMarker = isValidDeletionMarkerTimestamp(localDeletedDates[date]) ? localDeletedDates[date] : undefined;
+      const tombstoneTs = isValidDeletionMarkerTimestamp(weightTombstones?.[date]) ? weightTombstones[date] : undefined;
+      const effectiveDeletedAt =
+        localMarker !== undefined || tombstoneTs !== undefined
+          ? Math.max(localMarker ?? -1, tombstoneTs ?? -1)
+          : undefined;
+
+      if (effectiveDeletedAt !== undefined) {
+        const localRecreated = Boolean(
+          localEntry && hasExplicitWeightTimestamp(localRaw) && localEntry.updatedAt > effectiveDeletedAt
+        );
+        if (localRecreated) {
+          mergedWeight[date] = localRaw !== undefined ? localRaw : localEntry!;
+          if (tombstoneTs !== undefined) {
+            clearedWeightTombstones.push(date);
+          }
+        } else {
+          mergedDeletedWeightDates[date] = effectiveDeletedAt;
+          if (tombstoneTs !== undefined) {
+            clearedWeightTombstones.push(date);
+          }
+        }
+        return;
+      }
+
+      if (localEntry) {
+        mergedWeight[date] = localRaw !== undefined ? localRaw : localEntry;
+      }
+    });
+
+    const hasMergedDeleted = Object.keys(mergedDeletedWeightDates).length > 0;
+    const merged: AppState = {
+      cycleStart: localState.cycleStart,
+      ...(localState.cycleStartUpdatedAt !== undefined ? { cycleStartUpdatedAt: localState.cycleStartUpdatedAt } : {}),
+      ...(localState.weightLog !== undefined || Object.keys(mergedWeight).length > 0 ? { weightLog: mergedWeight } : {}),
+      ...(hasMergedDeleted ? { deletedWeightDates: mergedDeletedWeightDates } : {}),
+      ...(localState.updatedAt !== undefined ? { updatedAt: localState.updatedAt } : {})
+    };
+
     return {
-      merged: localState,
+      merged,
       needsUpload: true,
       deletedWeightDatesToSync: [],
-      clearedWeightTombstones: activeTombstones,
+      deletedWeightTimestamps: {},
+      clearedCloudWeightMarkers: [],
+      clearedWeightTombstones,
     };
   }
 
@@ -930,15 +993,21 @@ export function mergeAppState(
     cycleStartUpdatedAt = localState.cycleStartUpdatedAt ?? cloudState.cycleStartUpdatedAt;
   }
 
-  // Per-entry timestamp merge for weightLog, respecting deletion tombstones
+  // Per-entry timestamp merge for weightLog, respecting cloud deletedWeightDates markers & local deletion tombstones
   const mergedWeight: Record<string, number | WeightLogEntry> = {};
+  const mergedDeletedWeightDates: Record<string, number> = {};
   const allDates = new Set([
     ...Object.keys(localState.weightLog || {}),
-    ...Object.keys(cloudState.weightLog || {})
+    ...Object.keys(cloudState.weightLog || {}),
+    ...Object.keys(localState.deletedWeightDates || {}),
+    ...Object.keys(cloudState.deletedWeightDates || {}),
+    ...Object.keys(weightTombstones || {})
   ]);
 
   let weightNeedsUpload = false;
   const deletedWeightDatesToSync: string[] = [];
+  const deletedWeightTimestamps: Record<string, number> = {};
+  const clearedCloudWeightMarkers: string[] = [];
   const clearedWeightTombstones: string[] = [];
 
   allDates.forEach(date => {
@@ -947,26 +1016,49 @@ export function mergeAppState(
 
     const localEntry = normalizeWeightEntry(localRaw, localUpdated);
     const cloudEntry = normalizeWeightEntry(cloudRaw, cloudUpdated);
-    const tombstoneTs = weightTombstones[date];
+    const localMarker = isValidDeletionMarkerTimestamp(localState.deletedWeightDates?.[date])
+      ? localState.deletedWeightDates![date]
+      : undefined;
+    const cloudMarker = isValidDeletionMarkerTimestamp(cloudState.deletedWeightDates?.[date])
+      ? cloudState.deletedWeightDates![date]
+      : undefined;
+    const tombstoneTs = isValidDeletionMarkerTimestamp(weightTombstones?.[date])
+      ? weightTombstones[date]
+      : undefined;
 
-    if (tombstoneTs !== undefined) {
+    const effectiveDeletedAt =
+      localMarker !== undefined || cloudMarker !== undefined || tombstoneTs !== undefined
+        ? Math.max(localMarker ?? -1, cloudMarker ?? -1, tombstoneTs ?? -1)
+        : undefined;
+
+    if (effectiveDeletedAt !== undefined) {
       const localRecreated = Boolean(
-        localEntry && hasExplicitWeightTimestamp(localRaw) && localEntry.updatedAt > tombstoneTs
+        localEntry && hasExplicitWeightTimestamp(localRaw) && localEntry.updatedAt > effectiveDeletedAt
       );
       const cloudRecreated = Boolean(
-        cloudEntry && hasExplicitWeightTimestamp(cloudRaw) && cloudEntry.updatedAt > tombstoneTs
+        cloudEntry && hasExplicitWeightTimestamp(cloudRaw) && cloudEntry.updatedAt > effectiveDeletedAt
       );
 
       if (localRecreated && !cloudRecreated) {
         mergedWeight[date] = localRaw !== undefined ? localRaw : localEntry!;
         weightNeedsUpload = true;
-        clearedWeightTombstones.push(date);
+        if (cloudMarker !== undefined) {
+          clearedCloudWeightMarkers.push(date);
+        }
+        if (tombstoneTs !== undefined) {
+          clearedWeightTombstones.push(date);
+        }
         return;
       }
 
       if (cloudRecreated && (!localRecreated || cloudEntry!.updatedAt > localEntry!.updatedAt)) {
         mergedWeight[date] = cloudRaw !== undefined ? cloudRaw : cloudEntry!;
-        clearedWeightTombstones.push(date);
+        if (cloudMarker !== undefined) {
+          clearedCloudWeightMarkers.push(date);
+        }
+        if (tombstoneTs !== undefined) {
+          clearedWeightTombstones.push(date);
+        }
         return;
       }
 
@@ -979,13 +1071,25 @@ export function mergeAppState(
         } else {
           mergedWeight[date] = cloudRaw !== undefined ? cloudRaw : cloudEntry!;
         }
-        clearedWeightTombstones.push(date);
+        if (cloudMarker !== undefined) {
+          clearedCloudWeightMarkers.push(date);
+        }
+        if (tombstoneTs !== undefined) {
+          clearedWeightTombstones.push(date);
+        }
         return;
       }
 
-      // Active deletion tombstone wins: omit entry from merged weightLog and delete from cloud if present
-      if (cloudEntry) {
+      // Active deletion marker wins: suppress older or legacy entries and keep cloud/local marker synchronized
+      mergedDeletedWeightDates[date] = effectiveDeletedAt;
+      const cloudHasEntry = cloudEntry !== null;
+      const cloudMarkerNeedsSync = cloudMarker === undefined || cloudMarker < effectiveDeletedAt;
+      if (cloudHasEntry || cloudMarkerNeedsSync) {
         deletedWeightDatesToSync.push(date);
+        deletedWeightTimestamps[date] = effectiveDeletedAt;
+      } else if (tombstoneTs !== undefined) {
+        // Cloud already persists a >= marker and has no weight entry for this date; safe to clear local retry queue
+        clearedWeightTombstones.push(date);
       }
       return;
     }
@@ -1019,11 +1123,19 @@ export function mergeAppState(
     cycleStart,
     ...(cycleStartUpdatedAt !== undefined ? { cycleStartUpdatedAt } : {}),
     weightLog: mergedWeight,
+    ...(Object.keys(mergedDeletedWeightDates).length > 0 ? { deletedWeightDates: mergedDeletedWeightDates } : {}),
     updatedAt: Math.max(localUpdated, cloudUpdated)
   };
 
   const needsUpload = weightNeedsUpload || cycleStartNeedsUpload || (localUpdated > cloudUpdated);
 
-  return { merged, needsUpload, deletedWeightDatesToSync, clearedWeightTombstones };
+  return {
+    merged,
+    needsUpload,
+    deletedWeightDatesToSync,
+    deletedWeightTimestamps,
+    clearedCloudWeightMarkers,
+    clearedWeightTombstones
+  };
 }
 

@@ -242,6 +242,20 @@ export function useActiveSession() {
     return { success: false, error: removeRes.error.message };
   }, [reportPersistenceError]);
 
+  /**
+   * Coalesces high-frequency weight/reps typing updates with a 250ms debounce to avoid
+   * synchronous JSON serialization + localStorage writes on every keystroke.
+   *
+   * Durability boundary:
+   * - Synchronous flushes run immediately on session start, discrete set done/add/delete
+   *   actions (`flushImmediately = true`), `finishSession()`, `SessionView` unmount,
+   *   `ActiveSessionProvider` unmount, `visibilitychange` (`hidden`), `pagehide`, and
+   *   `beforeunload`.
+   * - Remaining limitation: if the browser tab or Android WebView process is killed
+   *   abruptly (`SIGKILL`, Android Force Stop, or sudden power loss) without firing
+   *   lifecycle events within 250ms of the last unflushed keystroke, those keystrokes
+   *   within that <=250ms window are not guaranteed to be persisted.
+   */
   const scheduleDebouncedSave = useCallback((expectedRevision: number) => {
     hasPendingWriteRef.current = true;
     if (debounceTimerRef.current) {
@@ -279,7 +293,8 @@ export function useActiveSession() {
     }, 250);
   }, [reportPersistenceError]);
 
-  // Flush synchronously on pagehide, beforeunload, visibilitychange (hidden), and unmount
+  // Flush synchronously on pagehide, beforeunload, visibilitychange (hidden), and provider unmount
+  // (best-effort lifecycle signals; abrupt SIGKILL / force-stop / power loss cannot fire these handlers).
   useEffect(() => {
     const handleLifecycleFlush = () => {
       flushActiveSession({ onlyIfPending: true });

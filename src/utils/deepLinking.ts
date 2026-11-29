@@ -30,7 +30,7 @@ function sanitizeSafeParam(raw: string | null | undefined, maxLen = MAX_ID_LENGT
 function normalizePathSegments(parsed: URL): string[] | null {
   const protocol = parsed.protocol.toLowerCase();
 
-  if (protocol === 'https:') {
+  if (protocol === 'https:' || protocol === 'http:') {
     if (parsed.hostname.toLowerCase() !== 'gainlog.app' || parsed.port) {
       return null;
     }
@@ -78,8 +78,8 @@ function normalizePathSegments(parsed: URL): string[] | null {
 }
 
 /**
- * Parses an incoming HTTPS App Link (`https://gainlog.app/...`) or custom-scheme
- * deep link (`com.gainlog.app://...`) into a validated internal navigation action.
+ * Parses an incoming App Link (`https://gainlog.app/...` or `http://gainlog.app/...`) or
+ * custom-scheme deep link (`com.gainlog.app://...`) into a validated internal navigation action.
  * Returns null for malformed, untrusted, or unrecognized URLs without throwing.
  */
 export function parseDeepLinkUrl(rawUrl: string | null | undefined): DeepLinkRouteAction | null {

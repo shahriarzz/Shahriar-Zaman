@@ -186,6 +186,28 @@ describe('Issue #4 — Android Deep Linking', () => {
         tab: 'session',
         workoutId: 'pull_a',
       });
+      expect(parseDeepLinkUrl('http://gainlog.app/history?date=2026-10-12')).toEqual({
+        tab: 'history',
+        target: { date: '2026-10-12' },
+      });
+      expect(parseDeepLinkUrl('http://gainlog.app/analytics?section=frequency')).toEqual({
+        tab: 'analytics',
+        focusSection: 'frequency',
+      });
+    });
+
+    it('declares both http and https App Links for gainlog.app in AndroidManifest.xml with autoVerify', async () => {
+      const fs = await import('node:fs');
+      const path = await import('node:path');
+      const manifest = fs.readFileSync(
+        path.resolve(process.cwd(), 'android/app/src/main/AndroidManifest.xml'),
+        'utf8'
+      );
+      expect(manifest).toContain('android:autoVerify="true"');
+      expect(manifest).toContain('<data android:scheme="http" />');
+      expect(manifest).toContain('<data android:scheme="https" />');
+      expect(manifest).toContain('<data android:host="gainlog.app" />');
+      expect(manifest).toContain('<data android:scheme="com.gainlog.app" />');
     });
 
     it('parses com.gainlog.app custom scheme links cleanly', () => {
@@ -210,7 +232,8 @@ describe('Issue #4 — Android Deep Linking', () => {
       expect(parseDeepLinkUrl(undefined)).toBeNull();
       expect(parseDeepLinkUrl('')).toBeNull();
       expect(parseDeepLinkUrl('not a url')).toBeNull();
-      expect(parseDeepLinkUrl('http://gainlog.app/history')).toBeNull();
+      expect(parseDeepLinkUrl('http://evil.com/history')).toBeNull();
+      expect(parseDeepLinkUrl('http://gainlog.app:8080/history')).toBeNull();
       expect(parseDeepLinkUrl('https://evil.com/history')).toBeNull();
       expect(parseDeepLinkUrl('https://gainlog.app.evil.com/history')).toBeNull();
       expect(parseDeepLinkUrl('https://user:pass@gainlog.app/manage')).toBeNull();

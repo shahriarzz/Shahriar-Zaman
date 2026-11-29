@@ -799,6 +799,19 @@ export function normalizeWeightEntry(
   return null;
 }
 
+export function sanitizeDeletedWeightDatesMap(raw: unknown): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const sanitized: Record<string, number> = {};
+  Object.entries(raw as Record<string, unknown>).forEach(([date, ts]) => {
+    if (!isValidCalendarDate(date)) return;
+    if (typeof ts !== 'number' || !Number.isFinite(ts) || ts < 0) return;
+    sanitized[date.trim()] = Math.floor(ts);
+  });
+  return sanitized;
+}
+
 /**
  * Sanitizes and validates AppState loaded from remote sync or external imports.
  */
@@ -828,12 +841,17 @@ export function sanitizeAppState(raw: any): AppState {
     });
   }
 
+  const sanitizedDeletedWeightDates = sanitizeDeletedWeightDatesMap(raw?.deletedWeightDates);
+
   return {
     cycleStart,
     ...(raw?.cycleStartUpdatedAt !== undefined
       ? { cycleStartUpdatedAt: sanitizeTimestamp(raw.cycleStartUpdatedAt, 0) }
       : {}),
     ...(hasWeightLog ? { weightLog: sanitizedWeightLog } : {}),
+    ...(sanitizedDeletedWeightDates !== undefined
+      ? { deletedWeightDates: sanitizedDeletedWeightDates }
+      : {}),
     ...(raw?.updatedAt !== undefined ? { updatedAt: sanitizeTimestamp(raw.updatedAt, 0) } : {})
   };
 }

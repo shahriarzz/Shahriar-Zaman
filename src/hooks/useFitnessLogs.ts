@@ -1,17 +1,19 @@
 import React, { useCallback, useMemo } from 'react';
 import { User } from 'firebase/auth';
 import { SessionLog, AppState, Workout } from '../types/fitness';
+import { deleteField } from '../lib/firebase';
 import {
   trackDeletedId,
   trackDeletedWeightDate,
   removeDeletedId,
   removeDeletedWeightDate,
+  readDeletedIdsTracker,
   hasTombstonePersistenceFailure,
   getTombstonePersistenceError
 } from '../utils/fitnessSyncHelpers';
 import { saveLog, deleteLog as deleteLogFirestore, saveAppState, deleteLogsBatch, deleteBodyWeightFields } from '../services/fitnessFirestore';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrorHandler';
-import { sanitizeSessionLog, BODY_WEIGHT_LIMITS } from '../utils/fitnessCalculations';
+import { sanitizeSessionLog, BODY_WEIGHT_LIMITS, normalizeWeightEntry } from '../utils/fitnessCalculations';
 import { FitnessDatabaseSnapshot } from './useFitnessData';
 import { PushAutoBackup } from './useFitnessBackups';
 
@@ -202,9 +204,18 @@ export function useFitnessLogs({
       return;
     }
     const roundedWeight = Math.round(weight * 10) / 10;
-    const now = Date.now();
     const currentAppState = appStateRef.current;
+    const existingMarkerTs = currentAppState.deletedWeightDates?.[date];
+    const trackerRead = readDeletedIdsTracker(user?.uid);
+    const localTombstoneTs = trackerRead.ok ? trackerRead.tracker.weightDates?.[date] : undefined;
+    const now = Math.max(
+      Date.now(),
+      typeof existingMarkerTs === 'number' && Number.isFinite(existingMarkerTs) ? existingMarkerTs + 1 : 0,
+      typeof localTombstoneTs === 'number' && Number.isFinite(localTombstoneTs) ? localTombstoneTs + 1 : 0
+    );
     const weightEntry = { weight: roundedWeight, updatedAt: now };
+    const nextDeletedWeightDates = { ...(currentAppState.deletedWeightDates || {}) };
+    delete nextDeletedWeightDates[date];
     const preservedCycleTs =
       currentAppState.cycleStartUpdatedAt !== undefined
         ? currentAppState.cycleStartUpdatedAt
@@ -215,6 +226,11 @@ export function useFitnessLogs({
       weightLog: { ...(currentAppState.weightLog || {}), [date]: weightEntry },
       updatedAt: now
     };
+    if (Object.keys(nextDeletedWeightDates).length > 0) {
+      nextState.deletedWeightDates = nextDeletedWeightDates;
+    } else {
+      delete nextState.deletedWeightDates;
+    }
 
     const commitRes = commitFitnessSnapshot({ appState: nextState });
     if (!commitRes || commitRes.success !== true) {
@@ -224,7 +240,15 @@ export function useFitnessLogs({
 
     if (user) {
       try {
-        await saveAppState(user.uid, { weightLog: { [date]: weightEntry }, updatedAt: now }, true);
+        await saveAppState(
+          user.uid,
+          {
+            weightLog: { [date]: weightEntry },
+            deletedWeightDates: { [date]: deleteField() },
+            updatedAt: now
+          },
+          true
+        );
       } catch (error) {
         console.error("Failed to log body weight in cloud", error);
         handleFirestoreError(error, OperationType.UPDATE, `users/${user.uid}`);
@@ -235,10 +259,21 @@ export function useFitnessLogs({
   }, [user, appStateRef, commitFitnessSnapshot, setSyncStatus, setSyncError]);
 
   const deleteBodyWeight = useCallback(async (date: string): Promise<void> => {
-    const now = Date.now();
     const currentAppState = appStateRef.current;
+    const existingRaw = currentAppState.weightLog?.[date];
+    const existingNorm = normalizeWeightEntry(existingRaw, currentAppState.updatedAt ?? 0);
+    const existingMarkerTs = currentAppState.deletedWeightDates?.[date];
+    const now = Math.max(
+      Date.now(),
+      existingNorm?.updatedAt ?? 0,
+      typeof existingMarkerTs === 'number' && Number.isFinite(existingMarkerTs) ? existingMarkerTs : 0
+    );
     const nextLog = { ...(currentAppState.weightLog || {}) };
     delete nextLog[date];
+    const nextDeletedWeightDates = {
+      ...(currentAppState.deletedWeightDates || {}),
+      [date]: now
+    };
     const preservedCycleTs =
       currentAppState.cycleStartUpdatedAt !== undefined
         ? currentAppState.cycleStartUpdatedAt
@@ -247,6 +282,7 @@ export function useFitnessLogs({
       ...currentAppState,
       ...(currentAppState.cycleStart ? { cycleStartUpdatedAt: preservedCycleTs } : {}),
       weightLog: nextLog,
+      deletedWeightDates: nextDeletedWeightDates,
       updatedAt: now
     };
 

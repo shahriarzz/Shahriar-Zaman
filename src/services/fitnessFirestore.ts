@@ -191,20 +191,44 @@ export function subscribeLogs(
 // APP STATE FIRESTORE OPERATIONS
 // ==========================================
 
-export async function saveAppState(uid: string, appState: Partial<AppState>, merge = true): Promise<void> {
+export type AppStateFirestorePatch =
+  | Partial<AppState>
+  | (Omit<Partial<AppState>, 'weightLog' | 'deletedWeightDates'> & {
+      weightLog?: Record<string, number | { weight: number; updatedAt?: number } | ReturnType<typeof deleteField>>;
+      deletedWeightDates?: Record<string, number | ReturnType<typeof deleteField>>;
+    });
+
+export async function saveAppState(uid: string, appState: AppStateFirestorePatch, merge = true): Promise<void> {
   const ref = doc(db, 'users', uid);
-  await setDoc(ref, appState, { merge });
+  await setDoc(ref, appState as any, { merge });
 }
 
-export async function deleteBodyWeightFields(uid: string, dates: string[], updatedAt: number): Promise<void> {
+export async function deleteBodyWeightFields(
+  uid: string,
+  dates: string[],
+  updatedAt: number,
+  deletedTimestamps?: Record<string, number>
+): Promise<void> {
   const validDates = Array.from(new Set(dates.filter(d => typeof d === 'string' && d.trim().length > 0)));
   if (validDates.length === 0) return;
   const ref = doc(db, 'users', uid);
   const weightDeletions: Record<string, ReturnType<typeof deleteField>> = {};
+  const deletionMarkers: Record<string, number> = {};
   for (const date of validDates) {
     weightDeletions[date] = deleteField();
+    const rawTs = deletedTimestamps?.[date];
+    deletionMarkers[date] =
+      typeof rawTs === 'number' && Number.isFinite(rawTs) && rawTs >= 0 ? Math.floor(rawTs) : Math.floor(updatedAt);
   }
-  await setDoc(ref, { weightLog: weightDeletions, updatedAt } as any, { merge: true });
+  await setDoc(
+    ref,
+    {
+      weightLog: weightDeletions,
+      deletedWeightDates: deletionMarkers,
+      updatedAt
+    } as any,
+    { merge: true }
+  );
 }
 
 export async function getAppState(uid: string): Promise<AppState | null> {
