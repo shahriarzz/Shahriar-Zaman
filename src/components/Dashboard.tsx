@@ -176,7 +176,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               limitations: 'Skipping a past scheduled training day resets the current streak to 0.'
             }}
             detailAction={onNavigateToAnalytics ? {
-              label: 'View Scheduled Streak consistency in Analytics',
+              label: 'Open streak consistency in Analytics',
               onClick: () => onNavigateToAnalytics('consistency')
             } : undefined}
           />
@@ -198,7 +198,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               limitations: 'Counts both scheduled core sessions and completed bonus workouts.'
             }}
             detailAction={onNavigateToAnalytics ? {
-              label: 'View Training Frequency cadence in Analytics',
+              label: 'Open workout cadence in Analytics',
               onClick: () => onNavigateToAnalytics('frequency')
             } : undefined}
           />
@@ -243,7 +243,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               limitations: 'The sample indicator (1, 2, or 3+ lifts) only reflects how many matched exercises were paired — not statistical confidence.'
             }}
             detailAction={onNavigateToAnalytics ? {
-              label: 'View Strength Progress chart in Analytics',
+              label: 'Open strength chart in Analytics',
               onClick: () => onNavigateToAnalytics('strength')
             } : undefined}
           />
@@ -270,7 +270,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               limitations: 'Requires at least 1 evaluated scheduled training day before a score is displayed.'
             }}
             detailAction={onNavigateToAnalytics ? {
-              label: 'View Adherence consistency in Analytics',
+              label: 'Open protocol consistency in Analytics',
               onClick: () => onNavigateToAnalytics('consistency')
             } : undefined}
           />

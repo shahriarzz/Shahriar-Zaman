@@ -822,21 +822,21 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
         }) as HTMLButtonElement;
       };
 
-      const streakBtn = findKpiButtonByAccessibleText('View Scheduled Streak consistency in Analytics');
+      const streakBtn = findKpiButtonByAccessibleText('Open streak consistency in Analytics');
       expect(streakBtn).toBeTruthy();
       expect(streakBtn.textContent).toContain('4');
       expect(streakBtn.textContent).toContain('sessions');
       streakBtn.click();
       expect(mockOnNavigateToAnalytics).toHaveBeenCalledWith('consistency');
 
-      const freqBtn = findKpiButtonByAccessibleText('View Training Frequency cadence in Analytics');
+      const freqBtn = findKpiButtonByAccessibleText('Open workout cadence in Analytics');
       expect(freqBtn).toBeTruthy();
       expect(freqBtn.textContent).toContain('4.2');
       expect(freqBtn.textContent).toContain('/ week');
       freqBtn.click();
       expect(mockOnNavigateToAnalytics).toHaveBeenCalledWith('frequency');
 
-      const strengthBtn = findKpiButtonByAccessibleText('View Strength Progress chart in Analytics');
+      const strengthBtn = findKpiButtonByAccessibleText('Open strength chart in Analytics');
       expect(strengthBtn).toBeTruthy();
       strengthBtn.click();
       expect(mockOnNavigateToAnalytics).toHaveBeenCalledWith('strength');
