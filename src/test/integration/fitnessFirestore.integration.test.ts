@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { doc as fbDoc, getDoc as fbGetDoc, setDoc as fbSetDoc, deleteDoc as fbDeleteDoc } from 'firebase/firestore';
-import { auth, db } from '../../lib/firebase';
+import { auth, db, deleteField } from '../../lib/firebase';
 import {
   saveExerciseDefinition,
   saveExerciseDefinitionsBatch,
@@ -21,9 +21,12 @@ import {
   getLogs,
   subscribeLogs,
   saveAppState,
+  deleteBodyWeightFields,
   getAppState,
   subscribeAppState,
 } from '../../services/fitnessFirestore';
+import { sanitizeAppState } from '../../utils/fitnessCalculations';
+import { mergeAppState } from '../../utils/fitnessSyncHelpers';
 import { ExerciseDefinition, Workout, SessionLog, AppState } from '../../types/fitness';
 import {
   clearAllEmulators,
@@ -315,5 +318,140 @@ service cloud.firestore {
     expect(workoutEvents.length).toBe(prevCounts.workouts);
     expect(logEvents.length).toBe(prevCounts.logs);
     expect(stateEvents.length).toBe(prevCounts.state);
+  });
+
+  it('persists body-weight deletion markers via deleteBodyWeightFields(), preserves siblings and cycleStart metadata, and clears marker on newer re-log via saveAppState()', async () => {
+    const user = await createOrSignInUser(auth, 'weight-marker@example.com');
+    const uid = user.uid;
+
+    await saveAppState(uid, {
+      cycleStart: '2026-04-01',
+      cycleStartUpdatedAt: 1000,
+      weightLog: {
+        '2026-04-01': { weight: 80.0, updatedAt: 1000 },
+        '2026-04-02': { weight: 80.4, updatedAt: 2000 },
+        '2026-04-03': { weight: 80.8, updatedAt: 3000 },
+      },
+      updatedAt: 3000,
+    });
+
+    await deleteBodyWeightFields(uid, ['2026-04-02'], 5000);
+
+    const rawAfterDelete = await fbGetDoc(fbDoc(db, 'users', uid));
+    expect(rawAfterDelete.exists()).toBe(true);
+    const rawDataAfterDelete = rawAfterDelete.data();
+    expect(Object.prototype.hasOwnProperty.call(rawDataAfterDelete?.weightLog || {}, '2026-04-02')).toBe(false);
+    expect(rawDataAfterDelete?.deletedWeightDates?.['2026-04-02']).toBe(5000);
+    expect(rawDataAfterDelete?.weightLog?.['2026-04-01']).toEqual({ weight: 80.0, updatedAt: 1000 });
+    expect(rawDataAfterDelete?.weightLog?.['2026-04-03']).toEqual({ weight: 80.8, updatedAt: 3000 });
+    expect(rawDataAfterDelete?.cycleStart).toBe('2026-04-01');
+    expect(rawDataAfterDelete?.cycleStartUpdatedAt).toBe(1000);
+
+    const stateAfterDelete = await getAppState(uid);
+    expect(stateAfterDelete?.weightLog?.['2026-04-02']).toBeUndefined();
+    expect(stateAfterDelete?.deletedWeightDates?.['2026-04-02']).toBe(5000);
+    expect(stateAfterDelete?.weightLog?.['2026-04-01']).toEqual({ weight: 80.0, updatedAt: 1000 });
+    expect(stateAfterDelete?.weightLog?.['2026-04-03']).toEqual({ weight: 80.8, updatedAt: 3000 });
+    expect(stateAfterDelete?.cycleStart).toBe('2026-04-01');
+    expect(stateAfterDelete?.cycleStartUpdatedAt).toBe(1000);
+
+    await saveAppState(
+      uid,
+      {
+        weightLog: {
+          '2026-04-02': { weight: 81.2, updatedAt: 7000 },
+        },
+        deletedWeightDates: {
+          '2026-04-02': deleteField(),
+        },
+        updatedAt: 7000,
+      },
+      true
+    );
+
+    const rawAfterRelog = await fbGetDoc(fbDoc(db, 'users', uid));
+    expect(rawAfterRelog.exists()).toBe(true);
+    const rawDataAfterRelog = rawAfterRelog.data();
+    expect(rawDataAfterRelog?.weightLog?.['2026-04-02']).toEqual({ weight: 81.2, updatedAt: 7000 });
+    expect(Object.prototype.hasOwnProperty.call(rawDataAfterRelog?.deletedWeightDates || {}, '2026-04-02')).toBe(false);
+    expect(rawDataAfterRelog?.weightLog?.['2026-04-01']).toEqual({ weight: 80.0, updatedAt: 1000 });
+    expect(rawDataAfterRelog?.weightLog?.['2026-04-03']).toEqual({ weight: 80.8, updatedAt: 3000 });
+    expect(rawDataAfterRelog?.cycleStart).toBe('2026-04-01');
+    expect(rawDataAfterRelog?.cycleStartUpdatedAt).toBe(1000);
+
+    const stateAfterRelog = await getAppState(uid);
+    expect(stateAfterRelog?.weightLog?.['2026-04-02']).toEqual({ weight: 81.2, updatedAt: 7000 });
+    expect(stateAfterRelog?.deletedWeightDates?.['2026-04-02']).toBeUndefined();
+    expect(stateAfterRelog?.weightLog?.['2026-04-01']).toEqual({ weight: 80.0, updatedAt: 1000 });
+    expect(stateAfterRelog?.weightLog?.['2026-04-03']).toEqual({ weight: 80.8, updatedAt: 3000 });
+    expect(stateAfterRelog?.cycleStart).toBe('2026-04-01');
+    expect(stateAfterRelog?.cycleStartUpdatedAt).toBe(1000);
+  });
+
+  it('prevents an older offline weight entry from overriding a persisted deletion marker across two independent emulator clients', async () => {
+    const email = 'weight-reconcile@example.com';
+    const userA = await createOrSignInUser(auth, email);
+    const uid = userA.uid;
+
+    // Seed initial 3 dated entries via Client A
+    await saveAppState(uid, {
+      cycleStart: '2026-04-01',
+      cycleStartUpdatedAt: 1000,
+      weightLog: {
+        '2026-04-01': { weight: 80.0, updatedAt: 1000 },
+        '2026-04-02': { weight: 80.4, updatedAt: 2000 },
+        '2026-04-03': { weight: 80.8, updatedAt: 3000 },
+      },
+      updatedAt: 3000,
+    });
+
+    // Client B holds an independent pre-deletion local copy while offline and adds an unrelated sibling entry
+    const clientB = createSecondaryEmulatorClient('weight-reconcile');
+    secondaryClients.push(clientB);
+    await createOrSignInUser(clientB.auth, email);
+
+    const clientBLocalState: AppState = {
+      cycleStart: '2026-04-01',
+      cycleStartUpdatedAt: 1000,
+      weightLog: {
+        '2026-04-01': { weight: 80.0, updatedAt: 1000 },
+        '2026-04-02': { weight: 80.4, updatedAt: 2000 }, // older than deletion marker 5000
+        '2026-04-03': { weight: 80.8, updatedAt: 3000 },
+        '2026-04-04': { weight: 81.1, updatedAt: 6000 }, // unrelated sibling bumps AppState.updatedAt to 6000
+      },
+      updatedAt: 6000,
+    };
+
+    // Client A deletes '2026-04-02' online at timestamp 5000
+    await deleteBodyWeightFields(uid, ['2026-04-02'], 5000);
+
+    // Client B reconnects, reads canonical cloud state from real Firestore Emulator, and reconciles
+    const remoteSnap = await fbGetDoc(fbDoc(clientB.db, 'users', uid));
+    expect(remoteSnap.exists()).toBe(true);
+    const cloudStateOnB = sanitizeAppState(remoteSnap.data());
+
+    const reconcileRes = mergeAppState(clientBLocalState, cloudStateOnB);
+    expect(reconcileRes.merged.weightLog?.['2026-04-02']).toBeUndefined();
+    expect(reconcileRes.merged.deletedWeightDates?.['2026-04-02']).toBe(5000);
+    expect(reconcileRes.deletedWeightDatesToSync).toEqual([]);
+    expect(reconcileRes.needsUpload).toBe(true);
+
+    // Client B commits the reconciled AppState back to Firestore Emulator
+    await fbSetDoc(fbDoc(clientB.db, 'users', uid), reconcileRes.merged as any, { merge: true });
+
+    // Both clients observe the persisted deletion marker intact and no resurrected older weight entry
+    const rawCloudAfterReconcile = await fbGetDoc(fbDoc(db, 'users', uid));
+    const rawCloudData = rawCloudAfterReconcile.data();
+    expect(Object.prototype.hasOwnProperty.call(rawCloudData?.weightLog || {}, '2026-04-02')).toBe(false);
+    expect(rawCloudData?.deletedWeightDates?.['2026-04-02']).toBe(5000);
+
+    const stateSeenByClientA = await getAppState(uid);
+    expect(stateSeenByClientA?.weightLog?.['2026-04-02']).toBeUndefined();
+    expect(stateSeenByClientA?.deletedWeightDates?.['2026-04-02']).toBe(5000);
+    expect(stateSeenByClientA?.weightLog?.['2026-04-01']).toEqual({ weight: 80.0, updatedAt: 1000 });
+    expect(stateSeenByClientA?.weightLog?.['2026-04-03']).toEqual({ weight: 80.8, updatedAt: 3000 });
+    expect(stateSeenByClientA?.weightLog?.['2026-04-04']).toEqual({ weight: 81.1, updatedAt: 6000 });
+    expect(stateSeenByClientA?.cycleStart).toBe('2026-04-01');
+    expect(stateSeenByClientA?.cycleStartUpdatedAt).toBe(1000);
   });
 });
