@@ -224,19 +224,8 @@ export function areAllProgrammedSetsDone(
   workout: Workout | null | undefined,
   sessionSets: Record<string, SetLog[]>
 ): boolean {
-  if (!workout || !Array.isArray(workout.exercises) || workout.exercises.length === 0) {
-    return false;
-  }
-  const programmedExercises = workout.exercises.filter((ex) => (ex.sets || 0) > 0);
-  if (programmedExercises.length === 0) return false;
-
-  return programmedExercises.every((ex) => {
-    const setsForEx = sessionSets[ex.exerciseDefinitionId] || [];
-    return (
-      setsForEx.length >= ex.sets &&
-      setsForEx.every((s) => s?.done === true)
-    );
-  });
+  const status = getProgrammedFinishStatus(workout, sessionSets);
+  return status.totalProgrammedSets > 0 && !status.hasIncompleteProgrammedSets;
 }
 
 export type SetInputField = 'weight' | 'reps';
@@ -290,7 +279,7 @@ export interface ExerciseCardProps {
   onToggleExpand: (exDefId: string) => void;
   isLastExercise?: boolean;
   registerInput?: (exDefId: string, setKey: string, field: SetInputField, el: HTMLInputElement | null) => void;
-  onInputEnter?: (exDefId: string, setIndex: number, field: SetInputField) => void;
+  onInputEnter?: (exDefId: string, setIndex: number, field: SetInputField) => boolean;
   onInputFocus?: () => void;
   onCardCommit?: (exDefId: string) => void;
 }
@@ -472,7 +461,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
         >
           {/* Compact Previous-Performance Intelligence Strip */}
           <div className={cn("px-3 sm:px-6 py-2.5 border-y", SURFACE.recessed, BORDER.subtle)}>
-            {!bestPreviousSet && !allTimePR ? (
+            {!lastSession && !allTimePR ? (
               <div className={cn(TYPOGRAPHY.metadata, "text-zinc-500")}>
                 No prior session · Baseline set
               </div>
@@ -480,15 +469,19 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
-                    {bestPreviousSet && (
+                    {bestPreviousSet ? (
                       <span className={cn(TYPOGRAPHY.metadata, "text-zinc-300 tabular-nums")}>
                         Last: {bestPreviousSet.weight}kg × {bestPreviousSet.reps}
                       </span>
-                    )}
+                    ) : lastSession ? (
+                      <span className={cn(TYPOGRAPHY.metadata, "text-zinc-400")}>
+                        Prior session logged · No completed sets
+                      </span>
+                    ) : null}
                     {allTimePR && (
                       <span className={cn(TYPOGRAPHY.metadata, "inline-flex items-center gap-1 text-orange-400 tabular-nums")}>
                         <Trophy size={11} className="text-orange-400 shrink-0" aria-hidden="true" />
-                        PR: {allTimePR.weight}kg × {allTimePR.reps}
+                        Weight PR: {allTimePR.weight}kg × {allTimePR.reps}
                       </span>
                     )}
                     {perfComparison && (
@@ -504,10 +497,10 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                         )}
                       >
                         {perfComparison === 'exceeding'
-                          ? 'Exceeding'
+                          ? 'Stronger vs last'
                           : perfComparison === 'matching'
-                            ? 'Matching'
-                            : 'Below'}
+                            ? 'Matching last'
+                            : 'Below last'}
                       </span>
                     )}
                   </div>
@@ -547,11 +540,21 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                       "text-zinc-400"
                     )}
                   >
-                    {lastSession.sets.map((s: SetLog, idx: number) => (
-                      <span key={s.id || `ghost-set-${idx}`}>
-                        Set {idx + 1}: {s.weight}kg × {s.reps}
-                      </span>
-                    ))}
+                    {lastSession.sets.map((s: SetLog, idx: number) => {
+                      const hasWeight = Boolean(String(s.weight ?? '').trim());
+                      const hasReps = Boolean(String(s.reps ?? '').trim());
+                      const detail =
+                        hasWeight && hasReps
+                          ? `${s.weight}kg × ${s.reps}${s.done ? '' : ' (incomplete)'}`
+                          : s.done
+                            ? `${hasWeight ? `${s.weight}kg` : '—'} × ${hasReps ? s.reps : '—'}`
+                            : 'Incomplete';
+                      return (
+                        <span key={s.id || `ghost-set-${idx}`}>
+                          Set {idx + 1}: {detail}
+                        </span>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -603,8 +606,9 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                         onFocus={onInputFocus}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
-                            e.preventDefault();
-                            onInputEnter?.(exDefId, si, 'weight');
+                            if (onInputEnter?.(exDefId, si, 'weight')) {
+                              e.preventDefault();
+                            }
                           }
                         }}
                         onChange={(e) => updateSet(ex.id, si, 'weight', e.target.value)}
@@ -628,8 +632,9 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                         onFocus={onInputFocus}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
-                            e.preventDefault();
-                            onInputEnter?.(exDefId, si, 'reps');
+                            if (onInputEnter?.(exDefId, si, 'reps')) {
+                              e.preventDefault();
+                            }
                           }
                         }}
                         onChange={(e) => updateSet(ex.id, si, 'reps', e.target.value)}
@@ -1067,54 +1072,8 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
   const updateActiveSessionSetsRef = useRef(updateActiveSessionSets);
   updateActiveSessionSetsRef.current = updateActiveSessionSets;
 
-  const findNextIncompleteFocusTarget = useCallback(
-    (exId: string, completedSetIndex: number, currentSessionSets: Record<string, SetLog[]>): SetInputFocusTarget | null => {
-      const workout = activeWorkoutRef.current;
-      const currentSets = currentSessionSets[exId] || [];
-      const updatedExSets = currentSets.map((s, i) => (i === completedSetIndex ? { ...s, done: true } : s));
-
-      // 1. Next incomplete set in same exercise (after completedSetIndex, then before)
-      for (let j = completedSetIndex + 1; j < updatedExSets.length; j++) {
-        if (!updatedExSets[j]?.done) {
-          return { exDefId: exId, setKey: updatedExSets[j].id || String(j), field: 'weight' };
-        }
-      }
-      for (let j = 0; j < completedSetIndex; j++) {
-        if (!updatedExSets[j]?.done) {
-          return { exDefId: exId, setKey: updatedExSets[j].id || String(j), field: 'weight' };
-        }
-      }
-
-      if (!workout || workout.exercises.length === 0) return null;
-
-      // 2. Next incomplete set across subsequent exercises (wrapping forward)
-      const currentExIdx = workout.exercises.findIndex((e) => e.exerciseDefinitionId === exId);
-      const totalExercises = workout.exercises.length;
-      const startOffset = currentExIdx >= 0 ? currentExIdx + 1 : 0;
-
-      for (let step = 0; step < totalExercises; step++) {
-        const candidateIdx = (startOffset + step) % totalExercises;
-        const candidateEx = workout.exercises[candidateIdx];
-        if (!candidateEx || candidateEx.exerciseDefinitionId === exId) continue;
-
-        const candidateSets = currentSessionSets[candidateEx.exerciseDefinitionId] || [];
-        const firstIncompleteIdx = candidateSets.findIndex((s) => !s?.done);
-        if (firstIncompleteIdx >= 0) {
-          const targetSet = candidateSets[firstIncompleteIdx];
-          return {
-            exDefId: candidateEx.exerciseDefinitionId,
-            setKey: targetSet.id || String(firstIncompleteIdx),
-            field: 'weight',
-          };
-        }
-      }
-
-      return null;
-    },
-    []
-  );
-
-  // Resilient set mutation directly updating canonical active session sets
+  // Resilient set mutation directly updating canonical active session sets.
+  // Done-button clicks keep focus on the Done button and never trigger focus navigation or card changes.
   const updateSet = useCallback((exId: string, setIndex: number, field: keyof SetLog, value: string | boolean) => {
     // Input validation & sanitization
     if (typeof value === 'string') {
@@ -1129,20 +1088,12 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
       }
     }
 
-    const isMarkingDone = field === 'done' && value === true;
+    cancelPendingFocus();
     const shouldFlushImmediately = field === 'done';
-
-    if (!isMarkingDone) {
-      cancelPendingFocus();
-    }
 
     const currentSnapshot = sessionSetsRef.current;
     const currentExSets = currentSnapshot[exId] || [];
     if (setIndex < 0 || setIndex >= currentExSets.length) return;
-
-    const nextFocusTarget = isMarkingDone
-      ? findNextIncompleteFocusTarget(exId, setIndex, currentSnapshot)
-      : null;
 
     updateActiveSessionSetsRef.current(prev => {
       const currentSets = prev[exId] || [];
@@ -1150,18 +1101,12 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
       const updatedExSets = currentSets.map((s, i) => i === setIndex ? { ...s, [field]: value } : s);
       return { ...prev, [exId]: updatedExSets };
     }, shouldFlushImmediately);
+  }, [cancelPendingFocus]);
 
-    if (nextFocusTarget) {
-      requestFocus(nextFocusTarget);
-    } else if (isMarkingDone) {
-      cancelPendingFocus();
-    }
-  }, [cancelPendingFocus, findNextIncompleteFocusTarget, requestFocus]);
-
-  const handleInputEnter = useCallback((exDefId: string, setIndex: number, field: SetInputField) => {
+  const handleInputEnter = useCallback((exDefId: string, setIndex: number, field: SetInputField): boolean => {
     const workout = activeWorkoutRef.current;
     const setsForEx = sessionSetsRef.current[exDefId] || [];
-    if (setIndex < 0 || setIndex >= setsForEx.length) return;
+    if (setIndex < 0 || setIndex >= setsForEx.length) return false;
 
     if (field === 'weight') {
       const targetSet = setsForEx[setIndex];
@@ -1170,7 +1115,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
         setKey: targetSet.id || String(setIndex),
         field: 'reps',
       });
-      return;
+      return true;
     }
 
     // Pressing Next from Reps moves to the Reps field of the next set (never Weight)
@@ -1181,18 +1126,18 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
         setKey: nextSet.id || String(setIndex + 1),
         field: 'reps',
       });
-      return;
+      return true;
     }
 
     if (!workout || workout.exercises.length === 0) {
       cancelPendingFocus();
-      return;
+      return false;
     }
 
     const currentExIdx = workout.exercises.findIndex((e) => e.exerciseDefinitionId === exDefId);
     if (currentExIdx < 0) {
       cancelPendingFocus();
-      return;
+      return false;
     }
 
     for (let idx = currentExIdx + 1; idx < workout.exercises.length; idx++) {
@@ -1204,12 +1149,13 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
           setKey: nextSets[0].id || '0',
           field: 'reps',
         });
-        return;
+        return true;
       }
     }
 
-    // At final set of workout: cancel pending focus and do not jump to unrelated controls
+    // At final set of workout: preserve native IME Done behavior and do not redirect focus
     cancelPendingFocus();
+    return false;
   }, [cancelPendingFocus, requestFocus]);
 
   const addSet = useCallback((exId: string) => {
@@ -1499,12 +1445,13 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
       }
 
       // Snapshot final summary metrics before clearing active session so completion view stays accurate
-      const summaryCounts = getSessionSetCounts(activeWorkout, summarySetsSource);
+      // Sets Done strictly reports programmed sets (completedProgrammedSets / totalProgrammedSets);
+      // Total Volume includes all valid completed sets (including additional manual sets).
       const summaryProgrammedStatus = getProgrammedFinishStatus(activeWorkout, summarySetsSource);
       const flatSummarySets = (Object.values(summarySetsSource || {}) as SetLog[][]).flat();
       setFinishedSummary({
-        completedSets: summaryCounts.completedSets,
-        programmedSets: summaryCounts.targetSets,
+        completedSets: summaryProgrammedStatus.completedProgrammedSets,
+        programmedSets: summaryProgrammedStatus.totalProgrammedSets,
         totalVolume: calculateSetsVolume(flatSummarySets),
         wasPartial: summaryProgrammedStatus.hasIncompleteProgrammedSets,
       });
@@ -1526,18 +1473,22 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
   const handleFinishClick = () => {
     if (finishInFlightRef.current || !activeWorkout || isSubmitting || isFinishing) return;
     cancelPendingFocus();
-    if (programmedFinishStatus.hasIncompleteProgrammedSets) {
+    const latestFinishStatus = getProgrammedFinishStatus(activeWorkout, sessionSetsRef.current);
+    if (latestFinishStatus.hasIncompleteProgrammedSets) {
       setIsIncompleteConfirmOpen(true);
       return;
     }
     executeFinishSession();
   };
 
+  // Logged-row counters include manual sets (distinct from programmed finish readiness above)
   const { completedSets: completedLiveSets, targetSets: programmedLiveSets } = getSessionSetCounts(
     activeWorkout,
     sessionSets
   );
-  const allExercisesDone = areAllProgrammedSetsDone(activeWorkout, sessionSets);
+  const allExercisesDone =
+    programmedFinishStatus.totalProgrammedSets > 0 &&
+    !programmedFinishStatus.hasIncompleteProgrammedSets;
 
   useEffect(() => {
     prevAllExercisesDoneRef.current = null;
@@ -1706,7 +1657,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
           />
           <StatCard
             label="Sets Done"
-            value={`${finishedSummary ? finishedSummary.completedSets : completedLiveSets}/${finishedSummary ? finishedSummary.programmedSets : programmedLiveSets}`}
+            value={`${finishedSummary ? finishedSummary.completedSets : programmedFinishStatus.completedProgrammedSets}/${finishedSummary ? finishedSummary.programmedSets : programmedFinishStatus.totalProgrammedSets}`}
             accent="zinc"
           />
 
@@ -1778,10 +1729,10 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
 
   return (
     <Stack spacing="xl" className="pb-32">
-      {/* Sticky Session Top Bar + Thin Progress Indicator */}
+      {/* Sticky Session Top Bar + Thin Logged-Sets Progress Indicator */}
       <div
         className={cn(
-          "sticky top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-40 transform-gpu will-change-transform -mx-4 mb-4 sm:mb-6 session-sticky-header",
+          "sticky top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-40 -mx-4 mb-4 sm:mb-6 session-sticky-header",
           SURFACE.canvasHeader
         )}
       >
@@ -1912,7 +1863,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
             <Button
               variant="secondary"
               size="sm"
-              onClick={executeFinishSession}
+              onClick={handleFinishClick}
               className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
             >
               Retry Finish

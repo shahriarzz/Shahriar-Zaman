@@ -1299,6 +1299,13 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       await act(async () => {
         finishBtn!.click();
       });
+      const finishAnywayBtn = Array.from(document.body.querySelectorAll('button')).find(
+        (b) => b.textContent?.includes('Finish Anyway')
+      );
+      expect(finishAnywayBtn).toBeDefined();
+      await act(async () => {
+        finishAnywayBtn!.click();
+      });
 
       expect(undefinedAddLog).toHaveBeenCalledTimes(1);
       expect(clearActiveSessionSpy).not.toHaveBeenCalled();

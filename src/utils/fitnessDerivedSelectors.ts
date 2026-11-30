@@ -1446,6 +1446,7 @@ export function selectMonthlyHeatmapSummary(
 export interface PreviousSetSummary {
   weight: number;
   reps: number;
+  e1rm: number;
 }
 
 export type PreviousPerformanceComparison = 'below' | 'matching' | 'exceeding';
@@ -1457,16 +1458,19 @@ function pickBestQuantitativeSet(sets: SetLog[] | null | undefined): PreviousSet
   for (let i = 0; i < sets.length; i++) {
     const s = sets[i];
     if (!s || s.done !== true) continue;
-    const w = parseStrictWeight(s.weight, 0, 5000);
+    const w = parseStrictWeight(s.weight, 0.0001, 5000);
     const r = parseStrictReps(s.reps, 1, 1000);
     if (w === null || r === null) continue;
 
+    const e1rm = calculateE1RM(w, r);
+    if (!(e1rm > 0)) continue;
+
     if (
       !best ||
-      w > best.weight ||
-      (w === best.weight && r > best.reps)
+      e1rm > best.e1rm ||
+      (e1rm === best.e1rm && (w > best.weight || (w === best.weight && r > best.reps)))
     ) {
-      best = { weight: w, reps: r };
+      best = { weight: w, reps: r, e1rm };
     }
   }
 
@@ -1474,8 +1478,8 @@ function pickBestQuantitativeSet(sets: SetLog[] | null | undefined): PreviousSet
 }
 
 /**
- * Pure selector returning the best completed set (heaviest weight, tie-broken
- * by highest reps) from an exercise's previous completed session entry.
+ * Pure selector returning the best completed valid set (highest canonical Epley e1RM,
+ * tie-broken by weight then reps) from an exercise's previous completed session entry.
  */
 export function selectBestPreviousSet(
   lastSession: ExerciseSessionHistoryEntry | null | undefined
@@ -1485,9 +1489,9 @@ export function selectBestPreviousSet(
 }
 
 /**
- * Pure selector comparing today's completed sets against the previous session's
- * best relevant set using canonical (weight, reps) strength ordering.
- * Returns null if prior session data or completed sets today are missing.
+ * Pure selector comparing today's best completed valid set against the previous session's
+ * best completed valid set using canonical Epley e1RM.
+ * Returns null if valid prior-session or current-session performance data is unavailable.
  */
 export function compareExercisePerformanceToPrevious(
   todaySets: SetLog[] | null | undefined,
@@ -1499,10 +1503,8 @@ export function compareExercisePerformanceToPrevious(
   const todayBest = pickBestQuantitativeSet(todaySets);
   if (!todayBest) return null;
 
-  if (todayBest.weight > prevBest.weight) return 'exceeding';
-  if (todayBest.weight < prevBest.weight) return 'below';
-  if (todayBest.reps > prevBest.reps) return 'exceeding';
-  if (todayBest.reps < prevBest.reps) return 'below';
+  if (todayBest.e1rm > prevBest.e1rm) return 'exceeding';
+  if (todayBest.e1rm < prevBest.e1rm) return 'below';
   return 'matching';
 }
 

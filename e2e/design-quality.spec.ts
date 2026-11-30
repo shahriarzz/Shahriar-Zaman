@@ -455,24 +455,24 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     expect(initialMatch, `Expected X/Y SETS badge, got ${initialRatioText}`).toBeTruthy();
     const programmedCount = Number(initialMatch![2]);
 
-    // Add manual extra set -> updates SETS denominator (N -> N+1) and reverts Finish to incomplete
+    // Add manual extra set -> updates SETS logged denominator (N -> N+1) while Finish stays ready (all programmed sets done)
     await page.getByRole('button', { name: 'Add Additional Set' }).first().click();
     await expect(headerControls.getByText(`${programmedCount}/${programmedCount + 1} SETS`)).toBeVisible();
     await expect(finishBtn).toBeEnabled();
-    await expect(finishBtn).toHaveAttribute('data-finish-ready', 'false');
+    await expect(finishBtn).toHaveAttribute('data-finish-ready', 'true');
 
-    // Complete manually added set -> returns Finish to primary ready (count 2)
+    // Complete manually added set -> updates logged SETS count to N+1/N+1 while Finish remains ready
     await page.getByRole('button', { name: 'Mark set complete' }).first().click();
     await expect(headerControls.getByText(`${programmedCount + 1}/${programmedCount + 1} SETS`)).toBeVisible();
     await expect(finishBtn).toHaveAttribute('data-finish-ready', 'true');
-    await expect(finishBtn).toHaveAttribute('data-finish-animation-count', '2');
+    await expect(finishBtn).toHaveAttribute('data-finish-animation-count', '1');
 
-    // Uncheck -> resets ready cleanly; recheck -> triggers animation count 3
+    // Uncheck programmed set -> resets ready cleanly; recheck -> triggers animation count 2
     await page.getByRole('button', { name: 'Mark set incomplete' }).first().click();
     await expect(finishBtn).toHaveAttribute('data-finish-ready', 'false');
     await page.getByRole('button', { name: 'Mark set complete' }).first().click();
     await expect(finishBtn).toHaveAttribute('data-finish-ready', 'true');
-    await expect(finishBtn).toHaveAttribute('data-finish-animation-count', '3');
+    await expect(finishBtn).toHaveAttribute('data-finish-animation-count', '2');
 
     await finishBtn.click();
     await expect(page.getByText('Session Cleared')).toBeVisible();

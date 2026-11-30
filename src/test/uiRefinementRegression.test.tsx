@@ -1476,7 +1476,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
             { id: 's3', weight: '100', reps: '8', done: false },
           ],
         })
-      ).toBe(false);
+      ).toBe(true);
       expect(
         areAllProgrammedSetsDone(customWorkout, {
           e1: [
@@ -1614,7 +1614,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
         vi.advanceTimersByTime(600);
       });
 
-      // 5b. Adding a manual set updates sticky header & card denominator (2/3) and reverts Finish to incomplete; completing it promotes Finish back
+      // 5b. Adding a manual set updates sticky header & card logged-set denominator (2/3) while Finish remains ready (all programmed sets done)
       const addExtraSetBtn = Array.from(container.querySelectorAll('button')).find((b) =>
         b.textContent?.includes('Add Additional Set')
       ) as HTMLButtonElement;
@@ -1627,11 +1627,11 @@ describe('Targeted UI Refinement Regression Suite', () => {
       expect(container.textContent).toContain('2/3 Done');
       finishBtn = container.querySelector('[data-testid="session-finish-button"]') as HTMLButtonElement;
       expect(finishBtn.disabled).toBe(false);
-      expect(finishBtn.getAttribute('data-finish-ready')).toBe('false');
-      expect(finishBtn.className).not.toContain('bg-orange-500');
+      expect(finishBtn.getAttribute('data-finish-ready')).toBe('true');
+      expect(finishBtn.className).toContain('bg-orange-500');
       expect(addLog).not.toHaveBeenCalled();
 
-      // Completing the manually added 3rd set promotes Finish to ready with count 3
+      // Completing the manually added 3rd set updates logged counters to 3/3 while Finish remains ready
       const thirdSetDoneBtn = container.querySelector('button[aria-label="Mark set complete"]') as HTMLButtonElement;
       expect(thirdSetDoneBtn).toBeTruthy();
       act(() => {
@@ -1642,7 +1642,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
       expect(container.textContent).toContain('3/3 Done');
       finishBtn = container.querySelector('[data-testid="session-finish-button"]') as HTMLButtonElement;
       expect(finishBtn.getAttribute('data-finish-ready')).toBe('true');
-      expect(finishBtn.getAttribute('data-finish-animation-count')).toBe('3');
+      expect(finishBtn.getAttribute('data-finish-animation-count')).toBe('2');
       expect(finishBtn.className).toContain('bg-orange-500');
       expect(addLog).not.toHaveBeenCalled();
 
