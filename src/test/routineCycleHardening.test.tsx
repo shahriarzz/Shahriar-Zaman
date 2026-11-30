@@ -738,6 +738,14 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         finishBtn!.click();
       });
 
+      const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
+        (b) => b.textContent?.includes('Finish Anyway')
+      );
+      expect(confirmBtn).toBeDefined();
+      await act(async () => {
+        confirmBtn!.click();
+      });
+
       // Verify transaction sequence:
       // 1. Log persisted
       expect(mockAddLog).toHaveBeenCalledTimes(1);
@@ -804,6 +812,14 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         finishBtn!.click();
       });
 
+      const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
+        (b) => b.textContent?.includes('Finish Anyway')
+      );
+      expect(confirmBtn).toBeDefined();
+      await act(async () => {
+        confirmBtn!.click();
+      });
+
       expect(mockAddLog).toHaveBeenCalledTimes(1);
       expect(mockUpdateCycleStart).toHaveBeenCalledTimes(1);
       const expectedAdjustedAnchor = getAdjustedCycleStart(5, today);
@@ -858,6 +874,14 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
 
       await act(async () => {
         finishBtn!.click();
+      });
+
+      const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
+        (b) => b.textContent?.includes('Finish Anyway')
+      );
+      expect(confirmBtn).toBeDefined();
+      await act(async () => {
+        confirmBtn!.click();
       });
 
       expect(mockAddLog).toHaveBeenCalledTimes(1);
@@ -972,6 +996,14 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         finishBtn!.click();
       });
 
+      const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
+        (b) => b.textContent?.includes('Finish Anyway')
+      );
+      expect(confirmBtn).toBeDefined();
+      await act(async () => {
+        confirmBtn!.click();
+      });
+
       expect(mockAddLog).toHaveBeenCalledTimes(1);
       // Because persistence failed:
       // 1. updateCycleStart must NOT have been called
@@ -1032,6 +1064,14 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
 
       await act(async () => {
         finishBtn!.click();
+      });
+
+      const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
+        (b) => b.textContent?.includes('Finish Anyway')
+      );
+      expect(confirmBtn).toBeDefined();
+      await act(async () => {
+        confirmBtn!.click();
       });
 
       expect(mockAddLog).toHaveBeenCalledTimes(1);
@@ -1109,6 +1149,13 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       await act(async () => {
         getFinishButton().click();
       });
+      const confirmBtn1 = Array.from(document.body.querySelectorAll('button')).find(
+        (b) => b.textContent?.includes('Finish Anyway')
+      );
+      expect(confirmBtn1).toBeDefined();
+      await act(async () => {
+        confirmBtn1!.click();
+      });
 
       expect(mockAddLog).toHaveBeenCalledTimes(1);
       expect(mockUpdateCycleStart).toHaveBeenCalledTimes(1);
@@ -1123,6 +1170,13 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       // Attempt 2: Retry completion — must NOT call addLog again, must complete cycle realignment and finish
       await act(async () => {
         getFinishButton().click();
+      });
+      const confirmBtn2 = Array.from(document.body.querySelectorAll('button')).find(
+        (b) => b.textContent?.includes('Finish Anyway')
+      );
+      expect(confirmBtn2).toBeDefined();
+      await act(async () => {
+        confirmBtn2!.click();
       });
 
       expect(mockAddLog).toHaveBeenCalledTimes(1);
@@ -1203,6 +1257,14 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
 
         await act(async () => {
           finishBtn!.click();
+        });
+
+        const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
+          (b) => b.textContent?.includes('Finish Anyway')
+        );
+        expect(confirmBtn).toBeDefined();
+        await act(async () => {
+          confirmBtn!.click();
         });
 
         expect(container.textContent).toContain('Session Cleared');
@@ -1773,6 +1835,14 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         finishBtn!.click();
       });
 
+      const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
+        (b) => b.textContent?.includes('Finish Anyway')
+      );
+      expect(confirmBtn).toBeDefined();
+      await act(async () => {
+        confirmBtn!.click();
+      });
+
       // Push A matches the carried-forward expectation -> no cycleStart overwrite
       expect(mockAddLog).toHaveBeenCalledTimes(1);
       expect(mockUpdateCycleStart).not.toHaveBeenCalled();
@@ -1818,6 +1888,14 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
 
       await act(async () => {
         finishBtn!.click();
+      });
+
+      const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
+        (b) => b.textContent?.includes('Finish Anyway')
+      );
+      expect(confirmBtn).toBeDefined();
+      await act(async () => {
+        confirmBtn!.click();
       });
 
       expect(mockAddLog).toHaveBeenCalledTimes(1);

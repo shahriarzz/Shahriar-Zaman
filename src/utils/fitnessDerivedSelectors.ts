@@ -1443,3 +1443,122 @@ export function selectMonthlyHeatmapSummary(
   };
 }
 
+export interface PreviousSetSummary {
+  weight: number;
+  reps: number;
+}
+
+export type PreviousPerformanceComparison = 'below' | 'matching' | 'exceeding';
+
+function pickBestQuantitativeSet(sets: SetLog[] | null | undefined): PreviousSetSummary | null {
+  if (!Array.isArray(sets) || sets.length === 0) return null;
+
+  let best: PreviousSetSummary | null = null;
+  for (let i = 0; i < sets.length; i++) {
+    const s = sets[i];
+    if (!s || s.done !== true) continue;
+    const w = parseStrictWeight(s.weight, 0, 5000);
+    const r = parseStrictReps(s.reps, 1, 1000);
+    if (w === null || r === null) continue;
+
+    if (
+      !best ||
+      w > best.weight ||
+      (w === best.weight && r > best.reps)
+    ) {
+      best = { weight: w, reps: r };
+    }
+  }
+
+  return best;
+}
+
+/**
+ * Pure selector returning the best completed set (heaviest weight, tie-broken
+ * by highest reps) from an exercise's previous completed session entry.
+ */
+export function selectBestPreviousSet(
+  lastSession: ExerciseSessionHistoryEntry | null | undefined
+): PreviousSetSummary | null {
+  if (!lastSession || !Array.isArray(lastSession.sets)) return null;
+  return pickBestQuantitativeSet(lastSession.sets);
+}
+
+/**
+ * Pure selector comparing today's completed sets against the previous session's
+ * best relevant set using canonical (weight, reps) strength ordering.
+ * Returns null if prior session data or completed sets today are missing.
+ */
+export function compareExercisePerformanceToPrevious(
+  todaySets: SetLog[] | null | undefined,
+  lastSession: ExerciseSessionHistoryEntry | null | undefined
+): PreviousPerformanceComparison | null {
+  const prevBest = selectBestPreviousSet(lastSession);
+  if (!prevBest) return null;
+
+  const todayBest = pickBestQuantitativeSet(todaySets);
+  if (!todayBest) return null;
+
+  if (todayBest.weight > prevBest.weight) return 'exceeding';
+  if (todayBest.weight < prevBest.weight) return 'below';
+  if (todayBest.reps > prevBest.reps) return 'exceeding';
+  if (todayBest.reps < prevBest.reps) return 'below';
+  return 'matching';
+}
+
+export interface ProgrammedFinishStatus {
+  totalProgrammedSets: number;
+  completedProgrammedSets: number;
+  remainingProgrammedSets: number;
+  hasIncompleteProgrammedSets: boolean;
+}
+
+/**
+ * Evaluates completion strictly against programmed set counts per exercise
+ * (indices 0 .. ex.sets - 1). Additional manual sets beyond ex.sets do not
+ * mark a session as having incomplete programmed sets.
+ */
+export function getProgrammedFinishStatus(
+  workout: Workout | null | undefined,
+  sessionSets: Record<string, SetLog[]>
+): ProgrammedFinishStatus {
+  if (!workout || !Array.isArray(workout.exercises) || workout.exercises.length === 0) {
+    return {
+      totalProgrammedSets: 0,
+      completedProgrammedSets: 0,
+      remainingProgrammedSets: 0,
+      hasIncompleteProgrammedSets: false,
+    };
+  }
+
+  let totalProgrammedSets = 0;
+  let completedProgrammedSets = 0;
+
+  for (let i = 0; i < workout.exercises.length; i++) {
+    const ex = workout.exercises[i];
+    const programmedCount =
+      typeof ex.sets === 'number' && Number.isFinite(ex.sets) && ex.sets > 0
+        ? Math.floor(ex.sets)
+        : 0;
+    if (programmedCount === 0) continue;
+
+    totalProgrammedSets += programmedCount;
+    const setsForEx = sessionSets[ex.exerciseDefinitionId] || [];
+    const sliceLen = Math.min(setsForEx.length, programmedCount);
+    for (let j = 0; j < sliceLen; j++) {
+      if (setsForEx[j]?.done === true) {
+        completedProgrammedSets += 1;
+      }
+    }
+  }
+
+  const remainingProgrammedSets = Math.max(0, totalProgrammedSets - completedProgrammedSets);
+  return {
+    totalProgrammedSets,
+    completedProgrammedSets,
+    remainingProgrammedSets,
+    hasIncompleteProgrammedSets: totalProgrammedSets > 0 && remainingProgrammedSets > 0,
+  };
+}
+
+

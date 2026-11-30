@@ -38,8 +38,10 @@ test.describe('Workout Session Completion E2E Flow (Real UI + Firestore Emulator
     await page.getByLabel('Set 1 reps').first().fill('8');
     await page.getByRole('button', { name: 'Mark set complete' }).first().click();
 
-    // 3. Finish the workout and verify summary screen
+    // 3. Finish the incomplete workout via confirmation and verify summary screen
     await page.getByRole('button', { name: 'Finish' }).click();
+    await expect(page.getByRole('button', { name: 'Finish Anyway' })).toBeVisible();
+    await page.getByRole('button', { name: 'Finish Anyway' }).click();
     await expect(page.getByText('Session Cleared')).toBeVisible();
     await expect(page.getByText('800')).toBeVisible();
 

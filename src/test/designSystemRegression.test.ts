@@ -2402,13 +2402,14 @@ describe('Design System Consolidation & Token Contracts', () => {
       expect(secondToggle.getAttribute('aria-expanded')).toBe('true');
       expect(container.querySelector(`#${secondToggle.getAttribute('aria-controls')}`)).toBeTruthy();
 
-      // 3. Coach tip button is a sibling control (never nested inside expandable button) and is >= 44px
+      // 3. Coach tip button lives strictly inside the expanded card (never on collapsed cards, never nested inside expandable button) and is >= 44px
       const coachTipButtons = Array.from(
         container.querySelectorAll('button[aria-label="Get Coach tip"]')
       ) as HTMLButtonElement[];
-      expect(coachTipButtons.length).toBe(2);
+      expect(coachTipButtons.length).toBe(1);
       coachTipButtons.forEach((btn) => {
         expect(btn.closest('button[aria-expanded]')).toBeNull();
+        expect(btn.closest(`#${secondToggle.getAttribute('aria-controls')}`)).toBeTruthy();
         expect(btn.classList.contains('min-h-[44px]')).toBe(true);
         expect(btn.classList.contains('min-w-[44px]')).toBe(true);
       });

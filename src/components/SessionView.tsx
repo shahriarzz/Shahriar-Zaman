@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
-import { ChevronLeft, Plus, Check, CheckCircle2, Trophy, Clock, Zap, Trash2 } from 'lucide-react';
+import { motion, useReducedMotion } from 'motion/react';
+import { ChevronLeft, ChevronDown, Plus, Check, CheckCircle2, Trophy, Clock, Zap, Trash2 } from 'lucide-react';
 import { useFitness } from '../context/FitnessContext';
 import { useActiveSessionContext } from '../context/ActiveSessionContext';
 import { useConfirm } from '../context/ConfirmContext';
@@ -17,7 +17,15 @@ import {
   isValidCalendarDate
 } from '../utils/fitnessCalculations';
 import { useFitnessDerivedData } from '../hooks/useFitnessDerivedData';
-import { ExerciseSessionHistoryEntry, WeightPRRecord, E1RMPRRecord, isNewPersonalBest } from '../utils/fitnessDerivedSelectors';
+import {
+  ExerciseSessionHistoryEntry,
+  WeightPRRecord,
+  E1RMPRRecord,
+  isNewPersonalBest,
+  selectBestPreviousSet,
+  compareExercisePerformanceToPrevious,
+  getProgrammedFinishStatus
+} from '../utils/fitnessDerivedSelectors';
 import { cn } from '../lib/utils';
 import { haptics } from '../utils/haptics';
 import { buildApiUrl } from '../utils/apiConfig';
@@ -30,6 +38,23 @@ import {
   initialCoachingState,
   coachingTransition
 } from '../state/session/coachingMachine';
+import {
+  Card,
+  Badge,
+  Button,
+  Input,
+  Banner,
+  Stack,
+  Grid,
+  StatCard,
+  SectionHeader,
+  ProgressBar,
+  Dialog,
+  DialogHeader,
+  DialogBody,
+  DialogFooter
+} from './ui';
+import { TYPOGRAPHY, SURFACE, BORDER, RADIUS, TRANSITION, MOTION_CONFIG, DURATION, CONTROL_HEIGHT, FOCUS } from '../styles/tokens';
 
 export interface SessionPR {
   exerciseDefinitionId: string;
@@ -213,18 +238,14 @@ export function areAllProgrammedSetsDone(
     );
   });
 }
-import {
-  Card,
-  Badge,
-  Button,
-  Input,
-  Banner,
-  Stack,
-  Grid,
-  StatCard,
-  SectionHeader
-} from './ui';
-import { TYPOGRAPHY, SURFACE, BORDER, RADIUS, TRANSITION, MOTION_CONFIG, DURATION, CONTROL_HEIGHT, FOCUS } from '../styles/tokens';
+
+export type SetInputField = 'weight' | 'reps';
+
+export interface SetInputFocusTarget {
+  exDefId: string;
+  setKey: string;
+  field: SetInputField;
+}
 
 export interface GhostDataEntry {
   lastSession: ExerciseSessionHistoryEntry | null;
@@ -267,6 +288,10 @@ export interface ExerciseCardProps {
   deleteSet: (exId: string, setIndex: number) => void;
   isExpanded: boolean;
   onToggleExpand: (exDefId: string) => void;
+  isLastExercise?: boolean;
+  registerInput?: (exDefId: string, setKey: string, field: SetInputField, el: HTMLInputElement | null) => void;
+  onInputEnter?: (exDefId: string, setIndex: number, field: SetInputField) => void;
+  onInputFocus?: () => void;
   onCardCommit?: (exDefId: string) => void;
 }
 
@@ -283,6 +308,10 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
   deleteSet,
   isExpanded,
   onToggleExpand,
+  isLastExercise = false,
+  registerInput,
+  onInputEnter,
+  onInputFocus,
   onCardCommit,
 }) => {
   const exDefId = ex.exerciseDefinitionId || ex.id;
@@ -290,6 +319,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
     if (!onCardCommit) return;
     onCardCommit(exDefId);
   }, [onCardCommit, exDefId, ex, workoutType, ghostData, advice, isLoadingAdvice, sets, isExpanded]);
+
   const { lastSession, allTimePR } = ghostData || { lastSession: null, allTimePR: null };
   const setsForEx = sets;
   const minProgrammedSets = ex.sets || 0;
@@ -301,6 +331,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
   const prevIsDoneRef = useRef(false);
   const [justCompleted, setJustCompleted] = useState(false);
   const [flashingSets, setFlashingSets] = useState<Set<number>>(new Set());
+  const [showPrevBreakdown, setShowPrevBreakdown] = useState(false);
 
   const handleToggle = useCallback(() => {
     onToggleExpand(ex.exerciseDefinitionId || ex.id);
@@ -353,7 +384,18 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
   const totalSets = Math.max(minProgrammedSets, setsForEx.length);
   const shouldReduceMotion = useReducedMotion();
 
+  const bestPreviousSet = React.useMemo(
+    () => (isExpanded ? selectBestPreviousSet(lastSession) : null),
+    [isExpanded, lastSession]
+  );
+  const perfComparison = React.useMemo(
+    () => (isExpanded ? compareExercisePerformanceToPrevious(setsForEx, lastSession) : null),
+    [isExpanded, setsForEx, lastSession]
+  );
+
   const panelId = `exercise-panel-${exDefId}`;
+  const prevBreakdownId = `exercise-prev-sets-${exDefId}`;
+  const prevSetCount = lastSession?.sets?.length || 0;
 
   return (
     <motion.div
@@ -368,8 +410,8 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
       )}
       style={!isDone ? { borderLeftColor: `${WORKOUT_COLORS[workoutType]}66` } : undefined}
     >
-      {/* Header */}
-      <div className="p-4 sm:p-6 flex items-start justify-between gap-2">
+      {/* Header (strict collapsed hierarchy: 1. Name, 2. Target, 3. Programmed sets + completion, 4. Subordinate note) */}
+      <div className="p-4 sm:p-5 flex items-start justify-between gap-2">
         <button
           type="button"
           onClick={handleToggle}
@@ -383,7 +425,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
             FOCUS.visible
           )}
         >
-          <div className="space-y-1 min-w-0">
+          <div className="space-y-1 min-w-0 flex-1">
             <h3 className={cn(TYPOGRAPHY.titleSubsection, "text-white flex items-center gap-2 min-w-0 break-words")}>
               <span className="min-w-0 break-words">{ex.name}</span>
               {isDone && <CheckCircle2 size={16} className="text-emerald-500 shrink-0" />}
@@ -401,6 +443,11 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                 dot={false}
               />
             </div>
+            {!isExpanded && ex.note && (
+              <p className={cn(TYPOGRAPHY.bodySecondary, "text-zinc-500 truncate pt-0.5")}>
+                {ex.note}
+              </p>
+            )}
           </div>
           <motion.span
             animate={shouldReduceMotion ? undefined : { rotate: isExpanded ? 180 : 0 }}
@@ -414,207 +461,290 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
             </svg>
           </motion.span>
         </button>
-
-        <div className="flex items-center shrink-0">
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => getAiAdvice(ex)}
-            disabled={isLoadingAdvice}
-            aria-label="Get Coach tip"
-            className="relative after:content-[''] after:absolute after:-inset-0.5 text-zinc-500 hover:text-zinc-300"
-            icon={
-              <Zap 
-                size={18} 
-                className={isLoadingAdvice ? 'opacity-50' : ''} 
-                style={{ color: isLoadingAdvice ? WORKOUT_COLORS[workoutType] : undefined }}
-              />
-            }
-          />
-        </div>
       </div>
 
-      <AnimatePresence initial={false}>
-        {isExpanded && (
-          <motion.div
-            id={panelId}
-            initial={shouldReduceMotion ? { opacity: 0 } : MOTION_CONFIG.collapse.initial}
-            animate={shouldReduceMotion ? { opacity: 1 } : MOTION_CONFIG.collapse.animate}
-            exit={shouldReduceMotion ? { opacity: 0 } : MOTION_CONFIG.collapse.exit}
-            transition={shouldReduceMotion ? { duration: 0 } : MOTION_CONFIG.collapse.transition}
-            className="overflow-hidden"
-          >
-            {/* AI Advice Box */}
-            {advice && (
-              <div className="mx-4 sm:mx-6 mb-4">
-                <Banner
-                  variant="achievement"
-                  size="compact"
-                  badge="COACH TIP"
-                  title={advice}
-                />
+      {isExpanded && (
+        <motion.div
+          id={panelId}
+          initial={shouldReduceMotion ? false : { opacity: 0, y: -4 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={shouldReduceMotion ? { duration: 0 } : { duration: DURATION.fast / 1000, ease: 'easeOut' }}
+        >
+          {/* Compact Previous-Performance Intelligence Strip */}
+          <div className={cn("px-3 sm:px-6 py-2.5 border-y", SURFACE.recessed, BORDER.subtle)}>
+            {!bestPreviousSet && !allTimePR ? (
+              <div className={cn(TYPOGRAPHY.metadata, "text-zinc-500")}>
+                No prior session · Baseline set
               </div>
-            )}
-
-            {/* Ghost Data Grid */}
-            <Grid cols={2} gap="none" className={cn(SURFACE.recessed, BORDER.subtle, "border-y")}>
-              <div className={cn("p-3 sm:p-4 border-r space-y-1 min-w-0", BORDER.subtle)}>
-                <span className={cn(TYPOGRAPHY.caption, "text-zinc-400 uppercase tracking-widest block")}>Last Session</span>
-                {lastSession ? (
-                  <div className={cn(TYPOGRAPHY.metadata, "text-zinc-300 tabular-nums")}>
-                    {lastSession.sets.slice(0, 3).map((s: SetLog, idx: number) => (
-                      <div key={s.id || `ghost-set-${idx}`}>Set {idx + 1}: {s.weight}kg × {s.reps}</div>
-                    ))}
+            ) : (
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+                    {bestPreviousSet && (
+                      <span className={cn(TYPOGRAPHY.metadata, "text-zinc-300 tabular-nums")}>
+                        Last: {bestPreviousSet.weight}kg × {bestPreviousSet.reps}
+                      </span>
+                    )}
+                    {allTimePR && (
+                      <span className={cn(TYPOGRAPHY.metadata, "inline-flex items-center gap-1 text-orange-400 tabular-nums")}>
+                        <Trophy size={11} className="text-orange-400 shrink-0" aria-hidden="true" />
+                        PR: {allTimePR.weight}kg × {allTimePR.reps}
+                      </span>
+                    )}
+                    {perfComparison && (
+                      <span
+                        data-testid={`perf-comparison-${exDefId}`}
+                        className={cn(
+                          TYPOGRAPHY.micro,
+                          perfComparison === 'exceeding'
+                            ? 'text-emerald-400'
+                            : perfComparison === 'matching'
+                              ? 'text-zinc-300'
+                              : 'text-amber-400'
+                        )}
+                      >
+                        {perfComparison === 'exceeding'
+                          ? 'Exceeding'
+                          : perfComparison === 'matching'
+                            ? 'Matching'
+                            : 'Below'}
+                      </span>
+                    )}
                   </div>
-                ) : (
-                  <div className={cn(TYPOGRAPHY.metadata, "text-zinc-400 italic")}>No history data</div>
-                )}
-              </div>
-              <div className="p-3 sm:p-4 space-y-1 min-w-0">
-                <span className={cn(TYPOGRAPHY.caption, "text-zinc-400 uppercase tracking-widest block")}>All-Time PR</span>
-                {allTimePR ? (
-                  <div className={cn(TYPOGRAPHY.metadata, "flex items-center gap-1 text-orange-400 tabular-nums")}>
-                    <Trophy size={10} className="text-orange-400 shrink-0" /> {allTimePR.weight}kg × {allTimePR.reps}
-                  </div>
-                ) : (
-                  <div className={cn(TYPOGRAPHY.metadata, "text-zinc-400 italic")}>No PR recorded</div>
-                )}
-              </div>
-            </Grid>
 
-            {/* Sets Table */}
-            <div className="px-2.5 py-3 sm:p-6 sm:pt-4 space-y-3">
-              <div className={cn("grid grid-cols-[18px_minmax(0,1fr)_minmax(0,1fr)_44px_44px] sm:grid-cols-[40px_1fr_1fr_60px_45px] gap-1 sm:gap-3 uppercase text-zinc-400 px-0 sm:px-2 text-center", TYPOGRAPHY.eyebrow)}>
-                <span>Set</span>
-                <span>KG</span>
-                <span>Reps</span>
-                <span>Done</span>
-                <span className="text-zinc-400">Del</span>
-              </div>
-
-              <div className="space-y-3 sm:space-y-4">
-                {setsForEx.map((s: SetLog, si: number) => {
-                  const parsedW = parseStrictWeight(s.weight, 0, 5000);
-                  const parsedR = parseStrictReps(s.reps, 0, 1000);
-                  const isExtremeWeight = parsedW !== null && parsedW > 500;
-                  const isExtremeReps = parsedR !== null && parsedR > 100;
-                  const isExtreme = isExtremeWeight || isExtremeReps;
-
-                  return (
-                    <div
-                      key={s.id ? `set-${ex.id}-${s.id}-${si}` : `set-${ex.id}-${si}`}
+                  {prevSetCount > 0 && lastSession && (
+                    <button
+                      type="button"
+                      onClick={() => setShowPrevBreakdown((v) => !v)}
+                      aria-expanded={showPrevBreakdown}
+                      aria-controls={prevBreakdownId}
                       className={cn(
-                        // Deliberate 500ms set-completion celebration flash (differs from canonical 200ms TRANSITION.colors to provide clear visual acknowledgement)
-                        "space-y-1.5 px-0 sm:px-2 py-1.5 transition-colors duration-500 motion-reduce:transition-none",
-                        RADIUS.card,
-                        flashingSets.has(si) ? "bg-emerald-500/10" : "bg-transparent"
+                        TYPOGRAPHY.caption,
+                        CONTROL_HEIGHT.touchTarget,
+                        "inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-200 sm:min-h-[28px] sm:min-w-0 px-2 -my-1.5 shrink-0",
+                        RADIUS.button,
+                        TRANSITION.colors,
+                        FOCUS.visible
                       )}
                     >
-                      <div className="grid grid-cols-[18px_minmax(0,1fr)_minmax(0,1fr)_44px_44px] sm:grid-cols-[40px_1fr_1fr_60px_45px] gap-1 sm:gap-3 items-center">
-                        <span className={cn(TYPOGRAPHY.metadata, "text-zinc-400 text-center tabular-nums")}>{si + 1}</span>
-                        {/* specialized table/matrix input for active workout set weight */}
-                        <Input
-                          type="number"
-                          variant="standard"
-                          size="lg"
-                          placeholder="kg"
-                          value={s.weight}
-                          inputMode="decimal"
-                          onChange={(e) => updateSet(ex.id, si, 'weight', e.target.value)}
-                          aria-label={`Set ${si + 1} weight`}
-                          className={cn(
-                            "text-center font-mono tabular-nums px-0.5 sm:px-3",
-                            isExtremeWeight && "border-amber-500/80 text-amber-400 focus:border-amber-400"
-                          )}
-                        />
-                        {/* specialized table/matrix input for active workout set reps */}
-                        <Input
-                          type="number"
-                          variant="standard"
-                          size="lg"
-                          placeholder="reps"
-                          value={s.reps}
-                          inputMode="numeric"
-                          onChange={(e) => updateSet(ex.id, si, 'reps', e.target.value)}
-                          aria-label={`Set ${si + 1} reps`}
-                          className={cn(
-                            "text-center font-mono tabular-nums px-0.5 sm:px-3",
-                            isExtremeReps && "border-amber-500/80 text-amber-400 focus:border-amber-400"
-                          )}
-                        />
-                        <div className="flex justify-center">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => handleSetDone(ex.id, si, s.done)}
-                            className={cn(
-                              "relative after:content-[''] after:absolute after:-inset-y-1 after:-left-1 after:-right-0.5 border",
-                              TRANSITION.interactive,
-                              RADIUS.button,
-                              s.done ? "bg-emerald-500 border-emerald-400 text-black hover:bg-emerald-400" : cn(SURFACE.recessed, BORDER.standard, "text-zinc-600 hover:text-zinc-400")
-                            )}
-                            icon={<CheckCircle2 size={24} />}
-                            aria-label={s.done ? "Mark set incomplete" : "Mark set complete"}
-                          />
-                        </div>
-                        <div className="flex justify-center">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            icon={<Trash2 size={14} />}
-                            onClick={() => {
-                              haptics.warning();
-                              deleteSet(ex.id, si);
-                            }}
-                            disabled={setsForEx.length <= 1}
-                            className={cn(
-                              "relative after:content-[''] after:absolute after:-inset-y-1 after:-left-0.5 after:-right-1 border border-transparent bg-transparent text-zinc-500 hover:text-red-400 hover:border-red-500/35 hover:bg-red-500/10 disabled:opacity-15",
-                              RADIUS.button
-                            )}
-                            title="Delete this set"
-                            aria-label="Delete this set"
-                          />
-                        </div>
-                      </div>
+                      <span>{prevSetCount} {prevSetCount === 1 ? 'set' : 'sets'}</span>
+                      <ChevronDown
+                        size={12}
+                        aria-hidden="true"
+                        className={cn(TRANSITION.transform, showPrevBreakdown && "rotate-180")}
+                      />
+                    </button>
+                  )}
+                </div>
 
-                      {isExtreme && (
-                        <div className={cn("mx-1 sm:mx-10 p-2 bg-amber-500/10 border border-amber-500/30 flex items-center gap-2 text-amber-400", RADIUS.button, TYPOGRAPHY.metadata)}>
-                          <span className="shrink-0 font-bold">⚠️ UNUSUAL PARAMETER:</span>
-                          <span>{isExtremeWeight ? 'Weight exceeds 500kg.' : ''} {isExtremeReps ? 'Reps exceed 100.' : ''} Double-check spelling!</span>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                {showPrevBreakdown && lastSession && prevSetCount > 0 && (
+                  <div
+                    id={prevBreakdownId}
+                    className={cn(
+                      "mt-2 pt-2 border-t flex flex-wrap gap-x-3 gap-y-1 tabular-nums",
+                      BORDER.subtle,
+                      TYPOGRAPHY.metadata,
+                      "text-zinc-400"
+                    )}
+                  >
+                    {lastSession.sets.map((s: SetLog, idx: number) => (
+                      <span key={s.id || `ghost-set-${idx}`}>
+                        Set {idx + 1}: {s.weight}kg × {s.reps}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
+            )}
+          </div>
 
+          {/* Sets Table (prioritized interactive logging area) */}
+          <div className="px-2 py-3 sm:p-6 sm:pt-4 space-y-2.5">
+            <div className={cn("grid grid-cols-[16px_minmax(0,1fr)_minmax(0,1fr)_44px_44px] sm:grid-cols-[40px_1fr_1fr_60px_45px] gap-1 sm:gap-3 uppercase text-zinc-400 px-0 sm:px-2 text-center", TYPOGRAPHY.eyebrow)}>
+              <span>Set</span>
+              <span>KG</span>
+              <span>Reps</span>
+              <span>Done</span>
+              <span className="text-zinc-500">Del</span>
+            </div>
+
+            <div className="space-y-2 sm:space-y-2.5">
+              {setsForEx.map((s: SetLog, si: number) => {
+                const setKey = s.id || String(si);
+                const parsedW = parseStrictWeight(s.weight, 0, 5000);
+                const parsedR = parseStrictReps(s.reps, 0, 1000);
+                const isExtremeWeight = parsedW !== null && parsedW > 500;
+                const isExtremeReps = parsedR !== null && parsedR > 100;
+                const isExtreme = isExtremeWeight || isExtremeReps;
+                const isFinalWorkoutSet = isLastExercise && si === setsForEx.length - 1;
+
+                return (
+                  <div
+                    key={s.id ? `set-${ex.id}-${s.id}-${si}` : `set-${ex.id}-${si}`}
+                    className={cn(
+                      // Deliberate 500ms set-completion celebration flash (differs from canonical 200ms TRANSITION.colors to provide clear visual acknowledgement)
+                      "space-y-1.5 px-0 sm:px-2 py-1 transition-colors duration-500 motion-reduce:transition-none",
+                      RADIUS.card,
+                      flashingSets.has(si) ? "bg-emerald-500/10" : "bg-transparent"
+                    )}
+                  >
+                    <div className="grid grid-cols-[16px_minmax(0,1fr)_minmax(0,1fr)_44px_44px] sm:grid-cols-[40px_1fr_1fr_60px_45px] gap-1 sm:gap-3 items-center">
+                      <span className={cn(TYPOGRAPHY.metadata, "text-zinc-400 text-center tabular-nums")}>{si + 1}</span>
+                      {/* specialized table/matrix input for active workout set weight */}
+                      <Input
+                        ref={registerInput ? (el) => registerInput(exDefId, setKey, 'weight', el) : undefined}
+                        type="number"
+                        variant="standard"
+                        size="lg"
+                        placeholder="kg"
+                        value={s.weight}
+                        inputMode="decimal"
+                        enterKeyHint="next"
+                        onFocus={onInputFocus}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            onInputEnter?.(exDefId, si, 'weight');
+                          }
+                        }}
+                        onChange={(e) => updateSet(ex.id, si, 'weight', e.target.value)}
+                        aria-label={`Set ${si + 1} weight`}
+                        className={cn(
+                          "text-center font-mono tabular-nums px-1 sm:px-3",
+                          isExtremeWeight && "border-amber-500/80 text-amber-400 focus:border-amber-400",
+                          !isExtremeWeight && s.done && "border-emerald-500/25 text-zinc-200"
+                        )}
+                      />
+                      {/* specialized table/matrix input for active workout set reps */}
+                      <Input
+                        ref={registerInput ? (el) => registerInput(exDefId, setKey, 'reps', el) : undefined}
+                        type="number"
+                        variant="standard"
+                        size="lg"
+                        placeholder="reps"
+                        value={s.reps}
+                        inputMode="numeric"
+                        enterKeyHint={isFinalWorkoutSet ? 'done' : 'next'}
+                        onFocus={onInputFocus}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            onInputEnter?.(exDefId, si, 'reps');
+                          }
+                        }}
+                        onChange={(e) => updateSet(ex.id, si, 'reps', e.target.value)}
+                        aria-label={`Set ${si + 1} reps`}
+                        className={cn(
+                          "text-center font-mono tabular-nums px-1 sm:px-3",
+                          isExtremeReps && "border-amber-500/80 text-amber-400 focus:border-amber-400",
+                          !isExtremeReps && s.done && "border-emerald-500/25 text-zinc-200"
+                        )}
+                      />
+                      <div className="flex justify-center">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => handleSetDone(ex.id, si, s.done)}
+                          className={cn(
+                            "relative after:content-[''] after:absolute after:-inset-y-1 after:-left-1 after:-right-0.5 border",
+                            TRANSITION.interactive,
+                            RADIUS.button,
+                            s.done ? "bg-emerald-500 border-emerald-400 text-black hover:bg-emerald-400" : cn(SURFACE.recessed, BORDER.standard, "text-zinc-500 hover:text-zinc-300")
+                          )}
+                          icon={<CheckCircle2 size={20} />}
+                          aria-label={s.done ? "Mark set incomplete" : "Mark set complete"}
+                        />
+                      </div>
+                      <div className="flex justify-center">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          icon={<Trash2 size={14} />}
+                          onClick={() => {
+                            haptics.warning();
+                            deleteSet(ex.id, si);
+                          }}
+                          disabled={setsForEx.length <= 1}
+                          className={cn(
+                            "relative after:content-[''] after:absolute after:-inset-y-1 after:-left-0.5 after:-right-1 border border-transparent bg-transparent text-zinc-600 hover:text-red-400 hover:border-red-500/35 hover:bg-red-500/10 disabled:opacity-15",
+                            RADIUS.button
+                          )}
+                          title="Delete this set"
+                          aria-label="Delete this set"
+                        />
+                      </div>
+                    </div>
+
+                    {isExtreme && (
+                      <div className={cn("mx-1 sm:mx-10 p-2 bg-amber-500/10 border border-amber-500/30 flex items-center gap-2 text-amber-400", RADIUS.button, TYPOGRAPHY.metadata)}>
+                        <span className="shrink-0 font-bold">⚠️ UNUSUAL PARAMETER:</span>
+                        <span>{isExtremeWeight ? 'Weight exceeds 500kg.' : ''} {isExtremeReps ? 'Reps exceed 100.' : ''} Double-check spelling!</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <Button
+              variant="outline"
+              size="sm"
+              fullWidth
+              icon={<Plus size={14} />}
+              onClick={() => {
+                haptics.medium();
+                addSet(ex.id);
+              }}
+              className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[36px] sm:min-w-0 py-2 border-dashed font-mono text-xs")}
+            >
+              Add Additional Set
+            </Button>
+          </div>
+
+          {/* Secondary Utilities Inside Expanded Card: Coach Tips & Subordinate Field Notes */}
+          <div className={cn("px-3 sm:px-6 pb-4 sm:pb-5 pt-3 border-t space-y-3", BORDER.subtle)}>
+            <div className="flex items-center justify-between gap-2">
+              <span className={cn(TYPOGRAPHY.caption, "text-zinc-500")}>Form & Load Cue</span>
               <Button
                 variant="outline"
                 size="sm"
-                fullWidth
-                icon={<Plus size={14} />}
-                onClick={() => {
-                  haptics.medium();
-                  addSet(ex.id);
-                }}
-                className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[36px] sm:min-w-0 py-2 border-dashed font-mono text-xs")}
+                onClick={() => getAiAdvice(ex)}
+                disabled={isLoadingAdvice}
+                aria-label="Get Coach tip"
+                className={cn(
+                  CONTROL_HEIGHT.touchTarget,
+                  "sm:min-h-[36px] px-3 text-zinc-300"
+                )}
+                icon={
+                  <Zap
+                    size={14}
+                    className={isLoadingAdvice ? 'opacity-50' : ''}
+                    style={{ color: isLoadingAdvice ? WORKOUT_COLORS[workoutType] : undefined }}
+                  />
+                }
               >
-                Add Additional Set
+                {isLoadingAdvice ? 'Loading...' : advice ? 'Refresh Tip' : 'Coach Tip'}
               </Button>
             </div>
 
-            {/* Coach Note (Subordinate Reference) */}
+            {advice && (
+              <Banner
+                variant="achievement"
+                size="compact"
+                badge="COACH TIP"
+                title={advice}
+              />
+            )}
+
             {ex.note && (
-              <div className={cn("px-4 sm:px-6 pb-4 sm:pb-6 pt-2 border-t", BORDER.subtle)}>
-                <div className={cn("p-3 sm:p-4 leading-relaxed border border-l-2 border-l-zinc-700", SURFACE.recessed, BORDER.subtle, RADIUS.card, TYPOGRAPHY.bodySecondary, "text-zinc-400")}>
-                  <span className={cn(TYPOGRAPHY.micro, "text-zinc-400 block mb-1.5")}>Coach&apos;s Field Notes</span>
-                  {ex.note}
-                </div>
+              <div className={cn("p-3 leading-relaxed border border-l-2 border-l-zinc-700", SURFACE.recessed, BORDER.subtle, RADIUS.card, TYPOGRAPHY.bodySecondary, "text-zinc-400")}>
+                <span className={cn(TYPOGRAPHY.micro, "text-zinc-400 block mb-1")}>Coach&apos;s Field Notes</span>
+                {ex.note}
               </div>
             )}
-          </motion.div>
-        )}
-      </AnimatePresence>
+          </div>
+        </motion.div>
+      )}
     </motion.div>
   );
 });
@@ -666,8 +796,10 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
     completedSets: number;
     programmedSets: number;
     totalVolume: number;
+    wasPartial: boolean;
   } | null>(null);
   const [sessionPRs, setSessionPRs] = useState<SessionPR[]>([]);
+  const [isIncompleteConfirmOpen, setIsIncompleteConfirmOpen] = useState(false);
   const [sessionLifecycle, dispatchSessionLifecycle] = React.useReducer(
     sessionLifecycleTransition,
     initialSessionLifecycleState
@@ -683,6 +815,11 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
   const finishAnimTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
+
+  // Deterministic focus registry & async focus coordinator (zero global listeners or extra rerenders)
+  const inputRegistryRef = useRef<Map<string, HTMLInputElement>>(new Map());
+  const pendingFocusRef = useRef<(SetInputFocusTarget & { token: number }) | null>(null);
+  const focusTokenRef = useRef<number>(0);
 
   // Storing stable refs to prevent initialization effect from re-running when context state updates
   const activeSessionRef = useRef(activeSession);
@@ -700,10 +837,77 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
   const sessionSetsRef = useRef(sessionSets);
   sessionSetsRef.current = sessionSets;
 
+  const expandedExIdRef = useRef(expandedExId);
+  expandedExIdRef.current = expandedExId;
+
   const initializedWorkoutIdRef = useRef<string | null>(null);
   const isInitializedRef = useRef<boolean>(false);
+  const autoExpandedWorkoutIdRef = useRef<string | null>(null);
   const finishInFlightRef = useRef<boolean>(false);
   const committedLogIdRef = useRef<string | null>(null);
+
+  const cancelPendingFocus = useCallback(() => {
+    focusTokenRef.current += 1;
+    pendingFocusRef.current = null;
+  }, []);
+
+  const registerInput = useCallback(
+    (exDefId: string, setKey: string, field: SetInputField, el: HTMLInputElement | null) => {
+      const key = `${exDefId}:${setKey}:${field}`;
+      if (el) {
+        inputRegistryRef.current.set(key, el);
+      } else {
+        inputRegistryRef.current.delete(key);
+      }
+    },
+    []
+  );
+
+  const requestFocus = useCallback((target: SetInputFocusTarget) => {
+    const token = ++focusTokenRef.current;
+    const key = `${target.exDefId}:${target.setKey}:${target.field}`;
+
+    if (expandedExIdRef.current === target.exDefId) {
+      const el = inputRegistryRef.current.get(key);
+      if (el && el.isConnected && !el.disabled) {
+        pendingFocusRef.current = null;
+        el.focus();
+        return;
+      }
+    }
+
+    pendingFocusRef.current = { token, ...target };
+    if (expandedExIdRef.current !== target.exDefId) {
+      setExpandedExId(target.exDefId);
+    }
+  }, []);
+
+  // Fulfill queued post-render focus (e.g. after cross-exercise card expansion)
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+
+    if (pending.token !== focusTokenRef.current) {
+      pendingFocusRef.current = null;
+      return;
+    }
+
+    if (expandedExId !== pending.exDefId) return;
+
+    const currentSets = sessionSets[pending.exDefId] || [];
+    const targetStillExists = currentSets.some((s, idx) => (s.id || String(idx)) === pending.setKey);
+    if (!targetStillExists) {
+      pendingFocusRef.current = null;
+      return;
+    }
+
+    const key = `${pending.exDefId}:${pending.setKey}:${pending.field}`;
+    const el = inputRegistryRef.current.get(key);
+    if (el && el.isConnected && !el.disabled) {
+      pendingFocusRef.current = null;
+      el.focus();
+    }
+  }, [expandedExId, sessionSets]);
 
   // Synchronize activeWorkout when targetWorkoutId or workouts list changes
   useEffect(() => {
@@ -715,13 +919,18 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
     setActiveWorkout(resolvedWorkout);
   }, [targetWorkoutId, workouts]);
 
-  // Clean up AbortControllers on unmount
+  // Clean up AbortControllers and pending focus on unmount or workout switch
+  useEffect(() => {
+    cancelPendingFocus();
+  }, [activeWorkout?.id, cancelPendingFocus]);
+
   useEffect(() => {
     return () => {
+      cancelPendingFocus();
       // eslint-disable-next-line react-hooks/exhaustive-deps
       abortControllersRef.current.forEach(controller => controller.abort());
     };
-  }, []);
+  }, [cancelPendingFocus]);
 
   // Flush any pending 250ms debounced active-session edits when leaving SessionView
   const flushActiveSessionRef = useRef(flushActiveSession);
@@ -734,9 +943,24 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
     };
   }, []);
 
-  // Auto-expand first incomplete exercise on load
+  // Auto-expand first incomplete exercise once per workout load (never re-expands when user manually collapses)
   useEffect(() => {
-    if (!activeWorkout || expandedExId) return;
+    if (!activeWorkout) {
+      autoExpandedWorkoutIdRef.current = null;
+      return;
+    }
+    if (autoExpandedWorkoutIdRef.current === activeWorkout.id) return;
+    if (activeWorkout.exercises.length === 0) {
+      autoExpandedWorkoutIdRef.current = activeWorkout.id;
+      return;
+    }
+
+    const hasSessionSetsInitialized = activeWorkout.exercises.some(
+      (ex) => (sessionSets[ex.exerciseDefinitionId] || []).length > 0
+    );
+    if (!hasSessionSetsInitialized) return;
+
+    autoExpandedWorkoutIdRef.current = activeWorkout.id;
     const firstIncomplete = activeWorkout.exercises.find((ex) => {
       const setsForEx = sessionSets[ex.exerciseDefinitionId] || [];
       return !(
@@ -746,7 +970,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
       );
     });
     setExpandedExId(firstIncomplete?.exerciseDefinitionId || activeWorkout.exercises[0]?.exerciseDefinitionId || null);
-  }, [activeWorkout?.id, sessionSets, expandedExId]);
+  }, [activeWorkout, sessionSets]);
 
   // Session Initialization:
   // Depends only on targetWorkoutId and workouts.
@@ -843,6 +1067,53 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
   const updateActiveSessionSetsRef = useRef(updateActiveSessionSets);
   updateActiveSessionSetsRef.current = updateActiveSessionSets;
 
+  const findNextIncompleteFocusTarget = useCallback(
+    (exId: string, completedSetIndex: number, currentSessionSets: Record<string, SetLog[]>): SetInputFocusTarget | null => {
+      const workout = activeWorkoutRef.current;
+      const currentSets = currentSessionSets[exId] || [];
+      const updatedExSets = currentSets.map((s, i) => (i === completedSetIndex ? { ...s, done: true } : s));
+
+      // 1. Next incomplete set in same exercise (after completedSetIndex, then before)
+      for (let j = completedSetIndex + 1; j < updatedExSets.length; j++) {
+        if (!updatedExSets[j]?.done) {
+          return { exDefId: exId, setKey: updatedExSets[j].id || String(j), field: 'weight' };
+        }
+      }
+      for (let j = 0; j < completedSetIndex; j++) {
+        if (!updatedExSets[j]?.done) {
+          return { exDefId: exId, setKey: updatedExSets[j].id || String(j), field: 'weight' };
+        }
+      }
+
+      if (!workout || workout.exercises.length === 0) return null;
+
+      // 2. Next incomplete set across subsequent exercises (wrapping forward)
+      const currentExIdx = workout.exercises.findIndex((e) => e.exerciseDefinitionId === exId);
+      const totalExercises = workout.exercises.length;
+      const startOffset = currentExIdx >= 0 ? currentExIdx + 1 : 0;
+
+      for (let step = 0; step < totalExercises; step++) {
+        const candidateIdx = (startOffset + step) % totalExercises;
+        const candidateEx = workout.exercises[candidateIdx];
+        if (!candidateEx || candidateEx.exerciseDefinitionId === exId) continue;
+
+        const candidateSets = currentSessionSets[candidateEx.exerciseDefinitionId] || [];
+        const firstIncompleteIdx = candidateSets.findIndex((s) => !s?.done);
+        if (firstIncompleteIdx >= 0) {
+          const targetSet = candidateSets[firstIncompleteIdx];
+          return {
+            exDefId: candidateEx.exerciseDefinitionId,
+            setKey: targetSet.id || String(firstIncompleteIdx),
+            field: 'weight',
+          };
+        }
+      }
+
+      return null;
+    },
+    []
+  );
+
   // Resilient set mutation directly updating canonical active session sets
   const updateSet = useCallback((exId: string, setIndex: number, field: keyof SetLog, value: string | boolean) => {
     // Input validation & sanitization
@@ -858,48 +1129,91 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
       }
     }
 
-    let shouldExpandNextId: string | null = null;
-
     const isMarkingDone = field === 'done' && value === true;
     const shouldFlushImmediately = field === 'done';
+
+    if (!isMarkingDone) {
+      cancelPendingFocus();
+    }
+
+    const currentSnapshot = sessionSetsRef.current;
+    const currentExSets = currentSnapshot[exId] || [];
+    if (setIndex < 0 || setIndex >= currentExSets.length) return;
+
+    const nextFocusTarget = isMarkingDone
+      ? findNextIncompleteFocusTarget(exId, setIndex, currentSnapshot)
+      : null;
+
     updateActiveSessionSetsRef.current(prev => {
       const currentSets = prev[exId] || [];
       if (setIndex < 0 || setIndex >= currentSets.length) return prev;
       const updatedExSets = currentSets.map((s, i) => i === setIndex ? { ...s, [field]: value } : s);
-      const nextSets = { ...prev, [exId]: updatedExSets };
-
-      if (isMarkingDone && activeWorkoutRef.current) {
-        const ex = activeWorkoutRef.current.exercises.find(e => e.exerciseDefinitionId === exId);
-        if (ex) {
-          const isNowDone =
-            updatedExSets.length >= (ex.sets || 0) &&
-            updatedExSets.length > 0 &&
-            updatedExSets.every((s) => s?.done === true);
-          if (isNowDone) {
-            const nextIncomplete = activeWorkoutRef.current.exercises.find((e) => {
-              const eSets = nextSets[e.exerciseDefinitionId] || [];
-              return !(
-                eSets.length >= (e.sets || 0) &&
-                eSets.length > 0 &&
-                eSets.every((s) => s?.done === true)
-              );
-            });
-            if (nextIncomplete) {
-              shouldExpandNextId = nextIncomplete.exerciseDefinitionId;
-            }
-          }
-        }
-      }
-
-      return nextSets;
+      return { ...prev, [exId]: updatedExSets };
     }, shouldFlushImmediately);
 
-    if (shouldExpandNextId) {
-      setExpandedExId(shouldExpandNextId);
+    if (nextFocusTarget) {
+      requestFocus(nextFocusTarget);
+    } else if (isMarkingDone) {
+      cancelPendingFocus();
     }
-  }, []);
+  }, [cancelPendingFocus, findNextIncompleteFocusTarget, requestFocus]);
+
+  const handleInputEnter = useCallback((exDefId: string, setIndex: number, field: SetInputField) => {
+    const workout = activeWorkoutRef.current;
+    const setsForEx = sessionSetsRef.current[exDefId] || [];
+    if (setIndex < 0 || setIndex >= setsForEx.length) return;
+
+    if (field === 'weight') {
+      const targetSet = setsForEx[setIndex];
+      requestFocus({
+        exDefId,
+        setKey: targetSet.id || String(setIndex),
+        field: 'reps',
+      });
+      return;
+    }
+
+    // Pressing Next from Reps moves to the Reps field of the next set (never Weight)
+    if (setIndex + 1 < setsForEx.length) {
+      const nextSet = setsForEx[setIndex + 1];
+      requestFocus({
+        exDefId,
+        setKey: nextSet.id || String(setIndex + 1),
+        field: 'reps',
+      });
+      return;
+    }
+
+    if (!workout || workout.exercises.length === 0) {
+      cancelPendingFocus();
+      return;
+    }
+
+    const currentExIdx = workout.exercises.findIndex((e) => e.exerciseDefinitionId === exDefId);
+    if (currentExIdx < 0) {
+      cancelPendingFocus();
+      return;
+    }
+
+    for (let idx = currentExIdx + 1; idx < workout.exercises.length; idx++) {
+      const nextEx = workout.exercises[idx];
+      const nextSets = sessionSetsRef.current[nextEx.exerciseDefinitionId] || [];
+      if (nextSets.length > 0) {
+        requestFocus({
+          exDefId: nextEx.exerciseDefinitionId,
+          setKey: nextSets[0].id || '0',
+          field: 'reps',
+        });
+        return;
+      }
+    }
+
+    // At final set of workout: cancel pending focus and do not jump to unrelated controls
+    cancelPendingFocus();
+  }, [cancelPendingFocus, requestFocus]);
 
   const addSet = useCallback((exId: string) => {
+    cancelPendingFocus();
     updateActiveSessionSetsRef.current(prev => {
       const currentSets = prev[exId] || [];
       return {
@@ -907,9 +1221,10 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
         [exId]: [...currentSets, { id: generateId(), weight: '', reps: '', done: false }]
       };
     }, true);
-  }, []);
+  }, [cancelPendingFocus]);
 
   const deleteSet = useCallback(async (exId: string, setIndex: number) => {
+    cancelPendingFocus();
     const sets = sessionSetsRef.current[exId] || [];
     if (sets.length <= 1) return;
     
@@ -931,11 +1246,12 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
         [exId]: currentSets.filter((_, i) => i !== setIndex)
       };
     }, true);
-  }, [confirm]);
+  }, [cancelPendingFocus, confirm]);
 
   const handleToggleExpand = useCallback((exDefId: string) => {
+    cancelPendingFocus();
     setExpandedExId(prev => prev === exDefId ? null : exDefId);
-  }, []);
+  }, [cancelPendingFocus]);
 
   const userRef = useRef(user);
   userRef.current = user;
@@ -944,6 +1260,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
   getHistoryForExerciseRef.current = getHistoryForExercise;
 
   const getAiAdvice = useCallback(async (ex: Exercise) => {
+    cancelPendingFocus();
     // Canonical data identity: ex is the resolved Exercise where ex.id === ex.exerciseDefinitionId
     const exDefId = ex.exerciseDefinitionId || ex.id;
 
@@ -1059,7 +1376,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
         abortControllersRef.current.delete(exDefId);
       }
     }
-  }, []);
+  }, [cancelPendingFocus]);
 
   // Calculate volume: only done === true sets count as completed training volume
   const calculateVolumeLocal = () => {
@@ -1075,9 +1392,11 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
   // 6. Update cycle progression if core workout
   // 7. Clear active in-flight session and render completion summary
   // 8. Release concurrency lock in exactly one finally block across all exit branches
-  const finishSession = async () => {
+  const executeFinishSession = async () => {
     if (finishInFlightRef.current || !activeWorkout || isSubmitting || isFinishing) return;
     finishInFlightRef.current = true;
+    cancelPendingFocus();
+    setIsIncompleteConfirmOpen(false);
 
     try {
       flushActiveSessionRef.current?.();
@@ -1181,11 +1500,13 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
 
       // Snapshot final summary metrics before clearing active session so completion view stays accurate
       const summaryCounts = getSessionSetCounts(activeWorkout, summarySetsSource);
+      const summaryProgrammedStatus = getProgrammedFinishStatus(activeWorkout, summarySetsSource);
       const flatSummarySets = (Object.values(summarySetsSource || {}) as SetLog[][]).flat();
       setFinishedSummary({
         completedSets: summaryCounts.completedSets,
         programmedSets: summaryCounts.targetSets,
         totalVolume: calculateSetsVolume(flatSummarySets),
+        wasPartial: summaryProgrammedStatus.hasIncompleteProgrammedSets,
       });
 
       // Only after durable local persistence and cycle realignment complete do we clear active session and display finish summary
@@ -1198,6 +1519,18 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
     } finally {
       finishInFlightRef.current = false;
     }
+  };
+
+  const programmedFinishStatus = getProgrammedFinishStatus(activeWorkout, sessionSets);
+
+  const handleFinishClick = () => {
+    if (finishInFlightRef.current || !activeWorkout || isSubmitting || isFinishing) return;
+    cancelPendingFocus();
+    if (programmedFinishStatus.hasIncompleteProgrammedSets) {
+      setIsIncompleteConfirmOpen(true);
+      return;
+    }
+    executeFinishSession();
   };
 
   const { completedSets: completedLiveSets, targetSets: programmedLiveSets } = getSessionSetCounts(
@@ -1257,6 +1590,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
   }, [allExercisesDone, activeWorkout, shouldReduceMotion]);
 
   const handleExitAttempt = async () => {
+    cancelPendingFocus();
     const proceed = await confirm({
       title: 'Abandon Active Session?',
       message: 'Your current training progress is in-flight. Exiting now will suspend or clear this active protocol. Are you sure you want to abort?',
@@ -1324,19 +1658,21 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
   );
 
   if (isFinishing) {
+    const completionStatusText = persistenceError
+      ? 'Workout Logged · Active Draft Clear Pending'
+      : finishedSummary?.wasPartial
+        ? 'Partial Session · Stats Synchronized'
+        : 'Target Achieved · Stats Synchronized';
+
     return (
-      <Stack spacing="xl" className="py-20 text-center max-w-lg mx-auto">
-        <div className="w-20 h-20 bg-emerald-500/20 text-emerald-500 rounded-full flex items-center justify-center mx-auto">
-          <CheckCircle2 size={40} />
-        </div>
-        <div className="space-y-2">
+      <Stack spacing="lg" className="py-8 sm:py-14 text-center max-w-lg mx-auto">
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-14 h-14 bg-emerald-500/20 text-emerald-500 rounded-full flex items-center justify-center">
+            <CheckCircle2 size={30} />
+          </div>
           <h1 className={TYPOGRAPHY.titlePage}>Session Cleared</h1>
-          <p className={TYPOGRAPHY.metadata}>
-            {persistenceError
-              ? 'Workout Logged · Active Draft Clear Pending'
-              : 'Target Achieved · Stats Synchronized'}
-          </p>
         </div>
+
         {persistenceError && (
           <Banner
             variant="warning"
@@ -1358,40 +1694,22 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
           />
         )}
 
+        {/* Performance First: Total Volume, Sets Done, and PR achievements */}
         <Grid cols={2} gap="md">
           <StatCard
-            label="Duration"
-            value={Math.floor(finishedDuration / 60)}
-            unit="min"
-            accent="zinc"
+            label="Total Volume"
+            value={finishedSummary ? finishedSummary.totalVolume : calculateVolumeLocal()}
+            formatValue={formatCompactWeight}
+            unit="kg"
+            accent="emerald"
+            animateValue
           />
           <StatCard
             label="Sets Done"
             value={`${finishedSummary ? finishedSummary.completedSets : completedLiveSets}/${finishedSummary ? finishedSummary.programmedSets : programmedLiveSets}`}
             accent="zinc"
           />
-          <div className="col-span-2">
-            <StatCard
-              label="Total Volume"
-              value={finishedSummary ? finishedSummary.totalVolume : calculateVolumeLocal()}
-              formatValue={formatCompactWeight}
-              unit="kg"
-              accent="emerald"
-              animateValue
-            />
-          </div>
 
-          {/* Minimal PR acknowledgement in Session Summary */}
-          {sessionPRs.length > 0 && (
-            <div className="col-span-2 flex items-center justify-center gap-1.5 py-1">
-              <Trophy size={14} className="text-orange-500 shrink-0" />
-              <span className={cn(TYPOGRAPHY.caption, "text-orange-400 font-bold tracking-wider")}>
-                {sessionPRs.length} {sessionPRs.length === 1 ? 'PR' : 'PRs'}
-              </span>
-            </div>
-          )}
-
-          {/* Today's Personal Records Summary */}
           {sessionPRs.length > 0 && (
             <Card
               variant="standard"
@@ -1425,6 +1743,26 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
           )}
         </Grid>
 
+        {/* Completion Second: Duration & Completion Status */}
+        <div
+          className={cn(
+            "border px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-left",
+            SURFACE.recessed,
+            BORDER.subtle,
+            RADIUS.card
+          )}
+        >
+          <div className="flex items-center gap-2">
+            <Clock size={14} className="text-zinc-400 shrink-0" aria-hidden="true" />
+            <span className={cn(TYPOGRAPHY.metadata, "text-zinc-300 tabular-nums")}>
+              Duration: {Math.floor(finishedDuration / 60)} min
+            </span>
+          </div>
+          <span className={cn(TYPOGRAPHY.metadata, persistenceError ? "text-amber-400" : "text-zinc-400")}>
+            {completionStatusText}
+          </span>
+        </div>
+
         <Button
           variant="primary"
           size="lg"
@@ -1440,107 +1778,122 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
 
   return (
     <Stack spacing="xl" className="pb-32">
-      {/* Session Top Bar */}
-      <header
-        data-testid="session-sticky-header"
+      {/* Sticky Session Top Bar + Thin Progress Indicator */}
+      <div
         className={cn(
-          "sticky top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-40 transform-gpu will-change-transform py-3.5 sm:py-5 flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4 border-b -mx-4 px-4 mb-4 sm:mb-6 session-sticky-header",
-          TRANSITION.colors,
-          BORDER.subtle,
+          "sticky top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-40 transform-gpu will-change-transform -mx-4 mb-4 sm:mb-6 session-sticky-header",
           SURFACE.canvasHeader
         )}
-        style={{
-          borderTop: `1px solid ${WORKOUT_COLORS[activeWorkout.type]}40`
-        }}
       >
-        <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={handleExitAttempt}
-            icon={<ChevronLeft size={20} />}
-            aria-label="Exit session"
-            title="Exit session"
-            className="relative after:content-[''] after:absolute after:-inset-0.5 shrink-0"
-          />
-          <div className="space-y-1 min-w-0">
-            <Badge
-              label={activeWorkout.badge}
-              colorOverride={WORKOUT_COLORS[activeWorkout.type]}
-              variant="subtle"
-            />
-            <h2 className={cn(TYPOGRAPHY.titlePage, "text-2xl sm:text-3xl break-words")}>{activeWorkout.name}</h2>
-          </div>
-        </div>
-
-        <div
-          data-testid="session-header-controls"
-          className="flex flex-nowrap items-center justify-between md:justify-end gap-1.5 sm:gap-3 w-full md:w-auto shrink-0"
+        <header
+          data-testid="session-sticky-header"
+          className={cn(
+            "py-3 sm:py-4 flex flex-col md:flex-row md:items-center justify-between gap-2.5 sm:gap-4 px-4",
+            TRANSITION.colors
+          )}
+          style={{
+            borderTop: `1px solid ${WORKOUT_COLORS[activeWorkout.type]}40`
+          }}
         >
-          <div className={cn("h-11 flex items-center gap-1.5 font-mono px-2 sm:px-2.5 border text-zinc-300 whitespace-nowrap shrink-0", RADIUS.button, SURFACE.default, BORDER.standard)}>
-            <Clock size={14} className="text-zinc-400 shrink-0" />
-            <SessionClock startTime={startTime} />
-          </div>
-
-          <Badge
-            label={`${completedLiveSets}/${programmedLiveSets} SETS`}
-            color={allExercisesDone ? 'emerald' : 'zinc'}
-            variant="subtle"
-            dot={false}
-            className="h-11 px-2 sm:px-2.5 font-mono text-xs whitespace-nowrap shrink-0"
-          />
-
-          <div className="relative inline-flex items-center shrink-0">
-            {isFinishAnimating && !shouldReduceMotion && (
-              <motion.span
-                key={`finish-ring-${finishAnimationCount}`}
-                aria-hidden="true"
-                initial={{ opacity: 0.75, scale: 0.98 }}
-                animate={{ opacity: 0, scale: 1.08 }}
-                transition={{ duration: 0.52, ease: 'easeOut' }}
-                className={cn(
-                  "pointer-events-none absolute inset-0 border border-orange-400/50",
-                  RADIUS.button
-                )}
+          <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={handleExitAttempt}
+              icon={<ChevronLeft size={20} />}
+              aria-label="Exit session"
+              title="Exit session"
+              className="relative after:content-[''] after:absolute after:-inset-0.5 shrink-0"
+            />
+            <div className="space-y-1 min-w-0">
+              <Badge
+                label={activeWorkout.badge}
+                colorOverride={WORKOUT_COLORS[activeWorkout.type]}
+                variant="subtle"
               />
-            )}
-            <motion.div
-              key={finishAnimationCount > 0 && !shouldReduceMotion ? `finish-btn-${finishAnimationCount}` : 'finish-btn-idle'}
-              initial={false}
-              animate={
-                isFinishAnimating && !shouldReduceMotion
-                  ? { scale: [1, 1.025, 1] }
-                  : { scale: 1 }
-              }
-              transition={
-                shouldReduceMotion
-                  ? { duration: 0 }
-                  : { duration: 0.5, ease: 'easeOut' }
-              }
-            >
-              <Button
-                data-testid="session-finish-button"
-                data-finish-ready={allExercisesDone ? 'true' : 'false'}
-                data-finish-animating={isFinishAnimating && !shouldReduceMotion ? 'true' : 'false'}
-                data-finish-animation-count={String(finishAnimationCount)}
-                variant={allExercisesDone ? 'primary' : 'secondary'}
-                size="md"
-                icon={!isSubmitting && allExercisesDone ? <Check size={15} /> : undefined}
-                loading={isSubmitting}
-                disabled={isSubmitting || isFinishing}
-                onClick={finishSession}
-                aria-label={isSubmitting ? 'Syncing session' : 'Finish Session'}
-                className={cn(
-                  CONTROL_HEIGHT.touchTarget,
-                  "relative after:content-[''] after:absolute after:-inset-y-1 after:inset-x-0 h-11 px-3 sm:px-4 whitespace-nowrap shrink-0"
-                )}
-              >
-                {isSubmitting ? 'Syncing...' : 'Finish'}
-              </Button>
-            </motion.div>
+              <h2 className={cn(TYPOGRAPHY.titlePage, "text-2xl sm:text-3xl break-words")}>{activeWorkout.name}</h2>
+            </div>
           </div>
-        </div>
-      </header>
+
+          <div
+            data-testid="session-header-controls"
+            className="flex flex-nowrap items-center justify-between md:justify-end gap-1.5 sm:gap-3 w-full md:w-auto shrink-0"
+          >
+            <div className={cn("h-11 flex items-center gap-1.5 font-mono px-2 sm:px-2.5 border text-zinc-300 whitespace-nowrap shrink-0", RADIUS.button, SURFACE.default, BORDER.standard)}>
+              <Clock size={14} className="text-zinc-400 shrink-0" />
+              <SessionClock startTime={startTime} />
+            </div>
+
+            <Badge
+              label={`${completedLiveSets}/${programmedLiveSets} SETS`}
+              color={allExercisesDone ? 'emerald' : 'zinc'}
+              variant="subtle"
+              dot={false}
+              className="h-11 px-2 sm:px-2.5 font-mono text-xs whitespace-nowrap shrink-0"
+            />
+
+            <div className="relative inline-flex items-center shrink-0">
+              {isFinishAnimating && !shouldReduceMotion && (
+                <motion.span
+                  key={`finish-ring-${finishAnimationCount}`}
+                  aria-hidden="true"
+                  initial={{ opacity: 0.75, scale: 0.98 }}
+                  animate={{ opacity: 0, scale: 1.08 }}
+                  transition={{ duration: 0.52, ease: 'easeOut' }}
+                  className={cn(
+                    "pointer-events-none absolute inset-0 border border-orange-400/50",
+                    RADIUS.button
+                  )}
+                />
+              )}
+              <motion.div
+                key={finishAnimationCount > 0 && !shouldReduceMotion ? `finish-btn-${finishAnimationCount}` : 'finish-btn-idle'}
+                initial={false}
+                animate={
+                  isFinishAnimating && !shouldReduceMotion
+                    ? { scale: [1, 1.025, 1] }
+                    : { scale: 1 }
+                }
+                transition={
+                  shouldReduceMotion
+                    ? { duration: 0 }
+                    : { duration: 0.5, ease: 'easeOut' }
+                }
+              >
+                <Button
+                  data-testid="session-finish-button"
+                  data-finish-ready={allExercisesDone ? 'true' : 'false'}
+                  data-finish-animating={isFinishAnimating && !shouldReduceMotion ? 'true' : 'false'}
+                  data-finish-animation-count={String(finishAnimationCount)}
+                  variant={allExercisesDone ? 'primary' : 'secondary'}
+                  size="md"
+                  icon={!isSubmitting && allExercisesDone ? <Check size={15} /> : undefined}
+                  loading={isSubmitting}
+                  disabled={isSubmitting || isFinishing}
+                  onClick={handleFinishClick}
+                  aria-label={isSubmitting ? 'Syncing session' : 'Finish Session'}
+                  className={cn(
+                    CONTROL_HEIGHT.touchTarget,
+                    "relative after:content-[''] after:absolute after:-inset-y-1 after:inset-x-0 h-11 px-3 sm:px-4 whitespace-nowrap shrink-0"
+                  )}
+                >
+                  {isSubmitting ? 'Syncing...' : 'Finish'}
+                </Button>
+              </motion.div>
+            </div>
+          </div>
+        </header>
+
+        <ProgressBar
+          value={completedLiveSets}
+          max={Math.max(1, programmedLiveSets)}
+          color={allExercisesDone ? 'emerald' : 'orange'}
+          size="sm"
+          aria-label="Session progress"
+          className="h-1 rounded-none border-x-0 border-t-0"
+          fillClassName="rounded-none"
+        />
+      </div>
 
       {/* Session Completion / Validation Failure Banner */}
       {sessionLifecycle.phase === 'error' && (
@@ -1559,7 +1912,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
             <Button
               variant="secondary"
               size="sm"
-              onClick={finishSession}
+              onClick={executeFinishSession}
               className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
             >
               Retry Finish
@@ -1608,6 +1961,10 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
               deleteSet={deleteSet}
               isExpanded={expandedExId === exDefId}
               onToggleExpand={handleToggleExpand}
+              isLastExercise={exIdx === activeWorkout.exercises.length - 1}
+              registerInput={registerInput}
+              onInputEnter={handleInputEnter}
+              onInputFocus={cancelPendingFocus}
               onCardCommit={onCardCommit}
             />
           );
@@ -1633,7 +1990,55 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
           </Card>
         )}
       </Stack>
+
+      {/* Incomplete Programmed Sets Confirmation */}
+      <Dialog
+        isOpen={isIncompleteConfirmOpen}
+        onClose={() => setIsIncompleteConfirmOpen(false)}
+        size="sm"
+      >
+        <DialogHeader
+          eyebrow="Incomplete Session"
+          title="Finish Workout Early?"
+        />
+        <DialogBody className="my-4 space-y-3">
+          <div className={cn("grid grid-cols-2 gap-3 p-3 border text-center", SURFACE.recessed, BORDER.subtle, RADIUS.card)}>
+            <div>
+              <span className={cn(TYPOGRAPHY.micro, "text-zinc-400 block mb-1")}>Completed</span>
+              <span className="text-base font-bold font-mono tabular-nums text-white">
+                {programmedFinishStatus.completedProgrammedSets}/{programmedFinishStatus.totalProgrammedSets}
+              </span>
+            </div>
+            <div>
+              <span className={cn(TYPOGRAPHY.micro, "text-zinc-400 block mb-1")}>Remaining</span>
+              <span className="text-base font-bold font-mono tabular-nums text-amber-400">
+                {programmedFinishStatus.remainingProgrammedSets}
+              </span>
+            </div>
+          </div>
+          <p className={TYPOGRAPHY.bodySecondary}>
+            Your completed sets and logged numbers will still be saved to history.
+          </p>
+        </DialogBody>
+        <DialogFooter className="mt-4">
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={() => setIsIncompleteConfirmOpen(false)}
+          >
+            Return to Session
+          </Button>
+          <Button
+            variant="primary"
+            size="md"
+            disabled={isSubmitting || isFinishing}
+            loading={isSubmitting}
+            onClick={executeFinishSession}
+          >
+            Finish Anyway
+          </Button>
+        </DialogFooter>
+      </Dialog>
     </Stack>
   );
 };
-

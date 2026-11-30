@@ -162,6 +162,16 @@ describe('Issues #8 & #9 — Active Session Durability & Debounce Flush Lifecycl
       await Promise.resolve();
     });
 
+    const finishAnywayBtn = Array.from(document.body.querySelectorAll('button')).find(
+      b => b.textContent?.includes('Finish Anyway')
+    ) as HTMLButtonElement;
+    expect(finishAnywayBtn).toBeTruthy();
+
+    await act(async () => {
+      finishAnywayBtn.click();
+      await Promise.resolve();
+    });
+
     expect(container.textContent).toContain('Session Cleared');
     expect(container.textContent).toContain('Active Draft Clear Pending');
     expect(container.textContent).toContain('DRAFT CLEAR FAILED');
@@ -179,7 +189,7 @@ describe('Issues #8 & #9 — Active Session Durability & Debounce Flush Lifecycl
     });
 
     expect(container.textContent).not.toContain('DRAFT CLEAR FAILED');
-    expect(container.textContent).toContain('Target Achieved · Stats Synchronized');
+    expect(container.textContent).toContain('Partial Session · Stats Synchronized');
     expect(localStorage.getItem('gl_active_session')).toBeNull();
   });
 
