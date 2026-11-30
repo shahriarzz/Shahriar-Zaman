@@ -311,11 +311,17 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
 
   const { lastSession, allTimePR } = ghostData || { lastSession: null, allTimePR: null };
   const setsForEx = sets;
-  const minProgrammedSets = ex.sets || 0;
+  const programmedSetCount =
+    typeof ex.sets === 'number' && Number.isFinite(ex.sets) && ex.sets > 0
+      ? Math.floor(ex.sets)
+      : 0;
+  const programmedRows = setsForEx.slice(0, programmedSetCount);
+  const doneCount = programmedRows.filter((s) => s?.done === true).length;
+  const totalSets = programmedSetCount;
   const isDone =
-    setsForEx.length >= minProgrammedSets &&
-    setsForEx.length > 0 &&
-    setsForEx.every((s) => s?.done === true);
+    programmedSetCount > 0 &&
+    programmedRows.length === programmedSetCount &&
+    doneCount === programmedSetCount;
 
   const prevIsDoneRef = useRef(false);
   const [justCompleted, setJustCompleted] = useState(false);
@@ -369,8 +375,6 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
     updateSet(exId, si, 'done', !currentDone);
   };
 
-  const doneCount = setsForEx.filter((s) => s?.done === true).length;
-  const totalSets = Math.max(minProgrammedSets, setsForEx.length);
   const shouldReduceMotion = useReducedMotion();
 
   const bestPreviousSet = React.useMemo(
@@ -384,7 +388,8 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
 
   const panelId = `exercise-panel-${exDefId}`;
   const prevBreakdownId = `exercise-prev-sets-${exDefId}`;
-  const prevSetCount = lastSession?.sets?.length || 0;
+  const prevDisplaySets = lastSession ? (lastSession.loggedSets ?? lastSession.sets ?? []) : [];
+  const prevSetCount = prevDisplaySets.length;
 
   return (
     <motion.div
@@ -471,7 +476,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
                     {bestPreviousSet ? (
                       <span className={cn(TYPOGRAPHY.metadata, "text-zinc-300 tabular-nums")}>
-                        Last: {bestPreviousSet.weight}kg × {bestPreviousSet.reps}
+                        Previous best: {bestPreviousSet.weight}kg × {bestPreviousSet.reps}
                       </span>
                     ) : lastSession ? (
                       <span className={cn(TYPOGRAPHY.metadata, "text-zinc-400")}>
@@ -540,7 +545,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                       "text-zinc-400"
                     )}
                   >
-                    {lastSession.sets.map((s: SetLog, idx: number) => {
+                    {prevDisplaySets.map((s: SetLog, idx: number) => {
                       const hasWeight = Boolean(String(s.weight ?? '').trim());
                       const hasReps = Boolean(String(s.reps ?? '').trim());
                       const detail =
@@ -1482,7 +1487,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
   };
 
   // Logged-row counters include manual sets (distinct from programmed finish readiness above)
-  const { completedSets: completedLiveSets, targetSets: programmedLiveSets } = getSessionSetCounts(
+  const { completedSets: completedLoggedSets, targetSets: totalLoggedSets } = getSessionSetCounts(
     activeWorkout,
     sessionSets
   );
@@ -1776,7 +1781,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
             </div>
 
             <Badge
-              label={`${completedLiveSets}/${programmedLiveSets} SETS`}
+              label={`${completedLoggedSets}/${totalLoggedSets} LOGGED`}
               color={allExercisesDone ? 'emerald' : 'zinc'}
               variant="subtle"
               dot={false}
@@ -1836,11 +1841,11 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
         </header>
 
         <ProgressBar
-          value={completedLiveSets}
-          max={Math.max(1, programmedLiveSets)}
+          value={completedLoggedSets}
+          max={Math.max(1, totalLoggedSets)}
           color={allExercisesDone ? 'emerald' : 'orange'}
           size="sm"
-          aria-label="Session progress"
+          aria-label="Logged set progress"
           className="h-1 rounded-none border-x-0 border-t-0"
           fillClassName="rounded-none"
         />

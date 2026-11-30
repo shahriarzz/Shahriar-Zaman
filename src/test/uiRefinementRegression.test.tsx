@@ -1614,7 +1614,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
         vi.advanceTimersByTime(600);
       });
 
-      // 5b. Adding a manual set updates sticky header & card logged-set denominator (2/3) while Finish remains ready (all programmed sets done)
+      // 5b. Adding a manual set updates sticky header logged-set denominator (2/3 LOGGED) while ExerciseCard (2/2 Done) and Finish stay ready (all programmed sets done)
       const addExtraSetBtn = Array.from(container.querySelectorAll('button')).find((b) =>
         b.textContent?.includes('Add Additional Set')
       ) as HTMLButtonElement;
@@ -1623,23 +1623,23 @@ describe('Targeted UI Refinement Regression Suite', () => {
         addExtraSetBtn.click();
       });
 
-      expect(container.textContent).toContain('2/3 SETS');
-      expect(container.textContent).toContain('2/3 Done');
+      expect(container.textContent).toContain('2/3 LOGGED');
+      expect(container.textContent).toContain('2/2 Done');
       finishBtn = container.querySelector('[data-testid="session-finish-button"]') as HTMLButtonElement;
       expect(finishBtn.disabled).toBe(false);
       expect(finishBtn.getAttribute('data-finish-ready')).toBe('true');
       expect(finishBtn.className).toContain('bg-orange-500');
       expect(addLog).not.toHaveBeenCalled();
 
-      // Completing the manually added 3rd set updates logged counters to 3/3 while Finish remains ready
+      // Completing the manually added 3rd set updates logged counter to 3/3 LOGGED while card & Finish remain ready
       const thirdSetDoneBtn = container.querySelector('button[aria-label="Mark set complete"]') as HTMLButtonElement;
       expect(thirdSetDoneBtn).toBeTruthy();
       act(() => {
         thirdSetDoneBtn.click();
       });
 
-      expect(container.textContent).toContain('3/3 SETS');
-      expect(container.textContent).toContain('3/3 Done');
+      expect(container.textContent).toContain('3/3 LOGGED');
+      expect(container.textContent).toContain('2/2 Done');
       finishBtn = container.querySelector('[data-testid="session-finish-button"]') as HTMLButtonElement;
       expect(finishBtn.getAttribute('data-finish-ready')).toBe('true');
       expect(finishBtn.getAttribute('data-finish-animation-count')).toBe('2');
@@ -1675,7 +1675,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
       await act(async () => {
         deleteBtns[1].click();
       });
-      expect(container.textContent).toContain('1/2 SETS');
+      expect(container.textContent).toContain('1/2 LOGGED');
       finishBtn = container.querySelector('[data-testid="session-finish-button"]') as HTMLButtonElement;
       expect(finishBtn.getAttribute('data-finish-ready')).toBe('false');
       expect(finishBtn.disabled).toBe(false);

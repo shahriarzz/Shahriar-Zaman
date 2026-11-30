@@ -142,6 +142,7 @@ export interface WeightSummaryData {
 export interface ExerciseSessionHistoryEntry {
   date: string;
   sets: SetLog[];
+  loggedSets?: SetLog[];
   logId: string;
   maxW: number;
   maxE1RM: number;
@@ -209,6 +210,7 @@ export interface FitnessIndex {
   setsByWorkout: Record<string, number>;
   muscleFrequencyByDate: Record<string, Record<MuscleCategory, number>>;
   exerciseIndex: Map<string, ExerciseIndexEntry>;
+  latestLoggedSessionByExercise: Map<string, ExerciseSessionHistoryEntry>;
   historyByExercise: Map<string, ExerciseSessionHistoryEntry[]>;
   completedSetsByExercise: Map<string, { date: string; set: SetLog; logId: string }[]>;
   volumeByExercise: Map<string, number>;
@@ -340,6 +342,7 @@ export function buildFitnessIndex(
   const sortedLogsAscending = [...sortedLogsDescending].reverse();
 
   const logsByDate = new Map<string, SessionLog[]>();
+  const latestLoggedSessionByExercise = new Map<string, ExerciseSessionHistoryEntry>();
   const historyByExercise = new Map<string, ExerciseSessionHistoryEntry[]>();
   const completedSetsByExercise = new Map<string, { date: string; set: SetLog; logId: string }[]>();
   const volumeByExercise = new Map<string, number>();
@@ -484,8 +487,23 @@ export function buildFitnessIndex(
         // Canonical Invariant: Only completed sessions contribute to training analytics
         if (!isCompleted) return;
 
-        const doneSets = setList.filter(s => s && s.done);
-        if (doneSets.length === 0) return;
+        const loggedSets = setList.filter((s): s is SetLog => Boolean(s));
+        const doneSets = loggedSets.filter(s => Boolean(s.done));
+        if (doneSets.length === 0) {
+          latestLoggedSessionByExercise.set(normId, {
+            date: log.date,
+            sets: [],
+            loggedSets,
+            logId: log.id,
+            maxW: 0,
+            maxE1RM: 0,
+            volume: 0,
+            doneSetsCount: 0,
+            category,
+            exerciseName: exMeta.name
+          });
+          return;
+        }
 
         // Resolve muscle profile once per exercise definition with fingerprint guard
         let muscleProfile = muscleProfileByExId.get(normId);
@@ -625,6 +643,7 @@ export function buildFitnessIndex(
         const sessionHistoryItem: ExerciseSessionHistoryEntry = {
           date: log.date,
           sets: doneSets,
+          loggedSets,
           logId: log.id,
           maxW: maxWInSession,
           maxE1RM: maxEpleyInSession,
@@ -633,6 +652,8 @@ export function buildFitnessIndex(
           category,
           exerciseName: exMeta.name
         };
+
+        latestLoggedSessionByExercise.set(normId, sessionHistoryItem);
 
         // Exercise history record
         if (!historyByExercise.has(normId)) {
@@ -776,6 +797,7 @@ export function buildFitnessIndex(
     setsByWorkout,
     muscleFrequencyByDate,
     exerciseIndex,
+    latestLoggedSessionByExercise,
     historyByExercise,
     completedSetsByExercise,
     volumeByExercise,
@@ -854,12 +876,16 @@ export function selectHistoryForExercise(
 
 /**
  * Canonical Latest Exercise Session Selection:
- * Returns the most recent completed session entry for the exercise, or null.
+ * Returns the most recent eligible completed session entry containing the exercise's logged sets
+ * (including sessions with zero completed sets), or null.
  */
 export function selectLatestForExercise(
   index: FitnessIndex,
   exerciseDefinitionId: string
 ): ExerciseSessionHistoryEntry | null {
+  if (index.latestLoggedSessionByExercise) {
+    return index.latestLoggedSessionByExercise.get(exerciseDefinitionId) || null;
+  }
   const entry = index.exerciseIndex.get(exerciseDefinitionId);
   if (!entry || entry.sessions.length === 0) return null;
   return entry.sessions[0];

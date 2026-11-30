@@ -11,12 +11,17 @@ import { ActiveSessionProvider } from '../context/ActiveSessionContext';
 import { ConfirmProvider } from '../context/ConfirmContext';
 import { Workout, ExerciseDefinition, SetLog } from '../types/fitness';
 import {
+  buildFitnessIndex,
   selectBestPreviousSet,
   compareExercisePerformanceToPrevious,
   getProgrammedFinishStatus,
+  selectLatestForExercise,
+  selectHistoryForExercise,
+  selectExerciseWeightPR,
   ExerciseSessionHistoryEntry,
 } from '../utils/fitnessDerivedSelectors';
-import { calculateE1RM } from '../utils/fitnessCalculations';
+import { calculateE1RM, calculateSetsVolume } from '../utils/fitnessCalculations';
+import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
 
 vi.mock('../utils/haptics', () => ({
   haptics: {
@@ -287,6 +292,111 @@ describe('SessionView Refinement — Canonical e1RM Comparison & Programmed Comp
       hasIncompleteProgrammedSets: true,
     });
   });
+
+  it('tracks latestLoggedSessionByExercise for zero-completed-set and mixed sessions without inflating frequency, volume, sets, PRs, or muscle analytics', () => {
+    const defsMap = createExerciseDefinitionMap(testDefs);
+    const baselineLogs = [
+      {
+        id: 'log-1-older',
+        workoutId: 'w-test',
+        date: '2026-10-01',
+        complete: true,
+        durationMinutes: 45,
+        sets: {
+          'ex-bench': [
+            { id: 'b1', weight: '100', reps: '6', done: true }, // 600kg, e1RM 120
+            { id: 'b2', weight: '80', reps: '8', done: false }, // incomplete row in mixed session
+          ],
+          'ex-row': [
+            { id: 'r1', weight: '70', reps: '10', done: true }, // 700kg
+          ],
+        },
+      },
+    ];
+
+    const baselineIndex = buildFitnessIndex(baselineLogs, defsMap, '2026-10-20');
+
+    // Newer completed workout has ex-row completed, but ex-bench logged ONLY incomplete sets (even with higher weight 200x5)
+    // Plus an incomplete workout (complete: false) and a future-dated workout that must NOT enter latestLoggedSessionByExercise
+    const expandedLogs = [
+      ...baselineLogs,
+      {
+        id: 'log-2-newer-zero-done-bench',
+        workoutId: 'w-test',
+        date: '2026-10-12',
+        complete: true,
+        durationMinutes: 40,
+        sets: {
+          'ex-bench': [
+            { id: 'b-inc-1', weight: '200', reps: '5', done: false },
+            { id: 'b-inc-2', weight: '180', reps: '5', done: false },
+          ],
+          'ex-row': [
+            { id: 'r2', weight: '75', reps: '10', done: true },
+          ],
+        },
+      },
+      {
+        id: 'log-3-incomplete-session',
+        workoutId: 'w-test',
+        date: '2026-10-15',
+        complete: false,
+        durationMinutes: 0,
+        sets: {
+          'ex-bench': [{ id: 'b-draft', weight: '220', reps: '5', done: true }],
+        },
+      },
+      {
+        id: 'log-4-future-session',
+        workoutId: 'w-test',
+        date: '2026-10-25',
+        complete: true,
+        durationMinutes: 30,
+        sets: {
+          'ex-bench': [{ id: 'b-future', weight: '250', reps: '5', done: true }],
+        },
+      },
+    ];
+
+    const index = buildFitnessIndex(expandedLogs, defsMap, '2026-10-20');
+
+    // Mixed older session preserved both completed-only `sets` and all `loggedSets` in order
+    const benchHistory = selectHistoryForExercise(index, 'ex-bench');
+    expect(benchHistory).toHaveLength(1);
+    expect(benchHistory[0].logId).toBe('log-1-older');
+    expect(benchHistory[0].sets).toHaveLength(1);
+    expect(benchHistory[0].loggedSets).toHaveLength(2);
+    expect(benchHistory[0].loggedSets?.map((s) => s.id)).toEqual(['b1', 'b2']);
+
+    // Latest logged session for ex-bench MUST be log-2-newer-zero-done-bench (NOT log-1-older, log-3, or log-4)
+    const latestBench = selectLatestForExercise(index, 'ex-bench');
+    expect(latestBench).not.toBeNull();
+    expect(latestBench?.logId).toBe('log-2-newer-zero-done-bench');
+    expect(latestBench?.date).toBe('2026-10-12');
+    expect(latestBench?.sets).toEqual([]);
+    expect(latestBench?.loggedSets?.map((s) => s.id)).toEqual(['b-inc-1', 'b-inc-2']);
+    expect(latestBench?.doneSetsCount).toBe(0);
+    expect(latestBench?.volume).toBe(0);
+    expect(latestBench?.maxW).toBe(0);
+    expect(latestBench?.maxE1RM).toBe(0);
+    expect(selectBestPreviousSet(latestBench)).toBeNull();
+
+    // Independent all-time Weight PR remains from log-1-older (never replaced by 200x5 incomplete or future/incomplete sessions)
+    expect(selectExerciseWeightPR(index, 'ex-bench')?.weight).toBe(100);
+    expect(index.e1RMPRsMap.get('ex-bench')?.maxEpley).toBeCloseTo(calculateE1RM(100, 6), 5);
+
+    // Zero-completed-set bench entry in log-2 MUST NOT inflate frequency, volume, completed sets, PRs, or chest muscle analytics
+    expect(index.frequencyByExercise.find((e) => e.exerciseDefinitionId === 'ex-bench')?.count).toBe(1);
+    expect(index.volumeByExercise.get('ex-bench')).toBe(baselineIndex.volumeByExercise.get('ex-bench'));
+    expect(index.volumeByMuscle.Chest).toBe(baselineIndex.volumeByMuscle.Chest);
+    expect(index.setsByMuscle.Chest).toBe(baselineIndex.setsByMuscle.Chest);
+    expect(index.frequencyByMuscle.Chest).toBe(baselineIndex.frequencyByMuscle.Chest);
+    expect(index.muscleStimulusByDate['2026-10-12']?.chest || 0).toBe(0);
+    // All completed sets on 2026-10-12 belong solely to Back ('ex-row': 1 done set), not Bench
+    expect(index.completedSetsByDate['2026-10-12']).toBe(1);
+    expect(index.lifetimeStats.totalSets).toBe(baselineIndex.lifetimeStats.totalSets + 1);
+    expect(index.lifetimeStats.totalVolume).toBe(baselineIndex.lifetimeStats.totalVolume + 750);
+  });
 });
 
 describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Intelligence & Finish Safety', () => {
@@ -445,38 +555,59 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
       commitCounts[exDefId] = (commitCounts[exDefId] || 0) + 1;
     };
 
-    const priorLog = {
-      id: '2026-10-10_w-test_1',
-      workoutId: 'w-test',
-      date: '2026-10-10',
-      complete: true,
-      durationMinutes: 45,
-      sets: {
-        'ex-bench': [
-          { id: 'p1', weight: '100', reps: '6', done: true }, // e1RM 120.0, Weight PR 100
-          { id: 'p2', weight: '80', reps: '8', done: true },
-        ],
-        'ex-row': [
-          { id: 'r1', weight: '60', reps: '10', done: false }, // Prior session exists, zero completed valid sets
-        ],
+    const priorLogs = {
+      '2026-10-08_w-test_older': {
+        id: '2026-10-08_w-test_older',
+        workoutId: 'w-test',
+        date: '2026-10-08',
+        complete: true,
+        durationMinutes: 40,
+        sets: {
+          // Row had a valid PR/performance in an older session, superseded on 2026-10-10 by an incomplete-only entry
+          'ex-row': [{ id: 'r-old', weight: '90', reps: '8', done: true }],
+        },
+      },
+      '2026-10-10_w-test_newer': {
+        id: '2026-10-10_w-test_newer',
+        workoutId: 'w-test',
+        date: '2026-10-10',
+        complete: true,
+        durationMinutes: 45,
+        sets: {
+          // Mixed session: completed + incomplete sets in original order
+          'ex-bench': [
+            { id: 'p1', weight: '100', reps: '6', done: true }, // e1RM 120.0, Weight PR 100
+            { id: 'p2', weight: '140', reps: '5', done: false }, // incomplete heavier row ignored for Previous best & comparison
+            { id: 'p3', weight: '80', reps: '8', done: true },
+          ],
+          // Newer completed workout logged ONLY incomplete sets for Barbell Row -> must supersede 2026-10-08 without falling back
+          'ex-row': [
+            { id: 'r1', weight: '60', reps: '10', done: false },
+          ],
+        },
       },
     };
 
-    renderSession({ logs: { [priorLog.id]: priorLog } }, vi.fn(), onCardCommit);
+    renderSession({ logs: priorLogs }, vi.fn(), onCardCommit);
 
     const benchPanel = container.querySelector('#exercise-panel-ex-bench')!;
-    expect(benchPanel.textContent).toContain('Last: 100kg × 6');
+    expect(benchPanel.textContent).toContain('Previous best: 100kg × 6');
+    expect(benchPanel.textContent).not.toContain('Previous best: 140kg');
     expect(benchPanel.textContent).toContain('Weight PR: 100kg × 6');
     expect(benchPanel.querySelector('[data-testid="perf-comparison-ex-bench"]')).toBeNull();
 
-    // Expand historical breakdown
+    // Expand historical breakdown: shows ALL 3 logged rows (completed + incomplete) in original order
     const togglePrevBtn = benchPanel.querySelector('button[aria-controls="exercise-prev-sets-ex-bench"]') as HTMLButtonElement;
+    expect(togglePrevBtn.textContent).toContain('3 sets');
     act(() => {
       togglePrevBtn.click();
     });
-    expect(container.querySelector('#exercise-prev-sets-ex-bench')!.textContent).toContain('Set 1: 100kg × 6');
+    const benchPrevBreakdown = container.querySelector('#exercise-prev-sets-ex-bench')!.textContent || '';
+    expect(benchPrevBreakdown).toContain('Set 1: 100kg × 6');
+    expect(benchPrevBreakdown).toContain('Set 2: 140kg × 5 (incomplete)');
+    expect(benchPrevBreakdown).toContain('Set 3: 80kg × 8');
 
-    // Log 95kg x 8 (lower weight than 100kg, higher e1RM 120.3 > 120.0) -> Stronger vs last
+    // Log 95kg x 8 (lower weight than 100kg, higher e1RM 120.3 > 120.0) -> Stronger vs last (incomplete 140x5 ignored)
     const w1 = benchPanel.querySelector('input[aria-label="Set 1 weight"]') as HTMLInputElement;
     const r1 = benchPanel.querySelector('input[aria-label="Set 1 reps"]') as HTMLInputElement;
     act(() => {
@@ -497,13 +628,17 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     });
     expect(commitCounts['ex-row'] || 0).toBe(rowCommitsBefore);
 
-    // Expand Barbell Row: prior session exists with only incomplete sets -> never says "No prior session", keeps breakdown toggle!
+    // Expand Barbell Row: newer session exists with zero completed sets -> supersedes 2026-10-08,
+    // shows "Prior session logged · No completed sets", NO stale comparison, keeps older Weight PR (90kg x 8), keeps breakdown expandable!
     act(() => {
       (container.querySelector('button[aria-controls="exercise-panel-ex-row"]') as HTMLButtonElement).click();
     });
     const rowPanel = container.querySelector('#exercise-panel-ex-row')!;
     expect(rowPanel.textContent).not.toContain('No prior session');
+    expect(rowPanel.textContent).not.toContain('Previous best: 90kg');
     expect(rowPanel.textContent).toContain('Prior session logged · No completed sets');
+    expect(rowPanel.textContent).toContain('Weight PR: 90kg × 8');
+    expect(rowPanel.querySelector('[data-testid="perf-comparison-ex-row"]')).toBeNull();
     const rowTogglePrev = rowPanel.querySelector('button[aria-controls="exercise-prev-sets-ex-row"]') as HTMLButtonElement;
     expect(rowTogglePrev).not.toBeNull();
     act(() => {
@@ -512,9 +647,28 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     expect(container.querySelector('#exercise-prev-sets-ex-row')!.textContent).toContain('Set 1: 60kg × 10 (incomplete)');
   });
 
-  it('keeps extra manual incomplete/completed sets consistent across Finish readiness, early-finish guard, summary Sets Done, and Total Volume', async () => {
+  it('keeps exercise-card programmed completion at 2/2 Done with extra incomplete set, updates LOGGED progress across add/complete/delete, and awaits Total Volume count-up', async () => {
     const mockAddLog = vi.fn().mockResolvedValue({ success: true, localPersisted: true, cloudPersisted: false, cloudAttempted: false });
     renderSession({ addLog: mockAddLog });
+
+    // Direct calculation checks on the exact completed-set fixtures
+    expect(
+      calculateSetsVolume([
+        { id: 'b1', weight: '100', reps: '8', done: true },
+        { id: 'b2', weight: '100', reps: '8', done: true },
+        { id: 'r1', weight: '60', reps: '10', done: true },
+        { id: 'r2', weight: '60', reps: '10', done: true },
+      ])
+    ).toBe(2800);
+    expect(
+      calculateSetsVolume([
+        { id: 'b1', weight: '100', reps: '8', done: true },
+        { id: 'b2', weight: '100', reps: '8', done: true },
+        { id: 'b3', weight: '50', reps: '10', done: true },
+        { id: 'r1', weight: '60', reps: '10', done: true },
+        { id: 'r2', weight: '60', reps: '10', done: true },
+      ])
+    ).toBe(3300);
 
     // Complete all 4 programmed sets (Bench: 100x8 + 100x8 = 1600, Row: 60x10 + 60x10 = 1200 => 2800kg)
     const benchPanel = () => container.querySelector('#exercise-panel-ex-bench')!;
@@ -533,13 +687,20 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
       (benchPanel().querySelectorAll('button[aria-label="Mark set complete"]')[0] as HTMLButtonElement).click();
     });
 
-    // Add 1 extra manual INCOMPLETE set on Bench Press
+    // Add 1 extra manual INCOMPLETE set on Bench Press -> Bench card MUST still read 2/2 Done & completed styling while header is 2/5 LOGGED
     const addBenchSet = Array.from(benchPanel().querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Add Additional Set')
     )!;
     act(() => {
       addBenchSet.click();
     });
+    const benchCardHeaderBtn = container.querySelector('button[aria-controls="exercise-panel-ex-bench"]')!;
+    expect(benchCardHeaderBtn.textContent).toContain('2/2 Done');
+    expect(benchCardHeaderBtn.querySelector('svg.text-emerald-500')).not.toBeNull();
+    expect(container.textContent).toContain('2/5 LOGGED');
+    const progressBar = () => container.querySelector('[role="progressbar"][aria-label="Logged set progress"]')!;
+    expect(progressBar().getAttribute('aria-valuenow')).toBe('2');
+    expect(progressBar().getAttribute('aria-valuemax')).toBe('5');
 
     // Manually expand Row and complete its 2 programmed sets
     act(() => {
@@ -561,12 +722,13 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
       (rowPanel().querySelectorAll('button[aria-label="Mark set complete"]')[0] as HTMLButtonElement).click();
     });
 
-    // Case 1: All programmed sets complete + 1 extra incomplete set -> logged bar 4/5, Finish is READY, direct finish without dialog, summary 4/4 & Target Achieved
+    // All programmed sets complete + 1 extra incomplete set -> logged bar 4/5 LOGGED, Finish is READY, Bench stays 2/2 Done
     const finishBtn = () => container.querySelector('[data-testid="session-finish-button"]') as HTMLButtonElement;
-    expect(container.textContent).toContain('4/5 SETS');
+    expect(container.textContent).toContain('4/5 LOGGED');
+    expect(container.querySelector('button[aria-controls="exercise-panel-ex-bench"]')!.textContent).toContain('2/2 Done');
     expect(finishBtn().getAttribute('data-finish-ready')).toBe('true');
 
-    // Now also test Case 2: complete an extra manual set (50kg x 10 = +500kg => 3300kg total)
+    // Complete extra manual set (50kg x 10 = +500kg => 3300kg), verify 5/5 LOGGED, delete a temporary manual 4th set to verify delete progress update
     act(() => {
       (container.querySelector('button[aria-controls="exercise-panel-ex-bench"]') as HTMLButtonElement).click();
     });
@@ -579,7 +741,22 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     act(() => {
       (benchPanel().querySelector('button[aria-label="Mark set complete"]') as HTMLButtonElement).click();
     });
-    expect(container.textContent).toContain('5/5 SETS');
+    expect(container.textContent).toContain('5/5 LOGGED');
+    expect(progressBar().getAttribute('aria-valuenow')).toBe('5');
+    expect(progressBar().getAttribute('aria-valuemax')).toBe('5');
+
+    // Add & delete a 4th incomplete manual row -> LOGGED updates 5/6 -> 5/5 cleanly
+    act(() => {
+      Array.from(benchPanel().querySelectorAll('button')).find((b) => b.textContent?.includes('Add Additional Set'))!.click();
+    });
+    expect(container.textContent).toContain('5/6 LOGGED');
+    const delBtns = benchPanel().querySelectorAll('button[aria-label="Delete this set"]');
+    await act(async () => {
+      (delBtns[3] as HTMLButtonElement).click();
+    });
+    expect(container.textContent).toContain('5/5 LOGGED');
+    expect(progressBar().getAttribute('aria-valuenow')).toBe('5');
+    expect(progressBar().getAttribute('aria-valuemax')).toBe('5');
     expect(finishBtn().getAttribute('data-finish-ready')).toBe('true');
 
     await act(async () => {
@@ -589,14 +766,20 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
     expect(mockAddLog).toHaveBeenCalledTimes(1);
 
-    // Summary reports programmed 4/4 Sets Done (NOT 5/5), Target Achieved, Total Volume 3.3k, Performance before Duration
+    // Summary reports programmed 4/4 Sets Done (NOT 5/5), Target Achieved, Performance before Duration, and eventually 3.3k after count-up
     const text = container.textContent || '';
     expect(text).toContain('Session Cleared');
     expect(text).toContain('4/4');
     expect(text).toContain('Target Achieved');
-    expect(text).toContain('3.3k');
     expect(text).not.toContain('5/5');
     expect(text.indexOf('Total Volume')).toBeLessThan(text.indexOf('Duration:'));
+
+    await vi.waitFor(
+      () => {
+        expect(container.textContent).toContain('3.3k');
+      },
+      { timeout: 2000 }
+    );
   });
 
   it('requires early-finish confirmation when fewer rows than programmed exist and routes Retry Finish through confirmation guard when programmed state changes', async () => {
@@ -725,6 +908,16 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
 
   it('produces accurate summary Sets Done, status, and Total Volume for extra incomplete set, one incomplete programmed set, and complete->fail->uncheck Retry Finish', async () => {
     // Subcase A: All programmed complete (100x8, 100x8, 60x10, 60x10 = 2.8k) + 1 extra INCOMPLETE manual set (50x10, done: false)
+    const setsA: SetLog[] = [
+      { id: 'b1', weight: '100', reps: '8', done: true },
+      { id: 'b2', weight: '100', reps: '8', done: true },
+      { id: 'b3', weight: '50', reps: '10', done: false },
+      { id: 'r1', weight: '60', reps: '10', done: true },
+      { id: 'r2', weight: '60', reps: '10', done: true },
+    ];
+    // Incomplete manual set contributes 0 volume -> exact volume is 2800kg
+    expect(calculateSetsVolume(setsA)).toBe(2800);
+
     const addLogA = vi.fn().mockResolvedValue({ success: true, localPersisted: true, cloudPersisted: false, cloudAttempted: false });
     localStorage.setItem(
       'gl_active_session',
@@ -732,15 +925,8 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
         workoutId: 'w-test',
         startTime: Date.now() - 60000,
         sessionSets: {
-          'ex-bench': [
-            { id: 'b1', weight: '100', reps: '8', done: true },
-            { id: 'b2', weight: '100', reps: '8', done: true },
-            { id: 'b3', weight: '50', reps: '10', done: false },
-          ],
-          'ex-row': [
-            { id: 'r1', weight: '60', reps: '10', done: true },
-            { id: 'r2', weight: '60', reps: '10', done: true },
-          ],
+          'ex-bench': setsA.slice(0, 3),
+          'ex-row': setsA.slice(3, 5),
         },
       })
     );
@@ -754,7 +940,12 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     expect(addLogA).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain('4/4');
     expect(container.textContent).toContain('Target Achieved');
-    expect(container.textContent).toContain('2.8k');
+    await vi.waitFor(
+      () => {
+        expect(container.textContent).toContain('2.8k');
+      },
+      { timeout: 2000 }
+    );
 
     // Subcase B: One programmed set incomplete (3/4, 2.2k) -> early-finish dialog -> Finish Anyway -> Partial Session
     act(() => {
@@ -795,7 +986,12 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     });
     expect(container.textContent).toContain('3/4');
     expect(container.textContent).toContain('Partial Session');
-    expect(container.textContent).toContain('2.2k');
+    await vi.waitFor(
+      () => {
+        expect(container.textContent).toContain('2.2k');
+      },
+      { timeout: 2000 }
+    );
 
     // Subcase C: Initially complete -> Finish fails -> user unchecks a programmed set -> Retry Finish triggers confirmation
     act(() => {

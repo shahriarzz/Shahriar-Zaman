@@ -450,20 +450,20 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     await expect(finishBtn).toHaveAttribute('data-finish-animating', 'false', { timeout: 2000 });
     await assertZeroAxeViolations(page, 'SessionView Active (All Sets Complete)');
 
-    const initialRatioText = await headerControls.getByText(/\/\d+\s+SETS/).textContent();
-    const initialMatch = initialRatioText?.match(/(\d+)\/(\d+)\s+SETS/);
-    expect(initialMatch, `Expected X/Y SETS badge, got ${initialRatioText}`).toBeTruthy();
+    const initialRatioText = await headerControls.getByText(/\/\d+\s+LOGGED/).textContent();
+    const initialMatch = initialRatioText?.match(/(\d+)\/(\d+)\s+LOGGED/);
+    expect(initialMatch, `Expected X/Y LOGGED badge, got ${initialRatioText}`).toBeTruthy();
     const programmedCount = Number(initialMatch![2]);
 
-    // Add manual extra set -> updates SETS logged denominator (N -> N+1) while Finish stays ready (all programmed sets done)
+    // Add manual extra set -> updates LOGGED denominator (N -> N+1) while Finish stays ready (all programmed sets done)
     await page.getByRole('button', { name: 'Add Additional Set' }).first().click();
-    await expect(headerControls.getByText(`${programmedCount}/${programmedCount + 1} SETS`)).toBeVisible();
+    await expect(headerControls.getByText(`${programmedCount}/${programmedCount + 1} LOGGED`)).toBeVisible();
     await expect(finishBtn).toBeEnabled();
     await expect(finishBtn).toHaveAttribute('data-finish-ready', 'true');
 
-    // Complete manually added set -> updates logged SETS count to N+1/N+1 while Finish remains ready
+    // Complete manually added set -> updates LOGGED count to N+1/N+1 while Finish remains ready
     await page.getByRole('button', { name: 'Mark set complete' }).first().click();
-    await expect(headerControls.getByText(`${programmedCount + 1}/${programmedCount + 1} SETS`)).toBeVisible();
+    await expect(headerControls.getByText(`${programmedCount + 1}/${programmedCount + 1} LOGGED`)).toBeVisible();
     await expect(finishBtn).toHaveAttribute('data-finish-ready', 'true');
     await expect(finishBtn).toHaveAttribute('data-finish-animation-count', '1');
 

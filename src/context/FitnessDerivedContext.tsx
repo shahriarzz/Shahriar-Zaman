@@ -303,9 +303,7 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
   }, [index]);
 
   const getLatestForExercise = useCallback((exerciseDefinitionId: string): ExerciseSessionHistoryEntry | null => {
-    const entry = index.exerciseIndex.get(exerciseDefinitionId);
-    if (!entry || entry.sessions.length === 0) return null;
-    return entry.sessions[0];
+    return index.latestLoggedSessionByExercise.get(exerciseDefinitionId) || null;
   }, [index]);
 
   const getWeightPRForExercise = useCallback((exerciseDefinitionId: string): WeightPRRecord | null => {
