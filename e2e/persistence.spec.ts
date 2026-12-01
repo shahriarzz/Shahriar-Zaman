@@ -78,8 +78,12 @@ test.describe('Browser Persistence & IndexedDB Recovery (Real Chromium)', () => 
     await expect(page.getByLabel('Set 1 reps').first()).toHaveValue('6');
 
     await page.getByRole('button', { name: 'Finish' }).click();
+    await expect(page.getByText('Finish Workout Early?')).toBeVisible();
+    await page.getByRole('button', { name: 'Finish Anyway' }).click();
     await expect(page.getByText('Session Cleared')).toBeVisible();
     expect(await readActiveSessionStorage(page)).toBeNull();
+    const finishedSnap = await readCanonicalSnapshot(page);
+    expect(Object.keys(finishedSnap?.data?.logs || {})).toHaveLength(1);
     await page.getByRole('button', { name: 'Dismiss Summary' }).click();
 
     // 3. Reload after IndexedDB checkpoint creation: checkpoints survive reload in real Chromium IndexedDB and restore via UI

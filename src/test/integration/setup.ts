@@ -13,11 +13,58 @@ interface DbEntry {
   stores: Map<string, StoreEntry>;
 }
 
-class FakeIDBRequest {
+class FakeIDBEventTarget {
+  private _listeners = new Map<string, Set<{ fn: (ev: any) => void; once?: boolean }>>();
+
+  addEventListener(type: string, listener: ((ev: any) => void) | null, options?: boolean | { once?: boolean }) {
+    if (!listener || typeof listener !== 'function') return;
+    let set = this._listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this._listeners.set(type, set);
+    }
+    const once = typeof options === 'object' ? Boolean(options?.once) : false;
+    for (const entry of set) {
+      if (entry.fn === listener) return;
+    }
+    set.add({ fn: listener, once });
+  }
+
+  removeEventListener(type: string, listener: ((ev: any) => void) | null) {
+    if (!listener) return;
+    const set = this._listeners.get(type);
+    if (!set) return;
+    for (const entry of set) {
+      if (entry.fn === listener) {
+        set.delete(entry);
+        break;
+      }
+    }
+  }
+
+  dispatchEvent(ev: { type: string; [key: string]: any }): boolean {
+    const event = { ...ev, target: ev.target ?? this, currentTarget: this };
+    const inlineHandler = (this as any)[`on${ev.type}`];
+    if (typeof inlineHandler === 'function') {
+      inlineHandler.call(this, event);
+    }
+    const set = this._listeners.get(ev.type);
+    if (set) {
+      for (const entry of Array.from(set)) {
+        if (entry.once) set.delete(entry);
+        entry.fn.call(this, event);
+      }
+    }
+    return true;
+  }
+}
+
+class FakeIDBRequest extends FakeIDBEventTarget {
   onsuccess: ((ev: any) => void) | null = null;
   onerror: ((ev: any) => void) | null = null;
   result: any = undefined;
   error: any = null;
+  readyState: 'pending' | 'done' = 'pending';
 }
 
 class FakeIDBOpenDBRequest extends FakeIDBRequest {
@@ -55,6 +102,7 @@ function createInMemoryIndexedDB() {
   };
 
   const createDbConnection = (dbEntry: DbEntry) => {
+    const dbEvents = new FakeIDBEventTarget();
     const dbObj: any = {
       get name() {
         return '';
@@ -87,6 +135,13 @@ function createInMemoryIndexedDB() {
       close: () => {},
       onversionchange: null,
       onclose: null,
+      addEventListener: dbEvents.addEventListener.bind(dbEvents),
+      removeEventListener: dbEvents.removeEventListener.bind(dbEvents),
+      dispatchEvent: (ev: any) => {
+        const inline = dbObj[`on${ev.type}`];
+        if (typeof inline === 'function') inline.call(dbObj, ev);
+        return dbEvents.dispatchEvent({ ...ev, target: ev.target ?? dbObj });
+      },
       transaction: (storeNames: string | string[]) => {
         const names = Array.isArray(storeNames) ? storeNames : [storeNames];
         const stagedSnapshots = new Map<string, Map<string, any>>();
@@ -98,29 +153,23 @@ function createInMemoryIndexedDB() {
         let pendingRequests = 0;
         let finalized = false;
 
-        const finalizeIfDone = () => {
-          queueMicrotask(() => {
-            if (pendingRequests > 0 || finalized) return;
-            finalized = true;
-            stagedSnapshots.forEach((stagedMap, name) => {
-              const store = dbEntry.stores.get(name);
-              if (store) {
-                store.data.clear();
-                stagedMap.forEach((val, key) => store.data.set(key, val));
-              }
-            });
-            if (tx.oncomplete) tx.oncomplete({ target: tx });
-          });
-        };
+        const txEvents = new FakeIDBEventTarget();
 
         const tx: any = {
           oncomplete: null,
           onerror: null,
           onabort: null,
           error: null,
+          addEventListener: txEvents.addEventListener.bind(txEvents),
+          removeEventListener: txEvents.removeEventListener.bind(txEvents),
+          dispatchEvent: (ev: any) => {
+            const inline = tx[`on${ev.type}`];
+            if (typeof inline === 'function') inline.call(tx, ev);
+            return txEvents.dispatchEvent({ ...ev, target: ev.target ?? tx });
+          },
           abort: () => {
             finalized = true;
-            if (tx.onabort) tx.onabort({ target: tx });
+            tx.dispatchEvent({ type: 'abort', target: tx });
           },
           objectStore: (storeName: string) => {
             const storeMeta = dbEntry.stores.get(storeName) ?? {
@@ -140,10 +189,12 @@ function createInMemoryIndexedDB() {
               queueMicrotask(() => {
                 try {
                   fn(req);
-                  if (req.onsuccess) req.onsuccess({ target: req });
+                  req.readyState = 'done';
+                  req.dispatchEvent({ type: 'success', target: req });
                 } catch (err) {
                   req.error = err;
-                  if (req.onerror) req.onerror({ target: req });
+                  req.readyState = 'done';
+                  req.dispatchEvent({ type: 'error', target: req });
                 } finally {
                   pendingRequests--;
                   finalizeIfDone();
@@ -207,7 +258,7 @@ function createInMemoryIndexedDB() {
                         idx++;
                         queueMicrotask(() => {
                           req.result = makeCursor();
-                          if (req.onsuccess) req.onsuccess({ target: req });
+                          req.dispatchEvent({ type: 'success', target: req });
                         });
                       },
                     };
@@ -217,6 +268,22 @@ function createInMemoryIndexedDB() {
             };
           },
         };
+
+        const finalizeIfDone = () => {
+          queueMicrotask(() => {
+            if (pendingRequests > 0 || finalized) return;
+            finalized = true;
+            stagedSnapshots.forEach((stagedMap, name) => {
+              const store = dbEntry.stores.get(name);
+              if (store) {
+                store.data.clear();
+                stagedMap.forEach((val, key) => store.data.set(key, val));
+              }
+            });
+            tx.dispatchEvent({ type: 'complete', target: tx });
+          });
+        };
+
         queueMicrotask(() => {
           finalizeIfDone();
         });
@@ -243,10 +310,16 @@ function createInMemoryIndexedDB() {
       const openReq: any = new FakeIDBOpenDBRequest();
       openReq.result = dbObj;
       queueMicrotask(() => {
-        if (needsUpgrade && openReq.onupgradeneeded) {
-          openReq.onupgradeneeded({ target: openReq, oldVersion: previousVersion, newVersion: requestedVersion });
+        if (needsUpgrade) {
+          openReq.dispatchEvent({
+            type: 'upgradeneeded',
+            target: openReq,
+            oldVersion: previousVersion,
+            newVersion: requestedVersion,
+          });
         }
-        if (openReq.onsuccess) openReq.onsuccess({ target: openReq });
+        openReq.readyState = 'done';
+        openReq.dispatchEvent({ type: 'success', target: openReq });
       });
       return openReq;
     },
@@ -254,7 +327,8 @@ function createInMemoryIndexedDB() {
       const delReq: any = new FakeIDBOpenDBRequest();
       queueMicrotask(() => {
         databases.delete(name);
-        if (delReq.onsuccess) delReq.onsuccess({ target: delReq });
+        delReq.readyState = 'done';
+        delReq.dispatchEvent({ type: 'success', target: delReq });
       });
       return delReq;
     },

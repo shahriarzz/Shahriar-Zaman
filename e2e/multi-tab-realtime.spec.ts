@@ -3,6 +3,7 @@ import {
   clearAllEmulators,
   gotoCleanApp,
   loadProjectFirestoreRules,
+  readActiveSessionStorage,
   readCanonicalSnapshot,
   setFirestoreEmulatorRules,
   signInWithEmulatorHarness,
@@ -41,13 +42,17 @@ test.describe('Multi-Tab Realtime Firestore Synchronization (Real Browser + Emul
       await pageB.getByLabel('Set 1 reps').first().fill('5');
       await pageB.getByRole('button', { name: 'Mark set complete' }).first().click();
       await pageB.getByRole('button', { name: 'Finish' }).click();
+      await expect(pageB.getByText('Finish Workout Early?')).toBeVisible();
+      await pageB.getByRole('button', { name: 'Finish Anyway' }).click();
       await expect(pageB.getByText('Session Cleared')).toBeVisible();
+      expect(await readActiveSessionStorage(pageB)).toBeNull();
       await pageB.getByRole('button', { name: 'Dismiss Summary' }).click();
       await waitForCloudSynced(pageB);
 
       const snapB = await readCanonicalSnapshot(pageB);
       const completedLogId = Object.keys(snapB.data.logs || {})[0];
       expect(completedLogId).toBeTruthy();
+      expect(snapB.data.logs[completedLogId].complete).toBe(true);
 
       // Tab A has isolated browser storage; receiving the log proves live Firestore onSnapshot replication
       await expect.poll(async () => {

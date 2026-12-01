@@ -438,7 +438,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
               />
             </div>
             {!isExpanded && ex.note && (
-              <p className={cn(TYPOGRAPHY.bodySecondary, "text-zinc-500 truncate pt-0.5")}>
+              <p className={cn(TYPOGRAPHY.bodySecondary, "truncate pt-0.5")}>
                 {ex.note}
               </p>
             )}
@@ -467,7 +467,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
           {/* Compact Previous-Performance Intelligence Strip */}
           <div className={cn("px-3 sm:px-6 py-2.5 border-y", SURFACE.recessed, BORDER.subtle)}>
             {!lastSession && !allTimePR ? (
-              <div className={cn(TYPOGRAPHY.metadata, "text-zinc-500")}>
+              <div className={TYPOGRAPHY.metadata}>
                 No prior session · Baseline set
               </div>
             ) : (
@@ -573,7 +573,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
               <span>KG</span>
               <span>Reps</span>
               <span>Done</span>
-              <span className="text-zinc-500">Del</span>
+              <span>Del</span>
             </div>
 
             <div className="space-y-2 sm:space-y-2.5">
@@ -714,7 +714,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
           {/* Secondary Utilities Inside Expanded Card: Coach Tips & Subordinate Field Notes */}
           <div className={cn("px-3 sm:px-6 pb-4 sm:pb-5 pt-3 border-t space-y-3", BORDER.subtle)}>
             <div className="flex items-center justify-between gap-2">
-              <span className={cn(TYPOGRAPHY.caption, "text-zinc-500")}>Form & Load Cue</span>
+              <span className={TYPOGRAPHY.caption}>Form & Load Cue</span>
               <Button
                 variant="outline"
                 size="sm"

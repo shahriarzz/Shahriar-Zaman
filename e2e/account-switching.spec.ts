@@ -5,6 +5,7 @@ import {
   listFirestoreDocsAdmin,
   loadProjectFirestoreRules,
   navigateToTab,
+  readActiveSessionStorage,
   readCanonicalSnapshot,
   setFirestoreEmulatorRules,
   signInWithEmulatorHarness,
@@ -33,13 +34,17 @@ test.describe('Account Switching & Data Isolation E2E (Real Auth + Firestore Emu
     await page.getByLabel('Set 1 reps').first().fill('5');
     await page.getByRole('button', { name: 'Mark set complete' }).first().click();
     await page.getByRole('button', { name: 'Finish' }).click();
+    await expect(page.getByText('Finish Workout Early?')).toBeVisible();
+    await page.getByRole('button', { name: 'Finish Anyway' }).click();
     await expect(page.getByText('Session Cleared')).toBeVisible();
+    expect(await readActiveSessionStorage(page)).toBeNull();
     await page.getByRole('button', { name: 'Dismiss Summary' }).click();
 
     await waitForCloudSynced(page);
     const snapA = await readCanonicalSnapshot(page);
     const logIdA = Object.keys(snapA.data.logs)[0];
     expect(logIdA).toBeTruthy();
+    expect(snapA.data.logs[logIdA].complete).toBe(true);
 
     // 2. Sign out through the real AccountSection UI
     await navigateToTab(page, 'manage');
