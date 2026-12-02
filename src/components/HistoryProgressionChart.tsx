@@ -1,52 +1,80 @@
 import React, { useMemo } from 'react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import { ChartTooltip, CHART_THEME, CHART_GRID_PROPS, CHART_AXIS_PROPS } from './ui';
-import { ExerciseSessionHistoryEntry } from '../utils/fitnessDerivedSelectors';
+import { ChartTooltip, CHART_THEME, CHART_GRID_PROPS, CHART_AXIS_PROPS, TYPOGRAPHY } from './ui';
+import { ExerciseChartPoint, HistoryMetricConfig } from '../utils/historySelectors';
+import { cn } from '../lib/utils';
 
-interface HistoryProgressionChartProps {
+export interface HistoryProgressionChartProps {
   exerciseName: string;
-  historyLogs: ExerciseSessionHistoryEntry[];
+  points: ExerciseChartPoint[];
+  metricConfig: HistoryMetricConfig;
+}
+
+function formatMetricValue(value: number, unit: 'kg' | 'reps'): string {
+  const rounded = unit === 'kg' ? Math.round(value * 10) / 10 : Math.round(value);
+  return unit === 'kg' ? `${rounded}kg` : `${rounded} reps`;
 }
 
 export const HistoryProgressionChart: React.FC<HistoryProgressionChartProps> = ({
   exerciseName,
-  historyLogs,
+  points,
+  metricConfig,
 }) => {
-  const chartData = useMemo(() => historyLogs.slice().reverse(), [historyLogs]);
+  const displayDateByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    points.forEach((pt) => {
+      map.set(pt.pointKey, pt.displayDate);
+    });
+    return map;
+  }, [points]);
 
   return (
     <div
-      className="h-32 w-full pt-1"
+      className="h-44 sm:h-52 w-full pt-1"
       role="img"
-      aria-label={`Weight progression line chart for ${exerciseName} across ${historyLogs.length} sessions`}
+      aria-label={`${metricConfig.label} progression line chart for ${exerciseName} across ${points.length} sessions`}
     >
       <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={chartData} margin={{ top: 8, right: 12, left: -4, bottom: 4 }}>
+        <LineChart data={points} margin={{ top: 8, right: 12, left: -4, bottom: 4 }}>
           <CartesianGrid {...CHART_GRID_PROPS} vertical={false} />
           <XAxis
-            dataKey="date"
+            dataKey="pointKey"
             {...CHART_AXIS_PROPS}
             interval="preserveStartEnd"
             minTickGap={24}
-            tickFormatter={(val) => val.split('-').slice(1).join('/')}
+            tickFormatter={(val) => displayDateByKey.get(String(val)) ?? String(val)}
           />
           <YAxis
             {...CHART_AXIS_PROPS}
-            width={42}
-            tickFormatter={(val) => `${val}kg`}
+            width={46}
+            tickFormatter={(val) =>
+              metricConfig.unit === 'kg'
+                ? `${Math.round(Number(val) * 10) / 10}kg`
+                : `${Math.round(Number(val))}r`
+            }
           />
           <Tooltip
             isAnimationActive={false}
             animationDuration={0}
             content={({ active, payload }) => {
               if (active && payload && payload.length) {
-                const point = payload[0].payload as { date: string; maxW: number };
+                const point = payload[0].payload as ExerciseChartPoint;
                 return (
                   <ChartTooltip>
-                    <p className="text-zinc-400 font-bold">Date: {point.date}</p>
+                    <p className="text-zinc-400 font-bold tabular-nums">{point.date}</p>
                     <p className="text-indigo-400 font-bold tabular-nums">
-                      Peak Weight: {point.maxW}kg
+                      {metricConfig.shortLabel}: {formatMetricValue(point.value, point.unit)}
                     </p>
+                    {point.setDetail && (
+                      <p className={cn(TYPOGRAPHY.caption, "text-zinc-300 normal-case")}>
+                        {point.setDetail}
+                      </p>
+                    )}
+                    {point.workoutName && (
+                      <p className={cn(TYPOGRAPHY.micro, "text-zinc-400 normal-case")}>
+                        {point.workoutName}
+                      </p>
+                    )}
                   </ChartTooltip>
                 );
               }
@@ -56,11 +84,11 @@ export const HistoryProgressionChart: React.FC<HistoryProgressionChartProps> = (
           <Line
             isAnimationActive={false}
             type="monotone"
-            dataKey="maxW"
+            dataKey="value"
             stroke={CHART_THEME.indigo}
             strokeWidth={2}
-            dot={{ r: 2.5, fill: CHART_THEME.indigo, strokeWidth: 0 }}
-            activeDot={{ r: 4, fill: CHART_THEME.indigo, stroke: CHART_THEME.text, strokeWidth: 1.5 }}
+            dot={{ r: 3, fill: CHART_THEME.indigo, strokeWidth: 0 }}
+            activeDot={{ r: 4.5, fill: CHART_THEME.indigo, stroke: CHART_THEME.text, strokeWidth: 1.5 }}
           />
         </LineChart>
       </ResponsiveContainer>

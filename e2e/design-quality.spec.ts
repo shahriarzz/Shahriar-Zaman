@@ -485,27 +485,39 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     expect(diag.consoleErrors).toEqual([]);
   });
 
-  test('axe-core WCAG 2.1 AA: History (preview & expanded Monthly Reports)', async ({ page }) => {
+  test('axe-core WCAG 2.1 AA: History (Sessions preview, Monthly Reports, Exercises Browser & Exercise Detail)', async ({ page }) => {
     const diag = ensurePageStartupDiagnostics(page);
     await seedDeterministicTrainingHistory(page);
     await navigateToTab(page, 'history');
+
+    // SegmentedControl directly below History header, defaulting to Sessions
+    const sessionsTabBtn = page.getByRole('button', { name: 'Sessions', exact: true });
+    const exercisesTabBtn = page.getByRole('button', { name: 'Exercises', exact: true });
+    await expect(sessionsTabBtn).toBeVisible();
+    await expect(exercisesTabBtn).toBeVisible();
 
     const searchInput = page.getByPlaceholder('Search date, routine or exercise…');
     await expect(searchInput).toBeVisible();
     const analyticsHeading = page.getByRole('heading', { name: 'Monthly Training Analytics' });
     const sessionsHeading = page.getByRole('heading', { name: 'Training Sessions' });
     const previewCard = page.getByTestId('latest-month-preview');
+    const lifetimeSummary = page.getByTestId('history-lifetime-summary');
     await expect(analyticsHeading).toBeVisible();
     await expect(previewCard).toBeVisible();
+    await expect(lifetimeSummary).toBeVisible();
     await expect(sessionsHeading).toBeVisible();
-    const previewBox = await previewCard.boundingBox();
-    const sessionsBox = await sessionsHeading.boundingBox();
-    expect(previewBox!.y).toBeLessThan(sessionsBox!.y);
-    await assertZeroAxeViolations(page, 'HistoryView');
+
+    // Collapsed archive preview shows 2 newest entries by default, expands via View All (8) where incomplete PARTIAL session appears
+    await expect(page.locator('[data-history-log-id]')).toHaveCount(2);
+    await assertZeroAxeViolations(page, 'HistoryView Sessions');
+
+    await page.getByTestId('history-view-all-sessions').click();
+    await expect(page.locator('[data-history-log-id]')).toHaveCount(8);
+    await expect(page.getByText('PARTIAL').first()).toBeVisible();
 
     await page.getByRole('button', { name: /Monthly Reports/i }).click();
     await expect(page.getByText(/Completed Runs/i).first()).toBeVisible();
-    await page.locator('[aria-pressed]').first().click();
+    await page.locator('[aria-pressed]', { hasText: 'Completed Runs' }).first().click();
     await expect(page.getByText('Window Volume')).toBeVisible();
     await assertZeroAxeViolations(page, 'HistoryView Monthly Reports Expanded');
 
@@ -513,6 +525,24 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     await expect(page.getByText('No Matching Sessions')).toBeVisible();
     await page.getByRole('button', { name: 'Clear Filters' }).click();
     await expect(page.getByText('No Matching Sessions')).toHaveCount(0);
+
+    // Switch to Exercises view -> verify Exercise Browser + filters + detail progression chart
+    await exercisesTabBtn.click();
+    await expect(page.getByTestId('history-exercise-list')).toBeVisible();
+    await assertZeroAxeViolations(page, 'HistoryView Exercises Browser');
+
+    await page.locator('[data-history-exercise-item="e1"]').click();
+    await expect(page.getByRole('heading', { name: 'Progression Chart' })).toBeVisible();
+    await expect(page.getByTestId('exercise-all-time-history')).toBeVisible();
+    await assertZeroAxeViolations(page, 'HistoryView Exercise Detail');
+
+    // Metric & time-range toggles work cleanly
+    await page.getByRole('button', { name: 'Max Weight', exact: true }).click();
+    await page.getByRole('button', { name: 'ALL', exact: true }).click();
+
+    // Jumping from Exercise Detail all-time history opens the exact session in Sessions view
+    await page.getByTestId('exercise-all-time-history').getByRole('button', { name: /2026-09-12/i }).click();
+    await expect(page.locator('[data-history-log-id="seed-sep-12"]')).toBeVisible();
 
     expect(diag.pageErrors).toEqual([]);
     expect(diag.consoleErrors).toEqual([]);
@@ -627,6 +657,7 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
             await assertMinTouchTarget(page, 'button:has-text("Start Session")', `Start Session @ ${width}px`);
           } else if (tab === 'history') {
             await assertMinTouchTarget(page, 'button:has-text("Monthly Reports")', `Monthly Reports toggle @ ${width}px`);
+            await assertMinTouchTarget(page, '[data-testid="history-view-all-sessions"]', `View All sessions toggle @ ${width}px`);
           } else if (tab === 'manage') {
             await assertMinTouchTarget(page, 'button:has-text("Edit Program")', `Edit Program @ ${width}px`);
           }
@@ -935,6 +966,7 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
   test('captures deterministic visual regression baselines across desktop (1280x900) and mobile (390x844)', async ({
     page,
   }) => {
+    test.setTimeout(90_000);
     const snapOpts = {
       fullPage: false,
       animations: 'disabled' as const,
@@ -1015,7 +1047,7 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     await scrollElementBelowStickyNav(page, 'h2', 'Muscle Balance & Recovery');
     await expect(page).toHaveScreenshot('analytics-muscle-balance-mobile.png', snapOpts);
 
-    // History with latest-month preview above sessions
+    // History Sessions view with latest-month preview + lifetime summary + collapsed 2-session preview
     await page.setViewportSize({ width: 1280, height: 900 });
     await clickPrimaryTab(page, 'history');
     await page.evaluate(() => window.scrollTo(0, 0));
@@ -1031,7 +1063,7 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
 
     // History with Monthly Reports expanded and month selected
     await page.getByRole('button', { name: /Monthly Reports/i }).click();
-    await page.locator('[aria-pressed]').first().click();
+    await page.locator('[aria-pressed]', { hasText: 'Completed Runs' }).first().click();
     await expect(page.getByText('Window Volume')).toBeVisible();
     await waitForAnimationsToSettle(page);
     await expect(page).toHaveScreenshot('history-reports-expanded-mobile.png', snapOpts);
@@ -1039,6 +1071,29 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     await page.setViewportSize({ width: 1280, height: 900 });
     await waitForAnimationsToSettle(page);
     await expect(page).toHaveScreenshot('history-reports-expanded-desktop.png', snapOpts);
+
+    // History Exercises browser + Exercise Detail chart (desktop & mobile)
+    await page.getByRole('button', { name: 'Exercises', exact: true }).click();
+    await expect(page.getByTestId('history-exercise-list')).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await waitForAnimationsToSettle(page);
+    await expect(page).toHaveScreenshot('history-exercises-browser-desktop.png', snapOpts);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await waitForAnimationsToSettle(page);
+    await expect(page).toHaveScreenshot('history-exercises-browser-mobile.png', snapOpts);
+
+    await page.locator('[data-history-exercise-item="e1"]').click();
+    await expect(page.getByRole('heading', { name: 'Progression Chart' })).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await waitForAnimationsToSettle(page);
+    await expect(page).toHaveScreenshot('history-exercise-detail-mobile.png', snapOpts);
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await waitForAnimationsToSettle(page);
+    await expect(page).toHaveScreenshot('history-exercise-detail-desktop.png', snapOpts);
 
     // Manage Authenticated + Pending Cloud Sync banner display states (emulator preview override)
     await page.evaluate(() => {

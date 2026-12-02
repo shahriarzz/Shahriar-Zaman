@@ -55,6 +55,7 @@ export interface AdherenceInsight {
 
 export interface PREvent {
   id: string;
+  logId?: string;
   exerciseDefinitionId: string;
   exerciseName: string;
   date: string;
@@ -930,6 +931,7 @@ export function calculatePREvents(
         if (isWeightPR || isE1RMPR) {
           prEvents.push({
             id: `${log.id}_${normId}_${sIdx}`,
+            logId: log.id,
             exerciseDefinitionId: normId,
             exerciseName: exName,
             date: log.date,

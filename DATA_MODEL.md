@@ -227,6 +227,19 @@ export interface AttributionCoverageCounts {
 }
 ```
 
+#### D. Derived PR Attribution (`PREvent`)
+Defined in `src/utils/trainingIntelligence.ts`:
+- `calculatePREvents(index, todayStr)` stamps each generated `PREvent` with `logId?: string` identifying the exact session log where the milestone occurred.
+- `partitionSessionPREvents()` matches PRs to sessions strictly by `logId` when present; legacy unkeyed events fall back to matching `date` only when that date contains a single eligible completed session.
+
+---
+
+### 1.12 UI Navigation & Tab State (`src/types/tabViewState.ts`)
+Transient in-memory view state preserved across primary tab transitions without changing persisted schemas:
+- `HistoryNavigationTarget`: `{ date?: string; logId?: string; exerciseDefinitionId?: string; searchQuery?: string; view?: 'sessions' | 'exercises' }`
+- `HistoryTabState`: Preserves `activeView` (`'sessions' | 'exercises'`), independent `search` and `exerciseSearch`, `expandedDate`, `selectedExKey`, `activeMonthTab`, `showMonthlyReports`, `showAllSessions`, `selectedExerciseId`, `chartRange` (`'30d' | '90d' | 'all'`), `chartMetric`, `muscleFilter`, `workoutTypeFilter`, `frequencyFilter` (`'all' | '4plus' | '1to3' | '0'`), and `exerciseSort` (`'recent' | 'frequent' | 'az'`).
+
+
 ---
 
 ## 2. Field Invariants & Sanitization Bounds

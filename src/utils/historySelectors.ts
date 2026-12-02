@@ -1,0 +1,1037 @@
+import { format, isValid, parseISO } from 'date-fns';
+import { SessionLog, SetLog, Workout } from '../types/fitness';
+import {
+  HistoryChartRange,
+  HistoryExerciseMetric,
+  HistoryExerciseSort,
+  HistoryFrequencyFilter,
+} from '../types/tabViewState';
+import {
+  calculateE1RM,
+  calculateSetsVolume,
+  dk,
+  getCompletedSets,
+  getRollingDateRange,
+  isCompletedSession,
+  parseStrictReps,
+  parseStrictWeight,
+} from './fitnessCalculations';
+import { MuscleCategory, ResolvedExerciseMeta } from './exerciseResolver';
+import {
+  E1RMPRRecord,
+  ExerciseIndexEntry,
+  ExerciseSessionHistoryEntry,
+  FitnessIndex,
+  WeightPRRecord,
+} from './fitnessDerivedSelectors';
+import { PREvent } from './trainingIntelligence';
+
+export type ExerciseLoadCapability = 'weighted' | 'bodyweight_assisted';
+
+export interface ExerciseLoadClassification {
+  capability: ExerciseLoadCapability;
+  isBodyweight: boolean;
+  isAssisted: boolean;
+  hasMeaningfulAddedLoad: boolean;
+}
+
+export interface HistoryMetricConfig {
+  value: HistoryExerciseMetric;
+  label: string;
+  shortLabel: string;
+  unit: 'kg' | 'reps';
+}
+
+export const HISTORY_METRIC_CONFIGS: Record<HistoryExerciseMetric, HistoryMetricConfig> = {
+  e1rm: {
+    value: 'e1rm',
+    label: 'Estimated 1RM',
+    shortLabel: 'Est. 1RM',
+    unit: 'kg',
+  },
+  maxWeight: {
+    value: 'maxWeight',
+    label: 'Max Weight',
+    shortLabel: 'Max Weight',
+    unit: 'kg',
+  },
+  sessionVolume: {
+    value: 'sessionVolume',
+    label: 'Session Volume',
+    shortLabel: 'Volume',
+    unit: 'kg',
+  },
+  bestSetReps: {
+    value: 'bestSetReps',
+    label: 'Best Set Reps',
+    shortLabel: 'Best Reps',
+    unit: 'reps',
+  },
+  totalReps: {
+    value: 'totalReps',
+    label: 'Total Reps',
+    shortLabel: 'Total Reps',
+    unit: 'reps',
+  },
+  maxAddedLoad: {
+    value: 'maxAddedLoad',
+    label: 'Max Added Load',
+    shortLabel: 'Added Load',
+    unit: 'kg',
+  },
+};
+
+export interface MonthlySummary {
+  monthKey: string;
+  monthName: string;
+  sessionsCount: number;
+  totalDuration: number;
+  totalVolume: number;
+  prCount: number;
+  peakLifts: Record<string, { exerciseName: string; weight: number }>;
+  workoutsByType: Record<string, number>;
+}
+
+export interface PartitionedPREvents {
+  byLogId: Map<string, PREvent[]>;
+  unambiguousLegacyByDate: Map<string, PREvent[]>;
+  eligibleCompletedDatesCount: Map<string, number>;
+}
+
+export interface HistoryExerciseListFilters {
+  search: string;
+  muscle: string;
+  workoutType: string;
+  frequency: HistoryFrequencyFilter;
+  sort: HistoryExerciseSort;
+}
+
+export interface HistoryExerciseListItem {
+  exerciseDefinitionId: string;
+  name: string;
+  target: string;
+  category: MuscleCategory;
+  equipment: string;
+  lastCompletedDate: string;
+  completedSessionCount: number;
+  sessions90dCount: number;
+  latestPerformanceLabel: string;
+  classification: ExerciseLoadClassification;
+  historicalWorkoutTypes: string[];
+  weightPR: WeightPRRecord | null;
+  e1RMPR: E1RMPRRecord | null;
+  bestRepPerformance: {
+    reps: number;
+    date: string;
+    logId: string;
+    setDetail: string;
+  } | null;
+}
+
+export interface HistoryExerciseListModel {
+  items: HistoryExerciseListItem[];
+  totalExercisesCount: number;
+  availableMuscles: MuscleCategory[];
+  availableWorkoutTypes: string[];
+}
+
+export interface ExerciseChartPoint {
+  pointKey: string;
+  logId: string;
+  date: string;
+  displayDate: string;
+  value: number;
+  unit: 'kg' | 'reps';
+  metricLabel: string;
+  setDetail: string;
+  workoutName: string;
+  workoutType: string;
+}
+
+export interface ExerciseDetailHistoryRow {
+  logId: string;
+  date: string;
+  displayDate: string;
+  workoutId: string;
+  workoutName: string;
+  workoutType: string;
+  sets: SetLog[];
+  doneSetsCount: number;
+  maxW: number;
+  maxE1RM: number;
+  volume: number;
+  bestSetReps: number;
+  totalReps: number;
+  bestAddedLoad: number;
+  bestSetDetail: string;
+  metricValue: number | null;
+  hasPR: boolean;
+  prBadgeLabel: string | null;
+}
+
+export interface ExerciseDetailModel {
+  entry: ExerciseIndexEntry;
+  classification: ExerciseLoadClassification;
+  availableMetrics: HistoryMetricConfig[];
+  activeMetric: HistoryExerciseMetric;
+  activeMetricConfig: HistoryMetricConfig;
+  chartPoints: ExerciseChartPoint[];
+  allTimeHistoryRows: ExerciseDetailHistoryRow[];
+  bestRepPerformance: {
+    reps: number;
+    date: string;
+    logId: string;
+    setDetail: string;
+  } | null;
+  bestAddedLoadPerformance: {
+    weight: number;
+    reps: number;
+    date: string;
+    logId: string;
+    setDetail: string;
+  } | null;
+}
+
+function resolveTodayCutoff(todayStr?: string): string {
+  if (todayStr && /^\d{4}-\d{2}-\d{2}$/.test(todayStr)) {
+    return todayStr;
+  }
+  return dk();
+}
+
+function formatDisplayDateShort(dateStr: string): string {
+  if (!dateStr) return '';
+  const parsed = parseISO(dateStr);
+  if (!isValid(parsed)) return dateStr;
+  return format(parsed, 'MMM dd');
+}
+
+export function formatWorkoutTypeLabel(type: string): string {
+  if (!type || type === 'unresolved') {
+    return 'Unresolved / Custom';
+  }
+  return type;
+}
+
+/**
+ * Aggregates monthly training metrics strictly from eligible completed, non-future sessions
+ * and canonical index/PR selectors. Unresolved workout definitions are tracked explicitly
+ * under the `'unresolved'` bucket instead of being silently omitted.
+ */
+export function compileMonthlySummaries({
+  sortedLogs,
+  workoutMap,
+  exerciseMetaById,
+  prEvents,
+  getVolumeForRange,
+  todayStr,
+}: {
+  sortedLogs: SessionLog[];
+  workoutMap: Map<string, Workout>;
+  exerciseMetaById: Map<string, ResolvedExerciseMeta>;
+  prEvents: PREvent[];
+  getVolumeForRange: (start: string, end: string) => number;
+  todayStr?: string;
+}): MonthlySummary[] {
+  const cutoffToday = resolveTodayCutoff(todayStr);
+  const summaries: Record<string, MonthlySummary> = {};
+  const fallbackVolumeByMonth = new Map<string, number>();
+
+  const eligibleCompletedLogs = (sortedLogs || []).filter(
+    (log) => isCompletedSession(log) && Boolean(log.date) && log.date <= cutoffToday
+  );
+
+  const prCountsByMonth = new Map<string, number>();
+  for (const pr of prEvents || []) {
+    if (pr.date && pr.date > cutoffToday) continue;
+    if (pr.monthKey) {
+      prCountsByMonth.set(pr.monthKey, (prCountsByMonth.get(pr.monthKey) || 0) + 1);
+    }
+  }
+
+  eligibleCompletedLogs.forEach((log) => {
+    const monthKey = log.date.substring(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) return;
+
+    const [year, month] = monthKey.split('-');
+    const dateObj = new Date(parseInt(year, 10), parseInt(month, 10) - 1, 1);
+    const monthName = dateObj.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+
+    if (!summaries[monthKey]) {
+      summaries[monthKey] = {
+        monthKey,
+        monthName,
+        sessionsCount: 0,
+        totalDuration: 0,
+        totalVolume: 0,
+        prCount: prCountsByMonth.get(monthKey) || 0,
+        peakLifts: {},
+        workoutsByType: {},
+      };
+    }
+
+    const summary = summaries[monthKey];
+    summary.sessionsCount += 1;
+    summary.totalDuration += log.durationMinutes || 0;
+
+    const workout = log.workoutId ? workoutMap.get(log.workoutId) : undefined;
+    const typeKey = workout?.type || 'unresolved';
+    summary.workoutsByType[typeKey] = (summary.workoutsByType[typeKey] || 0) + 1;
+
+    const doneSetsForLog = getCompletedSets(log);
+    const fallbackLogVolume = calculateSetsVolume(doneSetsForLog);
+    fallbackVolumeByMonth.set(
+      monthKey,
+      (fallbackVolumeByMonth.get(monthKey) || 0) + fallbackLogVolume
+    );
+
+    Object.entries(log.sets || {}).forEach(([exId, sets]) => {
+      const doneSets = (sets as SetLog[]).filter((s) => s.done);
+      if (doneSets.length === 0) return;
+
+      const meta = exerciseMetaById.get(exId);
+      const normId = meta?.id || exId;
+      const exerciseName = meta?.name || 'Deleted or Custom Exercise';
+
+      let logMaxWeight = 0;
+      for (const s of doneSets) {
+        const w = parseStrictWeight(s.weight, 0.0001, 5000);
+        if (w !== null && w > logMaxWeight) {
+          logMaxWeight = w;
+        }
+      }
+
+      if (logMaxWeight > 0) {
+        if (!summary.peakLifts[normId] || logMaxWeight > summary.peakLifts[normId].weight) {
+          summary.peakLifts[normId] = { exerciseName, weight: logMaxWeight };
+        }
+      }
+    });
+  });
+
+  Object.values(summaries).forEach((summary) => {
+    const [year, month] = summary.monthKey.split('-').map(Number);
+    const lastDayOfCurMonth = new Date(year, month, 0).getDate();
+    const monthStart = `${summary.monthKey}-01`;
+    const monthEnd = `${summary.monthKey}-${String(lastDayOfCurMonth).padStart(2, '0')}`;
+    const canonicalVol =
+      typeof getVolumeForRange === 'function' ? getVolumeForRange(monthStart, monthEnd) : undefined;
+    summary.totalVolume =
+      typeof canonicalVol === 'number' && Number.isFinite(canonicalVol)
+        ? canonicalVol
+        : (fallbackVolumeByMonth.get(summary.monthKey) || 0);
+  });
+
+  return Object.values(summaries).sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+}
+
+/**
+ * Partitions PR events deterministically so each session receives only PRs belonging to
+ * its exact `logId`. Legacy PR events lacking `logId` match by `date` strictly when
+ * that date has exactly one eligible completed session.
+ */
+export function partitionSessionPREvents(
+  prEvents: PREvent[],
+  logs: SessionLog[]
+): PartitionedPREvents {
+  const byLogId = new Map<string, PREvent[]>();
+  const unambiguousLegacyByDate = new Map<string, PREvent[]>();
+  const eligibleCompletedDatesCount = new Map<string, number>();
+
+  for (const log of logs || []) {
+    if (!isCompletedSession(log) || !log.date) continue;
+    eligibleCompletedDatesCount.set(
+      log.date,
+      (eligibleCompletedDatesCount.get(log.date) || 0) + 1
+    );
+  }
+
+  for (const pr of prEvents || []) {
+    if (pr.logId) {
+      const list = byLogId.get(pr.logId);
+      if (list) list.push(pr);
+      else byLogId.set(pr.logId, [pr]);
+    } else if (pr.date && eligibleCompletedDatesCount.get(pr.date) === 1) {
+      const list = unambiguousLegacyByDate.get(pr.date);
+      if (list) list.push(pr);
+      else unambiguousLegacyByDate.set(pr.date, [pr]);
+    }
+  }
+
+  return {
+    byLogId,
+    unambiguousLegacyByDate,
+    eligibleCompletedDatesCount,
+  };
+}
+
+export function getSessionPREvents(
+  partitioned: PartitionedPREvents,
+  session: SessionLog
+): PREvent[] {
+  if (!isCompletedSession(session)) return [];
+  const exact = session.id ? (partitioned.byLogId.get(session.id) || []) : [];
+  const legacy = session.date ? (partitioned.unambiguousLegacyByDate.get(session.date) || []) : [];
+  if (exact.length === 0) return legacy;
+  if (legacy.length === 0) return exact;
+  return [...exact, ...legacy];
+}
+
+const EXTERNAL_LOAD_EQUIPMENT_RE = /\b(barbell|dumbbell|dumbbells|db|cable|kettlebell|smith|ez[- ]?bar|trap[- ]?bar|plate)\b/i;
+const BODYWEIGHT_EQUIPMENT_RE = /\b(bodyweight|body[- ]?weight|calisthenic|calisthenics|none|pull[- ]?up bar|dip bar|dip station)\b/i;
+const BODYWEIGHT_NAME_RE =
+  /\b(pull[- ]?ups?|chin[- ]?ups?|push[- ]?ups?|muscle[- ]?ups?|dips?|hanging leg raises?|leg raises?|toes[- ]?to[- ]?bar|planks?|side planks?|crunches?|sit[- ]?ups?|russian twists?|ab wheels?|inverted rows?|pistol squats?|nordic curls?|hollow holds?|l[- ]?sits?|dead hangs?)\b/i;
+const ASSISTED_RE = /\bassisted\b/i;
+
+/**
+ * Conservatively classifies an exercise's loading model using metadata (equipment, tags, name).
+ * Never treats missing logged weights on externally loaded lifts as bodyweight, and never treats
+ * assisted counterweights or weighted pull-up belt loads as standard barbell/full-system resistance.
+ */
+export function classifyExerciseCapability(
+  meta: Pick<ResolvedExerciseMeta, 'name' | 'equipment' | 'tags'>,
+  entry?: ExerciseIndexEntry | null
+): ExerciseLoadClassification {
+  const name = meta.name || '';
+  const equipment = meta.equipment || '';
+  const tags = meta.tags || [];
+  const tagsJoined = tags.join(' ');
+
+  const isAssisted =
+    ASSISTED_RE.test(name) ||
+    ASSISTED_RE.test(equipment) ||
+    tags.some((t) => ASSISTED_RE.test(t));
+
+  let isBodyweight = false;
+  if (isAssisted) {
+    isBodyweight = false;
+  } else if (
+    BODYWEIGHT_EQUIPMENT_RE.test(equipment) ||
+    tags.some((t) => /^(bodyweight|calisthenics)$/i.test(t.trim()))
+  ) {
+    isBodyweight = true;
+  } else if (
+    !EXTERNAL_LOAD_EQUIPMENT_RE.test(equipment) &&
+    !/\bmachine\b/i.test(equipment) &&
+    !EXTERNAL_LOAD_EQUIPMENT_RE.test(name) &&
+    !/\bmachine\b/i.test(name) &&
+    BODYWEIGHT_NAME_RE.test(name)
+  ) {
+    isBodyweight = true;
+  }
+
+  const capability: ExerciseLoadCapability =
+    isAssisted || isBodyweight ? 'bodyweight_assisted' : 'weighted';
+
+  let hasMeaningfulAddedLoad = false;
+  if (capability === 'bodyweight_assisted' && !isAssisted && entry) {
+    for (const s of entry.sessions) {
+      for (const set of s.sets) {
+        if (!set.done) continue;
+        if (parseStrictWeight(set.weight, 0.0001, 5000) !== null) {
+          hasMeaningfulAddedLoad = true;
+          break;
+        }
+      }
+      if (hasMeaningfulAddedLoad) break;
+    }
+  } else if (
+    capability === 'bodyweight_assisted' &&
+    !isAssisted &&
+    /\bweighted\b/i.test(`${name} ${tagsJoined}`)
+  ) {
+    // Even if weighted in name, require actual logged positive added load to show maxAddedLoad
+    hasMeaningfulAddedLoad = false;
+  }
+
+  return {
+    capability,
+    isBodyweight,
+    isAssisted,
+    hasMeaningfulAddedLoad,
+  };
+}
+
+export function getAvailableMetricsForExercise(
+  classification: ExerciseLoadClassification
+): HistoryMetricConfig[] {
+  if (classification.capability === 'weighted') {
+    return [
+      HISTORY_METRIC_CONFIGS.e1rm,
+      HISTORY_METRIC_CONFIGS.maxWeight,
+      HISTORY_METRIC_CONFIGS.sessionVolume,
+    ];
+  }
+
+  if (classification.hasMeaningfulAddedLoad && !classification.isAssisted) {
+    return [
+      HISTORY_METRIC_CONFIGS.bestSetReps,
+      HISTORY_METRIC_CONFIGS.totalReps,
+      HISTORY_METRIC_CONFIGS.maxAddedLoad,
+    ];
+  }
+
+  return [
+    HISTORY_METRIC_CONFIGS.bestSetReps,
+    HISTORY_METRIC_CONFIGS.totalReps,
+  ];
+}
+
+export function getDefaultMetricForExercise(
+  classification: ExerciseLoadClassification
+): HistoryExerciseMetric {
+  return classification.capability === 'weighted' ? 'e1rm' : 'bestSetReps';
+}
+
+function summarizeSessionRepsAndLoad(sets: SetLog[]): {
+  bestSetReps: number;
+  totalReps: number;
+  bestAddedLoad: number;
+  bestRepsSetDetail: string;
+  bestAddedLoadDetail: string;
+} {
+  let bestSetReps = 0;
+  let totalReps = 0;
+  let bestAddedLoad = 0;
+  let bestRepsForBestLoad = 0;
+  let bestAddedLoadDetail = '';
+
+  for (const s of sets) {
+    if (!s.done) continue;
+    const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
+    const w = parseStrictWeight(s.weight, 0.0001, 5000) ?? 0;
+    totalReps += r;
+    if (r > bestSetReps) {
+      bestSetReps = r;
+    }
+    if (w > 0 && (w > bestAddedLoad || (w === bestAddedLoad && r > bestRepsForBestLoad))) {
+      bestAddedLoad = w;
+      bestRepsForBestLoad = r;
+      bestAddedLoadDetail = r > 0 ? `+${w}kg × ${r} reps` : `+${w}kg`;
+    }
+  }
+
+  const bestRepsSetDetail = bestSetReps > 0 ? `${bestSetReps} reps` : '';
+
+  return {
+    bestSetReps,
+    totalReps,
+    bestAddedLoad,
+    bestRepsSetDetail,
+    bestAddedLoadDetail,
+  };
+}
+
+function formatLatestPerformanceSummary(
+  latestSession: ExerciseSessionHistoryEntry,
+  classification: ExerciseLoadClassification
+): string {
+  if (classification.capability === 'weighted') {
+    let bestWeight = 0;
+    let bestWeightReps = 0;
+    let bestRepsOnly = 0;
+    for (const s of latestSession.sets) {
+      if (!s.done) continue;
+      const w = parseStrictWeight(s.weight, 0.0001, 5000) ?? 0;
+      const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
+      if (w > bestWeight || (w === bestWeight && r > bestWeightReps)) {
+        bestWeight = w;
+        bestWeightReps = r;
+      }
+      if (r > bestRepsOnly) {
+        bestRepsOnly = r;
+      }
+    }
+    if (bestWeight > 0) {
+      return bestWeightReps > 0 ? `${bestWeight}kg × ${bestWeightReps}` : `${bestWeight}kg`;
+    }
+    if (bestRepsOnly > 0) {
+      return `${bestRepsOnly} reps`;
+    }
+    return `${latestSession.doneSetsCount} sets`;
+  }
+
+  const { bestSetReps, bestAddedLoad, totalReps } = summarizeSessionRepsAndLoad(latestSession.sets);
+  if (!classification.isAssisted && bestAddedLoad > 0) {
+    let repsAtBestAdded = 0;
+    for (const s of latestSession.sets) {
+      if (!s.done) continue;
+      const w = parseStrictWeight(s.weight, 0.0001, 5000) ?? 0;
+      const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
+      if (w === bestAddedLoad && r > repsAtBestAdded) {
+        repsAtBestAdded = r;
+      }
+    }
+    return repsAtBestAdded > 0
+      ? `+${bestAddedLoad}kg × ${repsAtBestAdded}`
+      : `+${bestAddedLoad}kg`;
+  }
+  if (bestSetReps > 0) {
+    return `${bestSetReps} reps best · ${totalReps} total`;
+  }
+  return `${latestSession.doneSetsCount} sets`;
+}
+
+/**
+ * Derives the searchable, filterable, deterministically sorted exercise browser model
+ * from the canonical `FitnessIndex`. Only exercises with eligible completed history are
+ * included, and latest performance always reflects the newest valid completed session.
+ */
+export function selectHistoryExerciseListModel({
+  index,
+  workoutMap,
+  filters,
+  todayStr,
+}: {
+  index: FitnessIndex;
+  workoutMap: Map<string, Workout>;
+  filters: HistoryExerciseListFilters;
+  todayStr?: string;
+}): HistoryExerciseListModel {
+  const cutoffToday = resolveTodayCutoff(todayStr ?? index.referenceTodayStr);
+  const range90 = getRollingDateRange(cutoffToday, 90);
+
+  const logById = new Map<string, SessionLog>();
+  for (const log of index.sortedLogsDescending || []) {
+    if (log.id) {
+      logById.set(log.id, log);
+    }
+  }
+
+  const allItems: HistoryExerciseListItem[] = [];
+  const musclesSet = new Set<MuscleCategory>();
+  const workoutTypesSet = new Set<string>();
+
+  index.exerciseIndex.forEach((entry) => {
+    const eligibleSessions = entry.sessions.filter(
+      (s) => s.doneSetsCount > 0 && (!s.date || s.date <= cutoffToday)
+    );
+    if (eligibleSessions.length === 0) return;
+
+    const latestCompleted = eligibleSessions[0];
+    const classification = classifyExerciseCapability(entry.resolvedExercise, entry);
+
+    const recent90LogIds = new Set<string>();
+    const exWorkoutTypes = new Set<string>();
+    let bestRepPerformance: HistoryExerciseListItem['bestRepPerformance'] = null;
+
+    // Inspect oldest -> newest so ties on peak reps preserve earliest achievement date deterministically
+    for (let i = eligibleSessions.length - 1; i >= 0; i--) {
+      const session = eligibleSessions[i];
+      if (session.date && session.date >= range90.start && session.date <= range90.end) {
+        recent90LogIds.add(session.logId);
+      }
+      const parentLog = logById.get(session.logId);
+      const wo = parentLog?.workoutId ? workoutMap.get(parentLog.workoutId) : undefined;
+      const typeKey = wo?.type || 'unresolved';
+      exWorkoutTypes.add(typeKey);
+      workoutTypesSet.add(typeKey);
+
+      const repSummary = summarizeSessionRepsAndLoad(session.sets);
+      if (
+        repSummary.bestSetReps > 0 &&
+        (!bestRepPerformance || repSummary.bestSetReps > bestRepPerformance.reps)
+      ) {
+        bestRepPerformance = {
+          reps: repSummary.bestSetReps,
+          date: session.date,
+          logId: session.logId,
+          setDetail: `${repSummary.bestSetReps} reps`,
+        };
+      }
+    }
+
+    musclesSet.add(entry.category);
+
+    allItems.push({
+      exerciseDefinitionId: entry.exerciseDefinitionId,
+      name: entry.name,
+      target: entry.resolvedExercise.target || 'General',
+      category: entry.category,
+      equipment: entry.resolvedExercise.equipment || '',
+      lastCompletedDate: latestCompleted.date,
+      completedSessionCount: eligibleSessions.length,
+      sessions90dCount: recent90LogIds.size,
+      latestPerformanceLabel: formatLatestPerformanceSummary(latestCompleted, classification),
+      classification,
+      historicalWorkoutTypes: Array.from(exWorkoutTypes),
+      weightPR: classification.capability === 'weighted' ? entry.weightPR : null,
+      e1RMPR: classification.capability === 'weighted' ? entry.e1RMPR : null,
+      bestRepPerformance,
+    });
+  });
+
+  const searchLower = filters.search.trim().toLowerCase();
+
+  const filtered = allItems.filter((item) => {
+    if (searchLower) {
+      const matchesSearch =
+        item.name.toLowerCase().includes(searchLower) ||
+        item.target.toLowerCase().includes(searchLower) ||
+        item.category.toLowerCase().includes(searchLower) ||
+        item.equipment.toLowerCase().includes(searchLower);
+      if (!matchesSearch) return false;
+    }
+
+    if (filters.muscle && filters.muscle !== 'all' && item.category !== filters.muscle) {
+      return false;
+    }
+
+    if (
+      filters.workoutType &&
+      filters.workoutType !== 'all' &&
+      !item.historicalWorkoutTypes.includes(filters.workoutType)
+    ) {
+      return false;
+    }
+
+    if (filters.frequency === '4plus' && item.sessions90dCount < 4) {
+      return false;
+    }
+    if (
+      filters.frequency === '1to3' &&
+      (item.sessions90dCount < 1 || item.sessions90dCount > 3)
+    ) {
+      return false;
+    }
+    if (filters.frequency === '0' && item.sessions90dCount !== 0) {
+      return false;
+    }
+
+    return true;
+  });
+
+  filtered.sort((a, b) => {
+    if (filters.sort === 'frequent') {
+      return (
+        b.completedSessionCount - a.completedSessionCount ||
+        b.lastCompletedDate.localeCompare(a.lastCompletedDate) ||
+        a.name.localeCompare(b.name) ||
+        a.exerciseDefinitionId.localeCompare(b.exerciseDefinitionId)
+      );
+    }
+    if (filters.sort === 'az') {
+      return (
+        a.name.localeCompare(b.name) ||
+        b.lastCompletedDate.localeCompare(a.lastCompletedDate) ||
+        a.exerciseDefinitionId.localeCompare(b.exerciseDefinitionId)
+      );
+    }
+    // Default: 'recent'
+    return (
+      b.lastCompletedDate.localeCompare(a.lastCompletedDate) ||
+      b.completedSessionCount - a.completedSessionCount ||
+      a.name.localeCompare(b.name) ||
+      a.exerciseDefinitionId.localeCompare(b.exerciseDefinitionId)
+    );
+  });
+
+  const orderedWorkoutTypes = Array.from(workoutTypesSet).sort((a, b) => {
+    if (a === 'unresolved') return 1;
+    if (b === 'unresolved') return -1;
+    return a.localeCompare(b);
+  });
+
+  return {
+    items: filtered,
+    totalExercisesCount: allItems.length,
+    availableMuscles: Array.from(musclesSet),
+    availableWorkoutTypes: orderedWorkoutTypes,
+  };
+}
+
+function computeSessionMetricValue(
+  session: ExerciseSessionHistoryEntry,
+  metric: HistoryExerciseMetric,
+  classification: ExerciseLoadClassification
+): { value: number | null; setDetail: string } {
+  const doneSets = session.sets.filter((s) => s.done);
+  if (doneSets.length === 0) {
+    return { value: null, setDetail: '' };
+  }
+
+  if (classification.capability === 'weighted') {
+    if (metric === 'e1rm') {
+      let bestE1RM = 0;
+      let bestDetail = '';
+      for (const s of doneSets) {
+        const w = parseStrictWeight(s.weight, 0.0001, 5000);
+        const r = parseStrictReps(s.reps, 1, 1000);
+        if (w !== null && r !== null) {
+          const e1rm = calculateE1RM(w, r);
+          if (e1rm > bestE1RM) {
+            bestE1RM = e1rm;
+            bestDetail = `${w}kg × ${r} reps`;
+          }
+        }
+      }
+      return bestE1RM > 0
+        ? { value: Math.round(bestE1RM * 10) / 10, setDetail: bestDetail }
+        : { value: null, setDetail: '' };
+    }
+
+    if (metric === 'maxWeight') {
+      let bestW = 0;
+      let bestR = 0;
+      for (const s of doneSets) {
+        const w = parseStrictWeight(s.weight, 0.0001, 5000);
+        if (w !== null) {
+          const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
+          if (w > bestW || (w === bestW && r > bestR)) {
+            bestW = w;
+            bestR = r;
+          }
+        }
+      }
+      return bestW > 0
+        ? {
+            value: bestW,
+            setDetail: bestR > 0 ? `${bestW}kg × ${bestR} reps` : `${bestW}kg`,
+          }
+        : { value: null, setDetail: '' };
+    }
+
+    // 'sessionVolume'
+    const vol = session.volume;
+    return vol > 0
+      ? { value: Math.round(vol * 10) / 10, setDetail: `${doneSets.length} sets · ${Math.round(vol)}kg` }
+      : { value: null, setDetail: '' };
+  }
+
+  // Bodyweight & assisted metrics
+  const { bestSetReps, totalReps, bestAddedLoad, bestRepsSetDetail, bestAddedLoadDetail } =
+    summarizeSessionRepsAndLoad(doneSets);
+
+  if (metric === 'maxAddedLoad') {
+    if (classification.isAssisted || !classification.hasMeaningfulAddedLoad || bestAddedLoad <= 0) {
+      return { value: null, setDetail: '' };
+    }
+    return { value: bestAddedLoad, setDetail: bestAddedLoadDetail };
+  }
+
+  if (metric === 'totalReps') {
+    return totalReps > 0
+      ? { value: totalReps, setDetail: `${doneSets.length} sets · ${totalReps} total reps` }
+      : { value: null, setDetail: '' };
+  }
+
+  // Default 'bestSetReps'
+  return bestSetReps > 0
+    ? { value: bestSetReps, setDetail: bestRepsSetDetail }
+    : { value: null, setDetail: '' };
+}
+
+/**
+ * Selects the full Exercise Detail model: available metrics, range-filtered chronological
+ * chart series (omitting invalid/unmeaningful zero points and excluding future dates), and
+ * the newest-first all-time session timeline.
+ */
+export function selectExerciseDetailModel({
+  index,
+  exerciseDefinitionId,
+  range,
+  requestedMetric,
+  workoutMap,
+  prEvents,
+  todayStr,
+}: {
+  index: FitnessIndex;
+  exerciseDefinitionId: string;
+  range: HistoryChartRange;
+  requestedMetric?: HistoryExerciseMetric | null;
+  workoutMap: Map<string, Workout>;
+  prEvents: PREvent[];
+  todayStr?: string;
+}): ExerciseDetailModel | null {
+  const entry = index.exerciseIndex.get(exerciseDefinitionId);
+  if (!entry) return null;
+
+  const cutoffToday = resolveTodayCutoff(todayStr ?? index.referenceTodayStr);
+  const eligibleNewestFirst = entry.sessions.filter(
+    (s) => s.doneSetsCount > 0 && (!s.date || s.date <= cutoffToday)
+  );
+  if (eligibleNewestFirst.length === 0) return null;
+
+  const classification = classifyExerciseCapability(entry.resolvedExercise, entry);
+  const availableMetrics = getAvailableMetricsForExercise(classification);
+  const fallbackMetric = getDefaultMetricForExercise(classification);
+  const activeMetric =
+    requestedMetric && availableMetrics.some((m) => m.value === requestedMetric)
+      ? requestedMetric
+      : fallbackMetric;
+  const activeMetricConfig = HISTORY_METRIC_CONFIGS[activeMetric];
+
+  const logById = new Map<string, SessionLog>();
+  for (const log of index.sortedLogsDescending || []) {
+    if (log.id) {
+      logById.set(log.id, log);
+    }
+  }
+
+  const completedDatesCount = new Map<string, number>();
+  for (const log of index.sortedLogsDescending || []) {
+    if (!isCompletedSession(log) || !log.date || log.date > cutoffToday) continue;
+    completedDatesCount.set(log.date, (completedDatesCount.get(log.date) || 0) + 1);
+  }
+
+  const exercisePREvents = (prEvents || []).filter(
+    (pr) =>
+      pr.exerciseDefinitionId === entry.exerciseDefinitionId &&
+      (!pr.date || pr.date <= cutoffToday)
+  );
+
+  const prEventsByLogId = new Map<string, PREvent[]>();
+  const legacyPRByDate = new Map<string, PREvent[]>();
+  for (const pr of exercisePREvents) {
+    if (pr.logId) {
+      const list = prEventsByLogId.get(pr.logId);
+      if (list) list.push(pr);
+      else prEventsByLogId.set(pr.logId, [pr]);
+    } else if (pr.date && completedDatesCount.get(pr.date) === 1) {
+      const list = legacyPRByDate.get(pr.date);
+      if (list) list.push(pr);
+      else legacyPRByDate.set(pr.date, [pr]);
+    }
+  }
+
+  let bestRepPerformance: ExerciseDetailModel['bestRepPerformance'] = null;
+  let bestAddedLoadPerformance: ExerciseDetailModel['bestAddedLoadPerformance'] = null;
+
+  const allTimeHistoryRows: ExerciseDetailHistoryRow[] = eligibleNewestFirst.map((session) => {
+    const parentLog = logById.get(session.logId);
+    const wo = parentLog?.workoutId ? workoutMap.get(parentLog.workoutId) : undefined;
+    const workoutName = wo?.name || 'Custom Protocol';
+    const workoutType = wo?.type || 'unresolved';
+
+    const repSummary = summarizeSessionRepsAndLoad(session.sets);
+    const { value: metricValue, setDetail: metricDetail } = computeSessionMetricValue(
+      session,
+      activeMetric,
+      classification
+    );
+
+    const matchedPRs = [
+      ...(prEventsByLogId.get(session.logId) || []),
+      ...(legacyPRByDate.get(session.date) || []),
+    ];
+
+    let prBadgeLabel: string | null = null;
+    if (classification.capability === 'weighted' && matchedPRs.length > 0) {
+      const hasWeight = matchedPRs.some((p) => p.isWeightPR);
+      const hasE1RM = matchedPRs.some((p) => p.isE1RMPR);
+      if (hasWeight && hasE1RM) prBadgeLabel = 'PR PEAK';
+      else if (hasWeight) prBadgeLabel = 'WEIGHT PR';
+      else if (hasE1RM) prBadgeLabel = 'e1RM PR';
+    }
+
+    return {
+      logId: session.logId,
+      date: session.date,
+      displayDate: formatDisplayDateShort(session.date),
+      workoutId: parentLog?.workoutId || '',
+      workoutName,
+      workoutType,
+      sets: session.sets,
+      doneSetsCount: session.doneSetsCount,
+      maxW: session.maxW,
+      maxE1RM: session.maxE1RM,
+      volume: session.volume,
+      bestSetReps: repSummary.bestSetReps,
+      totalReps: repSummary.totalReps,
+      bestAddedLoad: repSummary.bestAddedLoad,
+      bestSetDetail: metricDetail || repSummary.bestRepsSetDetail || `${session.doneSetsCount} sets`,
+      metricValue,
+      hasPR: Boolean(prBadgeLabel),
+      prBadgeLabel,
+    };
+  });
+
+  // Track best rep & added-load records chronologically (oldest -> newest so ties keep earliest date)
+  for (let i = eligibleNewestFirst.length - 1; i >= 0; i--) {
+    const session = eligibleNewestFirst[i];
+    const summary = summarizeSessionRepsAndLoad(session.sets);
+    if (
+      summary.bestSetReps > 0 &&
+      (!bestRepPerformance || summary.bestSetReps > bestRepPerformance.reps)
+    ) {
+      bestRepPerformance = {
+        reps: summary.bestSetReps,
+        date: session.date,
+        logId: session.logId,
+        setDetail: `${summary.bestSetReps} reps`,
+      };
+    }
+
+    if (
+      classification.hasMeaningfulAddedLoad &&
+      !classification.isAssisted &&
+      summary.bestAddedLoad > 0
+    ) {
+      let repsAtBest = 0;
+      for (const s of session.sets) {
+        if (!s.done) continue;
+        const w = parseStrictWeight(s.weight, 0.0001, 5000) ?? 0;
+        const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
+        if (w === summary.bestAddedLoad && r > repsAtBest) {
+          repsAtBest = r;
+        }
+      }
+      if (
+        !bestAddedLoadPerformance ||
+        summary.bestAddedLoad > bestAddedLoadPerformance.weight ||
+        (summary.bestAddedLoad === bestAddedLoadPerformance.weight &&
+          repsAtBest > bestAddedLoadPerformance.reps)
+      ) {
+        bestAddedLoadPerformance = {
+          weight: summary.bestAddedLoad,
+          reps: repsAtBest,
+          date: session.date,
+          logId: session.logId,
+          setDetail: repsAtBest > 0 ? `+${summary.bestAddedLoad}kg × ${repsAtBest} reps` : `+${summary.bestAddedLoad}kg`,
+        };
+      }
+    }
+  }
+
+  // Build chronological chart points (oldest -> newest) scoped to chart range
+  const rangeWindow =
+    range === '30d'
+      ? getRollingDateRange(cutoffToday, 30)
+      : range === '90d'
+      ? getRollingDateRange(cutoffToday, 90)
+      : null;
+
+  const chartPoints: ExerciseChartPoint[] = [];
+  for (let i = allTimeHistoryRows.length - 1; i >= 0; i--) {
+    const row = allTimeHistoryRows[i];
+    if (row.metricValue === null) continue;
+    if (rangeWindow && (row.date < rangeWindow.start || row.date > rangeWindow.end)) {
+      continue;
+    }
+
+    chartPoints.push({
+      pointKey: row.logId || `${row.date}_${i}`,
+      logId: row.logId,
+      date: row.date,
+      displayDate: row.displayDate,
+      value: row.metricValue,
+      unit: activeMetricConfig.unit,
+      metricLabel: activeMetricConfig.shortLabel,
+      setDetail: row.bestSetDetail,
+      workoutName: row.workoutName,
+      workoutType: row.workoutType,
+    });
+  }
+
+  return {
+    entry,
+    classification,
+    availableMetrics,
+    activeMetric,
+    activeMetricConfig,
+    chartPoints,
+    allTimeHistoryRows,
+    bestRepPerformance,
+    bestAddedLoadPerformance,
+  };
+}

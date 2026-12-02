@@ -134,12 +134,15 @@ export function parseDeepLinkUrl(rawUrl: string | null | undefined): DeepLinkRou
         params.get('exerciseDefinitionId') ?? params.get('exerciseId') ?? params.get('exercise')
       );
       const searchQuery = sanitizeSafeParam(params.get('searchQuery') ?? params.get('q'));
+      const rawView = sanitizeSafeParam(params.get('view'), 20)?.toLowerCase();
+      const view = rawView === 'sessions' || rawView === 'exercises' ? rawView : undefined;
 
       const target: HistoryNavigationTarget = {};
       if (validDate) target.date = validDate;
       if (logId) target.logId = logId;
       if (exerciseDefinitionId) target.exerciseDefinitionId = exerciseDefinitionId;
       if (searchQuery) target.searchQuery = searchQuery;
+      if (view) target.view = view;
 
       return {
         tab: 'history',

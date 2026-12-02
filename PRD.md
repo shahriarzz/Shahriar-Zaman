@@ -101,11 +101,11 @@ GAINLOG is navigated via a fixed bottom navigation bar (and desktop header) feat
 - **Integrated Rest Timer**: Countdown timer with presets (60s, 90s, 120s, 180s), Web Audio synthesized chimes, and native haptic feedback (`@capacitor/haptics`).
 - **Real-Time PR Detection**: Compares completed sets against pre-session canonical history, alerting the lifter to new weight and e1RM records.
 
-### 3.3 History (`src/components/HistoryView.tsx`)
-- **Chronological Log Listing**: Reverse-chronological list of all completed workouts grouped by month and date.
-- **Exercise Identity Resolution**: Resolves exercise IDs to canonical definitions via `src/utils/exerciseResolver.ts`. If an exercise was deleted, falls back gracefully to "Unknown Exercise" without crashing.
-- **Detailed Drill-Down**: Tapping any workout expands the set-by-set breakdown (set ordinal, weight lifted, reps completed, done state).
-- **Log Management**: Allows editing workout notes or deleting accidentally recorded logs (with confirmation).
+### 3.3 History (`src/components/HistoryView.tsx`, `src/components/history/HistoryExercisesView.tsx`)
+- **Dual Internal Views (`Sessions | Exercises`)**: Segmented control below the header splits History between the `Sessions` logbook (default) and the searchable `Exercises` browser/progression drilldown, preserving independent search, filters, sorting, and chart selections across tab switches via `HistoryTabState` and deep links (`?view=sessions|exercises`).
+- **Sessions View (`Monthly Training Analytics` + Collapsed Session Archive)**: Monthly analytics sits collapsed by default above the archive (`latest-month-preview`), excluding future dates and incomplete sessions while attributing unresolved routines explicitly (`Unresolved / Custom`). The session archive displays a canonical lifetime summary (`totalSessions`, `lastSessionDate`, `totalVolume`), shows the 2 newest sessions by default with a `View All (N)` toggle (showing all matches automatically when searching), labels incomplete logs `PARTIAL` with partial/recorded volume wording, and expands to session-only set details (including exercises with 0 completed sets, distinguishing `Completed` vs `Unfinished` sets) plus inline session editing/deletion.
+- **Exercises View & Progression Detail**: Searchable, AND-filterable (`Muscle Group`, historical `Workout Type`, distinct `90d Frequency`), deterministically sortable (`Recently Trained`, `Most Trained`, `A–Z`) list of trained exercises. Selecting an exercise opens a detail page with canonical lifetime records (clean rep-achievement framing for bodyweight/assisted movements without fabricated Epley e1RM or kg volume), lazy `HistoryProgressionChart` (`30D`/`90D`/`ALL`, weighted and bodyweight/assisted metrics), and a newest-first all-time session timeline jumping directly into that exact session in `Sessions`.
+- **Exercise Identity Resolution & PR Attribution**: Resolves exercise IDs via `src/utils/exerciseResolver.ts` (`Deleted or Custom Exercise` fallback without crashing) and attributes session PRs strictly by `PREvent.logId` (falling back by date only when a date has a single completed session).
 
 ### 3.4 Analytics & Intelligence (`src/components/AnalyticsView.tsx`)
 - **28-Day Training Frequency**: Visualizes workout density across rolling 4-week periods.

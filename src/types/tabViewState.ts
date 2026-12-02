@@ -1,8 +1,21 @@
+export type HistoryViewMode = 'sessions' | 'exercises';
+export type HistoryChartRange = '30d' | '90d' | 'all';
+export type HistoryExerciseMetric =
+  | 'e1rm'
+  | 'maxWeight'
+  | 'sessionVolume'
+  | 'bestSetReps'
+  | 'totalReps'
+  | 'maxAddedLoad';
+export type HistoryFrequencyFilter = 'all' | '4plus' | '1to3' | '0';
+export type HistoryExerciseSort = 'recent' | 'frequent' | 'az';
+
 export interface HistoryNavigationTarget {
   date?: string;
   logId?: string;
   exerciseDefinitionId?: string;
   searchQuery?: string;
+  view?: HistoryViewMode;
 }
 
 export type AnalyticsFocusSection = 'consistency' | 'frequency' | 'strength';
@@ -12,6 +25,17 @@ export interface HistoryTabState {
   expandedDate: string | null;
   selectedExKey: string | null;
   activeMonthTab: string | null;
+  activeView?: HistoryViewMode;
+  exerciseSearch?: string;
+  showMonthlyReports?: boolean;
+  showAllSessions?: boolean;
+  selectedExerciseId?: string | null;
+  chartRange?: HistoryChartRange;
+  chartMetric?: HistoryExerciseMetric | null;
+  muscleFilter?: string;
+  workoutTypeFilter?: string;
+  frequencyFilter?: HistoryFrequencyFilter;
+  exerciseSort?: HistoryExerciseSort;
 }
 
 export interface AnalyticsTabState {
@@ -30,7 +54,18 @@ export const DEFAULT_HISTORY_TAB_STATE: HistoryTabState = {
   search: '',
   expandedDate: null,
   selectedExKey: null,
-  activeMonthTab: null
+  activeMonthTab: null,
+  activeView: 'sessions',
+  exerciseSearch: '',
+  showMonthlyReports: false,
+  showAllSessions: false,
+  selectedExerciseId: null,
+  chartRange: '90d',
+  chartMetric: null,
+  muscleFilter: 'all',
+  workoutTypeFilter: 'all',
+  frequencyFilter: 'all',
+  exerciseSort: 'recent',
 };
 
 export const DEFAULT_ANALYTICS_TAB_STATE: AnalyticsTabState = {
@@ -39,3 +74,4 @@ export const DEFAULT_ANALYTICS_TAB_STATE: AnalyticsTabState = {
   selected1RMExerciseId: null,
   currentHeatmapMonth: new Date()
 };
+

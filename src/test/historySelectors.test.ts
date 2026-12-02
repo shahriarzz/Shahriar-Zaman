@@ -1,0 +1,570 @@
+import { describe, it, expect } from 'vitest';
+import {
+  classifyExerciseCapability,
+  compileMonthlySummaries,
+  formatWorkoutTypeLabel,
+  getAvailableMetricsForExercise,
+  getDefaultMetricForExercise,
+  getSessionPREvents,
+  partitionSessionPREvents,
+  selectExerciseDetailModel,
+  selectHistoryExerciseListModel,
+} from '../utils/historySelectors';
+import { ExerciseDefinition, SessionLog, Workout } from '../types/fitness';
+import { buildFitnessIndex } from '../utils/fitnessDerivedSelectors';
+import { calculatePREvents, PREvent } from '../utils/trainingIntelligence';
+
+const makeWorkout = (overrides: Partial<Workout> & { id: string }): Workout => ({
+  name: 'Workout',
+  badge: 'WORK',
+  type: 'push',
+  exercises: [],
+  ...overrides,
+});
+
+const makeExercise = (overrides: Partial<ExerciseDefinition> & { id: string; name: string }): ExerciseDefinition => ({
+  target: 'Chest',
+  ...overrides,
+});
+
+describe('historySelectors — Pure History & Exercise Progression Logic', () => {
+  describe('compileMonthlySummaries', () => {
+    it('excludes future dates and incomplete sessions while attributing unresolved workouts explicitly', () => {
+      const today = '2026-10-15';
+      const workouts = new Map<string, Workout>([
+        ['push-a', makeWorkout({ id: 'push-a', name: 'Push A', type: 'push' })],
+      ]);
+
+      const bench = makeExercise({ id: 'e1', name: 'Barbell Bench Press', target: 'Chest', equipment: 'Barbell' });
+      const exerciseMetaById = new Map([
+        [
+          'e1',
+          {
+            id: 'e1',
+            name: 'Barbell Bench Press',
+            target: 'Chest',
+            category: 'Chest' as const,
+            equipment: 'Barbell',
+            tags: [],
+            instructions: '',
+            isMissing: false,
+            isResolved: true,
+          },
+        ],
+      ]);
+
+      const logs: SessionLog[] = [
+        // Eligible completed known workout
+        {
+          id: 'log-1',
+          workoutId: 'push-a',
+          date: '2026-10-10',
+          complete: true,
+          durationMinutes: 45,
+          sets: {
+            [bench.id]: [{ id: 's1', weight: '100', reps: '5', done: true }],
+          },
+        },
+        // Eligible completed unresolved/deleted workout
+        {
+          id: 'log-unresolved',
+          workoutId: 'deleted-routine-id',
+          date: '2026-10-12',
+          complete: true,
+          durationMinutes: 30,
+          sets: {
+            [bench.id]: [{ id: 's2', weight: '110', reps: '5', done: true }],
+          },
+        },
+        // Incomplete session in same month -> MUST be excluded
+        {
+          id: 'log-incomplete',
+          workoutId: 'push-a',
+          date: '2026-10-13',
+          complete: false,
+          durationMinutes: 60,
+          sets: {
+            [bench.id]: [{ id: 's3', weight: '300', reps: '5', done: true }],
+          },
+        },
+        // Future session -> MUST be excluded
+        {
+          id: 'log-future',
+          workoutId: 'push-a',
+          date: '2026-10-20',
+          complete: true,
+          durationMinutes: 50,
+          sets: {
+            [bench.id]: [{ id: 's4', weight: '400', reps: '5', done: true }],
+          },
+        },
+      ];
+
+      const prEvents: PREvent[] = [
+        {
+          id: 'pr-1',
+          logId: 'log-1',
+          date: '2026-10-10',
+          monthKey: '2026-10',
+          exerciseDefinitionId: 'e1',
+          exerciseName: 'Barbell Bench Press',
+          isWeightPR: true,
+          isE1RMPR: true,
+          weight: 100,
+          reps: 5,
+          e1rm: 116.7,
+        },
+        {
+          id: 'pr-future',
+          logId: 'log-future',
+          date: '2026-10-20',
+          monthKey: '2026-10',
+          exerciseDefinitionId: 'e1',
+          exerciseName: 'Barbell Bench Press',
+          isWeightPR: true,
+          isE1RMPR: true,
+          weight: 400,
+          reps: 5,
+          e1rm: 466.7,
+        },
+      ];
+
+      const summaries = compileMonthlySummaries({
+        sortedLogs: logs,
+        workoutMap: workouts,
+        exerciseMetaById,
+        prEvents,
+        getVolumeForRange: () => 1050,
+        todayStr: today,
+      });
+
+      expect(summaries).toHaveLength(1);
+      expect(summaries[0].monthKey).toBe('2026-10');
+      expect(summaries[0].sessionsCount).toBe(2);
+      expect(summaries[0].totalDuration).toBe(75);
+      expect(summaries[0].totalVolume).toBe(1050);
+      expect(summaries[0].prCount).toBe(1);
+      expect(summaries[0].peakLifts.e1.weight).toBe(110);
+      expect(summaries[0].workoutsByType).toEqual({
+        push: 1,
+        unresolved: 1,
+      });
+      expect(formatWorkoutTypeLabel('unresolved')).toBe('Unresolved / Custom');
+    });
+  });
+
+  describe('partitionSessionPREvents & getSessionPREvents', () => {
+    it('attributes PRs by exact logId across same-date sessions and restricts legacy date fallback to single-session dates', () => {
+      const morning: SessionLog = {
+        id: 'log-morning',
+        workoutId: 'push-a',
+        date: '2026-10-10',
+        complete: true,
+        durationMinutes: 40,
+        sets: {},
+      };
+      const evening: SessionLog = {
+        id: 'log-evening',
+        workoutId: 'push-a',
+        date: '2026-10-10',
+        complete: true,
+        durationMinutes: 45,
+        sets: {},
+      };
+      const singleDay: SessionLog = {
+        id: 'log-single',
+        workoutId: 'pull-a',
+        date: '2026-10-08',
+        complete: true,
+        durationMinutes: 40,
+        sets: {},
+      };
+      const incomplete: SessionLog = {
+        id: 'log-incomplete',
+        workoutId: 'push-a',
+        date: '2026-10-09',
+        complete: false,
+        durationMinutes: 10,
+        sets: {},
+      };
+
+      const events: PREvent[] = [
+        {
+          id: 'pr-evening',
+          logId: 'log-evening',
+          date: '2026-10-10',
+          monthKey: '2026-10',
+          exerciseDefinitionId: 'e1',
+          exerciseName: 'Bench Press',
+          isWeightPR: true,
+          isE1RMPR: true,
+          weight: 120,
+          reps: 5,
+          e1rm: 140,
+        },
+        // Ambiguous legacy event (no logId on multi-session date) -> must NOT match morning or evening
+        {
+          id: 'pr-ambig',
+          date: '2026-10-10',
+          monthKey: '2026-10',
+          exerciseDefinitionId: 'e2',
+          exerciseName: 'Overhead Press',
+          isWeightPR: true,
+          isE1RMPR: false,
+          weight: 70,
+          reps: 5,
+          e1rm: 81.7,
+        },
+        // Unambiguous legacy event on single-completed-session date -> matches log-single
+        {
+          id: 'pr-single',
+          date: '2026-10-08',
+          monthKey: '2026-10',
+          exerciseDefinitionId: 'e3',
+          exerciseName: 'Barbell Row',
+          isWeightPR: true,
+          isE1RMPR: true,
+          weight: 100,
+          reps: 6,
+          e1rm: 120,
+        },
+      ];
+
+      const partitioned = partitionSessionPREvents(events, [morning, evening, singleDay, incomplete]);
+
+      expect(getSessionPREvents(partitioned, morning)).toEqual([]);
+      expect(getSessionPREvents(partitioned, evening)).toHaveLength(1);
+      expect(getSessionPREvents(partitioned, evening)[0].logId).toBe('log-evening');
+      expect(getSessionPREvents(partitioned, singleDay)).toHaveLength(1);
+      expect(getSessionPREvents(partitioned, singleDay)[0].exerciseDefinitionId).toBe('e3');
+      expect(getSessionPREvents(partitioned, incomplete)).toEqual([]);
+    });
+  });
+
+  describe('classifyExerciseCapability & metric gating', () => {
+    it('never classifies externally loaded barbell lifts as bodyweight even when logged with 0 weight', () => {
+      const benchMeta = {
+        id: 'e1',
+        name: 'Barbell Bench Press',
+        target: 'Chest',
+        category: 'Chest' as const,
+        equipment: 'Barbell',
+        tags: ['compound'],
+        isMissing: false,
+        isResolved: true,
+      };
+      const cls = classifyExerciseCapability(benchMeta);
+      expect(cls.capability).toBe('weighted');
+      expect(getDefaultMetricForExercise(cls)).toBe('e1rm');
+      expect(getAvailableMetricsForExercise(cls).map((m) => m.value)).toEqual([
+        'e1rm',
+        'maxWeight',
+        'sessionVolume',
+      ]);
+    });
+
+    it('classifies pure bodyweight and assisted movements conservatively without fake e1RM or volume', () => {
+      const bwPullup = makeExercise({
+        id: 'bw-1',
+        name: 'Pull-Ups',
+        target: 'Lats',
+        equipment: 'Bodyweight',
+      });
+      const assistedDip = makeExercise({
+        id: 'as-1',
+        name: 'Assisted Dip Machine',
+        target: 'Chest',
+        equipment: 'Machine',
+      });
+      const weightedPullup = makeExercise({
+        id: 'wp-1',
+        name: 'Weighted Pull-Up',
+        target: 'Lats',
+      });
+
+      const logs: Record<string, SessionLog> = {
+        l1: {
+          id: 'l1',
+          workoutId: 'pull-a',
+          date: '2026-10-10',
+          complete: true,
+          durationMinutes: 45,
+          sets: {
+            'bw-1': [{ id: 's1', weight: '', reps: '12', done: true }],
+            'as-1': [{ id: 's2', weight: '25', reps: '10', done: true }],
+            'wp-1': [{ id: 's3', weight: '15', reps: '8', done: true }],
+          },
+        },
+      };
+      const defsMap = new Map<string, ExerciseDefinition>([
+        [bwPullup.id, bwPullup],
+        [assistedDip.id, assistedDip],
+        [weightedPullup.id, weightedPullup],
+      ]);
+
+      const index = buildFitnessIndex(logs, defsMap, '2026-10-15');
+
+      const bwClass = classifyExerciseCapability(
+        index.exerciseIndex.get('bw-1')!.resolvedExercise,
+        index.exerciseIndex.get('bw-1')!
+      );
+      expect(bwClass.capability).toBe('bodyweight_assisted');
+      expect(bwClass.isBodyweight).toBe(true);
+      expect(bwClass.hasMeaningfulAddedLoad).toBe(false);
+      expect(getAvailableMetricsForExercise(bwClass).map((m) => m.value)).toEqual([
+        'bestSetReps',
+        'totalReps',
+      ]);
+
+      const assistedClass = classifyExerciseCapability(
+        index.exerciseIndex.get('as-1')!.resolvedExercise,
+        index.exerciseIndex.get('as-1')!
+      );
+      expect(assistedClass.capability).toBe('bodyweight_assisted');
+      expect(assistedClass.isAssisted).toBe(true);
+      expect(assistedClass.hasMeaningfulAddedLoad).toBe(false);
+      expect(getAvailableMetricsForExercise(assistedClass).map((m) => m.value)).toEqual([
+        'bestSetReps',
+        'totalReps',
+      ]);
+
+      const weightedPullupClass = classifyExerciseCapability(
+        index.exerciseIndex.get('wp-1')!.resolvedExercise,
+        index.exerciseIndex.get('wp-1')!
+      );
+      expect(weightedPullupClass.capability).toBe('bodyweight_assisted');
+      expect(weightedPullupClass.isBodyweight).toBe(true);
+      expect(weightedPullupClass.isAssisted).toBe(false);
+      expect(weightedPullupClass.hasMeaningfulAddedLoad).toBe(true);
+      expect(getDefaultMetricForExercise(weightedPullupClass)).toBe('bestSetReps');
+      expect(getAvailableMetricsForExercise(weightedPullupClass).map((m) => m.value)).toEqual([
+        'bestSetReps',
+        'totalReps',
+        'maxAddedLoad',
+      ]);
+    });
+  });
+
+  describe('selectHistoryExerciseListModel & selectExerciseDetailModel', () => {
+    const today = '2026-10-15';
+    const bench = makeExercise({ id: 'bench', name: 'Barbell Bench Press', target: 'Chest', equipment: 'Barbell' });
+    const row = makeExercise({ id: 'row', name: 'Chest-Supported Row', target: 'Back', equipment: 'Machine' });
+    const pullup = makeExercise({ id: 'pullup', name: 'Pull-Ups', target: 'Lats', equipment: 'Bodyweight' });
+    const skippedOnly = makeExercise({ id: 'skipped', name: 'Cable Fly', target: 'Chest', equipment: 'Cable' });
+
+    const defsMap = new Map<string, ExerciseDefinition>([
+      [bench.id, bench],
+      [row.id, row],
+      [pullup.id, pullup],
+      [skippedOnly.id, skippedOnly],
+    ]);
+
+    const workoutMap = new Map<string, Workout>([
+      ['w-push', makeWorkout({ id: 'w-push', name: 'Push A', type: 'push' })],
+      ['w-pull', makeWorkout({ id: 'w-pull', name: 'Pull A', type: 'pull' })],
+      ['w-upper', makeWorkout({ id: 'w-upper', name: 'Upper Custom', type: 'upper' })],
+    ]);
+
+    // Bench appears in 2 same-day logs + 2 earlier 90d logs = 4 distinct logIds within 90d!
+    const logs: Record<string, SessionLog> = {
+      'b-old': {
+        id: 'b-old',
+        workoutId: 'w-push',
+        date: '2026-05-01', // outside 90d window relative to 2026-10-15
+        complete: true,
+        durationMinutes: 40,
+        sets: { bench: [{ id: 's1', weight: '80', reps: '8', done: true }] },
+      },
+      'b-1': {
+        id: 'b-1',
+        workoutId: 'w-push',
+        date: '2026-09-01',
+        complete: true,
+        durationMinutes: 40,
+        sets: {
+          bench: [{ id: 's2', weight: '90', reps: '5', done: true }],
+          skipped: [{ id: 'sk1', weight: '20', reps: '12', done: false }], // 0 done sets
+        },
+      },
+      'b-2': {
+        id: 'b-2',
+        workoutId: 'w-push',
+        date: '2026-10-01',
+        complete: true,
+        durationMinutes: 40,
+        sets: { bench: [{ id: 's3', weight: '95', reps: '5', done: true }] },
+      },
+      'b-am': {
+        id: 'b-am',
+        workoutId: 'w-push',
+        date: '2026-10-10',
+        complete: true,
+        durationMinutes: 35,
+        sets: { bench: [{ id: 's4', weight: '100', reps: '5', done: true }] },
+      },
+      'b-pm': {
+        id: 'b-pm',
+        workoutId: 'w-upper',
+        date: '2026-10-10',
+        complete: true,
+        durationMinutes: 35,
+        sets: {
+          bench: [{ id: 's5', weight: '105', reps: '5', done: true }],
+          pullup: [{ id: 'p1', weight: '', reps: '14', done: true }],
+        },
+      },
+      // Incomplete attempt more recent than b-pm -> must NOT override latest completed performance
+      'b-incomplete': {
+        id: 'b-incomplete',
+        workoutId: 'w-push',
+        date: '2026-10-14',
+        complete: false,
+        durationMinutes: 15,
+        sets: { bench: [{ id: 's6', weight: '220', reps: '5', done: true }] },
+      },
+      // Old outside-90d pull exercise (0 sessions in 90d)
+      'r-old': {
+        id: 'r-old',
+        workoutId: 'w-pull',
+        date: '2026-04-01',
+        complete: true,
+        durationMinutes: 40,
+        sets: { row: [{ id: 'r1', weight: '70', reps: '10', done: true }] },
+      },
+    };
+
+    const index = buildFitnessIndex(logs, defsMap, today);
+    const prEvents = calculatePREvents(index, today);
+
+    it('omits exercises with 0 completed sets, counts distinct completed logIds in 90d, and applies AND filters + deterministic sorts', () => {
+      const base = selectHistoryExerciseListModel({
+        index,
+        workoutMap,
+        filters: { search: '', muscle: 'all', workoutType: 'all', frequency: 'all', sort: 'recent' },
+        todayStr: today,
+      });
+
+      expect(base.totalExercisesCount).toBe(3);
+      expect(base.items.some((i) => i.exerciseDefinitionId === 'skipped')).toBe(false);
+      expect(base.items.find((i) => i.exerciseDefinitionId === 'bench')?.latestPerformanceLabel).toBe('105kg × 5');
+      expect(base.items.find((i) => i.exerciseDefinitionId === 'bench')?.sessions90dCount).toBe(4);
+      expect(base.items.find((i) => i.exerciseDefinitionId === 'row')?.sessions90dCount).toBe(0);
+
+      // Muscle filter uses Chest -> includes bench only
+      const chestOnly = selectHistoryExerciseListModel({
+        index,
+        workoutMap,
+        filters: { search: '', muscle: 'Chest', workoutType: 'all', frequency: 'all', sort: 'recent' },
+        todayStr: today,
+      });
+      expect(chestOnly.items.map((i) => i.exerciseDefinitionId)).toEqual(['bench']);
+
+      // Workout type uses historical completed sessions ONLY ('upper' includes bench + pullup; 'pull' includes row only)
+      const upperOnly = selectHistoryExerciseListModel({
+        index,
+        workoutMap,
+        filters: { search: '', muscle: 'all', workoutType: 'upper', frequency: 'all', sort: 'az' },
+        todayStr: today,
+      });
+      expect(upperOnly.items.map((i) => i.exerciseDefinitionId)).toEqual(['bench', 'pullup']);
+
+      // Combined AND filtering: 4plus + Chest
+      const freq4Plus = selectHistoryExerciseListModel({
+        index,
+        workoutMap,
+        filters: { search: '', muscle: 'Chest', workoutType: 'all', frequency: '4plus', sort: 'frequent' },
+        todayStr: today,
+      });
+      expect(freq4Plus.items.map((i) => i.exerciseDefinitionId)).toEqual(['bench']);
+
+      // 0 frequency over 90d -> row only
+      const freqZero = selectHistoryExerciseListModel({
+        index,
+        workoutMap,
+        filters: { search: '', muscle: 'all', workoutType: 'all', frequency: '0', sort: 'recent' },
+        todayStr: today,
+      });
+      expect(freqZero.items.map((i) => i.exerciseDefinitionId)).toEqual(['row']);
+    });
+
+    it('preserves multi same-date chart points via unique pointKey while scoping chartRange and keeping all-time history unfiltered', () => {
+      const detail30d = selectExerciseDetailModel({
+        index,
+        exerciseDefinitionId: 'bench',
+        range: '30d',
+        requestedMetric: 'maxWeight',
+        workoutMap,
+        prEvents,
+        todayStr: today,
+      });
+
+      expect(detail30d).not.toBeNull();
+      // 30d window relative to 2026-10-15 covers 2026-09-16..2026-10-15 -> b-2, b-am, b-pm (two on 2026-10-10!)
+      expect(detail30d!.chartPoints.map((p) => p.logId)).toEqual(['b-2', 'b-am', 'b-pm']);
+      expect(detail30d!.chartPoints.map((p) => p.pointKey)).toEqual(['b-2', 'b-am', 'b-pm']);
+      expect(detail30d!.chartPoints.map((p) => p.value)).toEqual([95, 100, 105]);
+
+      // All-time timeline remains unfiltered & newest-first (includes b-1 and b-old as well)
+      expect(detail30d!.allTimeHistoryRows.map((r) => r.logId)).toEqual([
+        'b-pm',
+        'b-am',
+        'b-2',
+        'b-1',
+        'b-old',
+      ]);
+      // PR belongs strictly to b-pm, NOT b-am on same date
+      expect(detail30d!.allTimeHistoryRows.find((r) => r.logId === 'b-pm')?.prBadgeLabel).toBe('PR PEAK');
+      expect(detail30d!.allTimeHistoryRows.find((r) => r.logId === 'b-am')?.prBadgeLabel).toBe('PR PEAK'); // Note: b-am beat b-2 before b-pm beat b-am!
+    });
+
+    it('handles bodyweight detail metrics cleanly and skips invalid 0-weight points on weighted lifts', () => {
+      const pullupDetail = selectExerciseDetailModel({
+        index,
+        exerciseDefinitionId: 'pullup',
+        range: 'all',
+        workoutMap,
+        prEvents,
+        todayStr: today,
+      });
+
+      expect(pullupDetail).not.toBeNull();
+      expect(pullupDetail!.classification.capability).toBe('bodyweight_assisted');
+      expect(pullupDetail!.activeMetric).toBe('bestSetReps');
+      expect(pullupDetail!.bestRepPerformance?.reps).toBe(14);
+      expect(pullupDetail!.chartPoints.map((p) => p.value)).toEqual([14]);
+      expect(pullupDetail!.allTimeHistoryRows[0].hasPR).toBe(false);
+
+      // Weighted lift with one rep-only completed set should skip invalid 0-kg e1rm chart point
+      const weightedZeroLogs: Record<string, SessionLog> = {
+        'wz-1': {
+          id: 'wz-1',
+          workoutId: 'w-push',
+          date: '2026-10-11',
+          complete: true,
+          durationMinutes: 20,
+          sets: { bench: [{ id: 's1', weight: '0', reps: '12', done: true }] },
+        },
+        'wz-2': {
+          id: 'wz-2',
+          workoutId: 'w-push',
+          date: '2026-10-12',
+          complete: true,
+          durationMinutes: 20,
+          sets: { bench: [{ id: 's2', weight: '100', reps: '5', done: true }] },
+        },
+      };
+      const wzIndex = buildFitnessIndex(weightedZeroLogs, defsMap, today);
+      const wzDetail = selectExerciseDetailModel({
+        index: wzIndex,
+        exerciseDefinitionId: 'bench',
+        range: 'all',
+        requestedMetric: 'e1rm',
+        workoutMap,
+        prEvents: [],
+        todayStr: today,
+      });
+      expect(wzDetail!.chartPoints.map((p) => p.logId)).toEqual(['wz-2']);
+      expect(wzDetail!.allTimeHistoryRows.map((r) => r.logId)).toEqual(['wz-2', 'wz-1']);
+    });
+  });
+});

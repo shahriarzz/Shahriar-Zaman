@@ -752,23 +752,25 @@ describe('Targeted UI Refinement Regression Suite', () => {
         );
       });
 
-      const sessionToggle = Array.from(container.querySelectorAll('button')).find((b) =>
-        b.getAttribute('aria-controls')?.startsWith('history-session-panel-')
-      );
-      expect(sessionToggle).toBeTruthy();
-      act(() => {
-        sessionToggle!.click();
-      });
-
-      // Progression chart is not mounted until the exercise panel is expanded
+      // Progression chart is not mounted in default Sessions view
       expect(container.querySelector('.recharts-line-curve')).toBeNull();
 
-      const exToggle = Array.from(container.querySelectorAll('button')).find((b) =>
-        b.getAttribute('aria-controls')?.startsWith('history-ex-panel-')
+      // Switch to Exercises tab in History
+      const exercisesTabBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.trim() === 'Exercises'
       );
-      expect(exToggle).toBeTruthy();
+      expect(exercisesTabBtn).toBeTruthy();
+      act(() => {
+        exercisesTabBtn!.click();
+      });
+
+      // Progression chart is still not mounted until an exercise is selected
+      expect(container.querySelector('.recharts-line-curve')).toBeNull();
+
+      const exRowBtn = container.querySelector('[data-history-exercise-item]') as HTMLButtonElement;
+      expect(exRowBtn).toBeTruthy();
       await act(async () => {
-        exToggle!.click();
+        exRowBtn.click();
         await import('../components/HistoryProgressionChart');
         await Promise.resolve();
       });
@@ -776,7 +778,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
       const lineCurve = container.querySelector('.recharts-line-curve');
       expect(lineCurve?.getAttribute('stroke')).toBe(CHART_THEME.indigo);
 
-      const lineChartWrapper = container.querySelector('[role="img"][aria-label*="Weight progression line chart"]');
+      const lineChartWrapper = container.querySelector('[role="img"][aria-label*="progression line chart"]');
       expect(lineChartWrapper).toBeTruthy();
     });
 

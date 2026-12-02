@@ -21,6 +21,7 @@ import {
 } from '../utils/fitnessHelpers';
 import { resolveCalendarDayStatus } from '../utils/calendarHelpers';
 import { SetLog, Exercise } from '../types/fitness';
+import { HistoryNavigationTarget } from '../types/tabViewState';
 import { haptics } from '../utils/haptics';
 import { useCalendarGrid } from '../hooks/useCalendarGrid';
 import { cn } from '../lib/utils';
@@ -47,7 +48,7 @@ import {
 } from './ui';
 
 interface CalendarProps {
-  onNavigateToHistory?: (dateStr?: string) => void;
+  onNavigateToHistory?: (target?: string | HistoryNavigationTarget) => void;
   onStartWorkout?: (workoutId: string) => void;
 }
 
@@ -729,7 +730,11 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                         rightIcon={<ArrowRight size={14} className="text-zinc-400" />}
                         onClick={() => {
                           haptics.selection();
-                          onNavigateToHistory(selectedLog.id || selectedDateStr || undefined);
+                          onNavigateToHistory(
+                            selectedLog
+                              ? { date: selectedDateStr || selectedLog.date, logId: selectedLog.id }
+                              : (selectedDateStr || undefined)
+                          );
                         }}
                         className={cn("mt-2", CONTROL_HEIGHT.touchTarget, "sm:min-h-[40px] sm:min-w-0")}
                       >
