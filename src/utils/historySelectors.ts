@@ -114,19 +114,11 @@ export interface HistoryExerciseListItem {
   category: MuscleCategory;
   equipment: string;
   lastCompletedDate: string;
+  lastCompletedDisplayDate: string;
   completedSessionCount: number;
   sessions90dCount: number;
   latestPerformanceLabel: string;
-  classification: ExerciseLoadClassification;
   historicalWorkoutTypes: string[];
-  weightPR: WeightPRRecord | null;
-  e1RMPR: E1RMPRRecord | null;
-  bestRepPerformance: {
-    reps: number;
-    date: string;
-    logId: string;
-    setDetail: string;
-  } | null;
 }
 
 export interface HistoryExerciseListModel {
@@ -201,6 +193,11 @@ function resolveTodayCutoff(todayStr?: string): string {
   }
   return dk();
 }
+
+const EXERCISE_NAME_COLLATOR = new Intl.Collator(undefined, {
+  sensitivity: 'base',
+  numeric: true,
+});
 
 function formatDisplayDateShort(dateStr: string): string {
   if (!dateStr) return '';
@@ -393,6 +390,47 @@ export function partitionSessionPREvents(
   };
 }
 
+function isEquivalentPREvent(exactEvent: PREvent, legacyEvent: PREvent): boolean {
+  if (exactEvent.exerciseDefinitionId !== legacyEvent.exerciseDefinitionId) {
+    return false;
+  }
+
+  const sameE1RM = Math.round(exactEvent.e1rm * 100) === Math.round(legacyEvent.e1rm * 100);
+  const sameSet =
+    exactEvent.weight === legacyEvent.weight &&
+    exactEvent.reps === legacyEvent.reps &&
+    sameE1RM;
+
+  if (
+    sameSet &&
+    (!legacyEvent.isWeightPR || exactEvent.isWeightPR) &&
+    (!legacyEvent.isE1RMPR || exactEvent.isE1RMPR)
+  ) {
+    return true;
+  }
+
+  if (
+    legacyEvent.isWeightPR &&
+    !legacyEvent.isE1RMPR &&
+    exactEvent.isWeightPR &&
+    exactEvent.weight === legacyEvent.weight &&
+    exactEvent.reps === legacyEvent.reps
+  ) {
+    return true;
+  }
+
+  if (
+    legacyEvent.isE1RMPR &&
+    !legacyEvent.isWeightPR &&
+    exactEvent.isE1RMPR &&
+    sameE1RM
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 export function getSessionPREvents(
   partitioned: PartitionedPREvents,
   session: Pick<SessionLog, 'id' | 'date' | 'complete'>
@@ -407,7 +445,7 @@ export function getSessionPREvents(
   if (legacy.length === 0) return exact;
 
   const seenIds = new Set<string>();
-  const exactExerciseIds = new Set<string>();
+  const exactByExercise = new Map<string, PREvent[]>();
   const merged: PREvent[] = [];
 
   for (const pr of exact) {
@@ -416,14 +454,21 @@ export function getSessionPREvents(
       seenIds.add(pr.id);
     }
     if (pr.exerciseDefinitionId) {
-      exactExerciseIds.add(pr.exerciseDefinitionId);
+      const list = exactByExercise.get(pr.exerciseDefinitionId);
+      if (list) list.push(pr);
+      else exactByExercise.set(pr.exerciseDefinitionId, [pr]);
     }
     merged.push(pr);
   }
 
   for (const pr of legacy) {
     if (pr.id && seenIds.has(pr.id)) continue;
-    if (pr.exerciseDefinitionId && exactExerciseIds.has(pr.exerciseDefinitionId)) continue;
+    const exactMatches = pr.exerciseDefinitionId
+      ? exactByExercise.get(pr.exerciseDefinitionId)
+      : undefined;
+    if (exactMatches && exactMatches.some((exactEvent) => isEquivalentPREvent(exactEvent, pr))) {
+      continue;
+    }
     if (pr.id) seenIds.add(pr.id);
     merged.push(pr);
   }
@@ -639,8 +684,6 @@ export function selectHistoryExerciseListModel({
   todayStr?: string;
 }): HistoryExerciseListModel {
   const cutoffToday = resolveTodayCutoff(todayStr ?? index.referenceTodayStr);
-  const indexCutoff = index.referenceTodayStr ? resolveTodayCutoff(index.referenceTodayStr) : cutoffToday;
-  const usesCustomCutoff = cutoffToday !== indexCutoff;
   const range90 = getRollingDateRange(cutoffToday, 90);
 
   const logById = buildLogByIdMap(index.sortedLogsDescending);
@@ -660,14 +703,8 @@ export function selectHistoryExerciseListModel({
 
     const recent90LogIds = new Set<string>();
     const exWorkoutTypes = new Set<string>();
-    let bestRepPerformance: HistoryExerciseListItem['bestRepPerformance'] = null;
-    let weightPR: WeightPRRecord | null =
-      !usesCustomCutoff && classification.capability === 'weighted' ? entry.weightPR : null;
-    let e1RMPR: E1RMPRRecord | null =
-      !usesCustomCutoff && classification.capability === 'weighted' ? entry.e1RMPR : null;
 
-    // Inspect oldest -> newest so ties preserve deterministic achievement ordering
-    for (let i = eligibleSessions.length - 1; i >= 0; i--) {
+    for (let i = 0; i < eligibleSessions.length; i++) {
       const session = eligibleSessions[i];
       if (session.date && session.date >= range90.start && session.date <= range90.end) {
         recent90LogIds.add(session.logId || `${session.date}_${i}`);
@@ -677,57 +714,6 @@ export function selectHistoryExerciseListModel({
       const typeKey = wo?.type || 'unresolved';
       exWorkoutTypes.add(typeKey);
       workoutTypesSet.add(typeKey);
-
-      const repSummary = summarizeSessionRepsAndLoad(session.sets);
-      if (
-        repSummary.bestSetReps > 0 &&
-        (!bestRepPerformance || repSummary.bestSetReps > bestRepPerformance.reps)
-      ) {
-        bestRepPerformance = {
-          reps: repSummary.bestSetReps,
-          date: session.date,
-          logId: session.logId,
-          setDetail: `${repSummary.bestSetReps} reps`,
-        };
-      }
-
-      if (usesCustomCutoff && classification.capability === 'weighted') {
-        for (const s of session.sets) {
-          if (!s.done) continue;
-          const w = parseStrictWeight(s.weight, 0.0001, 5000);
-          if (w === null) continue;
-          const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
-
-          if (!weightPR || w > weightPR.weight || (w === weightPR.weight && r > weightPR.reps)) {
-            weightPR = {
-              exerciseDefinitionId: entry.exerciseDefinitionId,
-              exerciseName: entry.name,
-              weight: w,
-              reps: r,
-              date: session.date,
-              logId: session.logId,
-              category: entry.category,
-            };
-          }
-
-          if (r > 0) {
-            const epley = calculateE1RM(w, r);
-            if (!e1RMPR || epley > e1RMPR.maxEpley) {
-              e1RMPR = {
-                exerciseDefinitionId: entry.exerciseDefinitionId,
-                exerciseName: entry.name,
-                maxEpley: epley,
-                weight: w,
-                reps: r,
-                date: session.date,
-                logId: session.logId,
-                setDetail: `${w}kg × ${r} reps`,
-                category: entry.category,
-              };
-            }
-          }
-        }
-      }
     }
 
     musclesSet.add(entry.category);
@@ -739,14 +725,11 @@ export function selectHistoryExerciseListModel({
       category: entry.category,
       equipment: entry.resolvedExercise.equipment || '',
       lastCompletedDate: latestCompleted.date,
+      lastCompletedDisplayDate: formatDisplayDateShort(latestCompleted.date),
       completedSessionCount: eligibleSessions.length,
       sessions90dCount: recent90LogIds.size,
       latestPerformanceLabel: formatLatestPerformanceSummary(latestCompleted, classification),
-      classification,
       historicalWorkoutTypes: Array.from(exWorkoutTypes),
-      weightPR,
-      e1RMPR,
-      bestRepPerformance,
     });
   });
 
@@ -795,22 +778,20 @@ export function selectHistoryExerciseListModel({
       return (
         b.completedSessionCount - a.completedSessionCount ||
         b.lastCompletedDate.localeCompare(a.lastCompletedDate) ||
-        a.name.localeCompare(b.name) ||
+        EXERCISE_NAME_COLLATOR.compare(a.name, b.name) ||
         a.exerciseDefinitionId.localeCompare(b.exerciseDefinitionId)
       );
     }
     if (filters.sort === 'az') {
       return (
-        a.name.localeCompare(b.name) ||
-        b.lastCompletedDate.localeCompare(a.lastCompletedDate) ||
+        EXERCISE_NAME_COLLATOR.compare(a.name, b.name) ||
         a.exerciseDefinitionId.localeCompare(b.exerciseDefinitionId)
       );
     }
     // Default: 'recent'
     return (
       b.lastCompletedDate.localeCompare(a.lastCompletedDate) ||
-      b.completedSessionCount - a.completedSessionCount ||
-      a.name.localeCompare(b.name) ||
+      EXERCISE_NAME_COLLATOR.compare(a.name, b.name) ||
       a.exerciseDefinitionId.localeCompare(b.exerciseDefinitionId)
     );
   });

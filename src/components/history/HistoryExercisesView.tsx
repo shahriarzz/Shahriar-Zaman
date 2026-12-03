@@ -13,6 +13,7 @@ import {
 import {
   Badge,
   Button,
+  DropdownSelect,
   EmptyState,
   Grid,
   Input,
@@ -57,6 +58,7 @@ interface HistoryExercisesViewProps {
   index: FitnessIndex;
   workoutMap: Map<string, Workout>;
   prEvents: PREvent[];
+  loading?: boolean;
   todayStr?: string;
   exerciseSearch: string;
   onExerciseSearchChange: (value: string) => void;
@@ -95,6 +97,7 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
   index,
   workoutMap,
   prEvents,
+  loading = false,
   todayStr,
   exerciseSearch,
   onExerciseSearchChange,
@@ -184,15 +187,32 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
               Back to Exercises
             </Button>
           </div>
-          <EmptyState
-            icon={Dumbbell}
-            title="No Completed History Found"
-            description="This exercise does not have any completed workout sets recorded yet."
-            action={{
-              label: 'Return to Exercise Browser',
-              onClick: () => onSelectExercise(null),
-            }}
-          />
+          {loading ? (
+            <div
+              data-testid="history-exercise-detail-loading"
+              role="status"
+              aria-busy="true"
+              className={cn(
+                "border p-6 flex flex-col items-center justify-center gap-3 text-center min-h-[140px]",
+                SURFACE.recessed,
+                BORDER.subtle,
+                RADIUS.card
+              )}
+            >
+              <div className="w-5 h-5 border-2 border-zinc-800 border-t-orange-500 rounded-full motion-safe:animate-spin [animation-duration:1s]" />
+              <p className={TYPOGRAPHY.bodySecondary}>Loading exercise progression…</p>
+            </div>
+          ) : (
+            <EmptyState
+              icon={Dumbbell}
+              title="No Completed History Found"
+              description="This exercise does not have any completed workout sets recorded yet."
+              action={{
+                label: 'Return to Exercise Browser',
+                onClick: () => onSelectExercise(null),
+              }}
+            />
+          )}
         </Stack>
       );
     }
@@ -559,109 +579,74 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
             <label htmlFor={muscleSelectId} className={TYPOGRAPHY.label}>
               Muscle Group
             </label>
-            <select
+            <DropdownSelect
               id={muscleSelectId}
-              aria-label="Filter by muscle group"
+              ariaLabel="Filter by muscle group"
               value={muscleFilter}
-              onChange={(e) => {
+              onChange={(val) => {
                 haptics.selection();
-                onMuscleFilterChange(e.target.value);
+                onMuscleFilterChange(val);
               }}
-              className={cn(
-                "w-full font-mono text-xs text-white outline-none px-3 border",
-                SURFACE.subtle,
-                BORDER.standard,
-                RADIUS.button,
-                CONTROL_HEIGHT.touchTarget,
-                "sm:min-h-[40px] sm:h-10",
-                FOCUS.ring
-              )}
-            >
-              <option value="all" className="bg-zinc-950 text-white">
-                All Muscles
-              </option>
-              {MUSCLE_CATEGORIES.filter(
-                (cat) => listModel.availableMuscles.includes(cat) || muscleFilter === cat
-              ).map((cat) => (
-                <option key={cat} value={cat} className="bg-zinc-950 text-white">
-                  {cat}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: 'all', label: 'All Muscles' },
+                ...MUSCLE_CATEGORIES.filter(
+                  (cat) => listModel.availableMuscles.includes(cat) || muscleFilter === cat
+                ).map((cat) => ({ value: cat, label: cat })),
+              ]}
+            />
           </div>
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor={workoutTypeSelectId} className={TYPOGRAPHY.label}>
               Workout Type
             </label>
-            <select
+            <DropdownSelect
               id={workoutTypeSelectId}
-              aria-label="Filter by workout type"
+              ariaLabel="Filter by workout type"
               value={workoutTypeFilter}
-              onChange={(e) => {
+              onChange={(val) => {
                 haptics.selection();
-                onWorkoutTypeFilterChange(e.target.value);
+                onWorkoutTypeFilterChange(val);
               }}
-              className={cn(
-                "w-full font-mono text-xs text-white outline-none px-3 border",
-                SURFACE.subtle,
-                BORDER.standard,
-                RADIUS.button,
-                CONTROL_HEIGHT.touchTarget,
-                "sm:min-h-[40px] sm:h-10",
-                FOCUS.ring
-              )}
-            >
-              <option value="all" className="bg-zinc-950 text-white">
-                All Workout Types
-              </option>
-              {(workoutTypeFilter !== 'all' &&
-              !listModel.availableWorkoutTypes.includes(workoutTypeFilter)
-                ? [...listModel.availableWorkoutTypes, workoutTypeFilter]
-                : listModel.availableWorkoutTypes
-              ).map((wt) => (
-                <option key={wt} value={wt} className="bg-zinc-950 text-white capitalize">
-                  {formatWorkoutTypeLabel(wt)}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: 'all', label: 'All Workout Types' },
+                ...(workoutTypeFilter !== 'all' &&
+                !listModel.availableWorkoutTypes.includes(workoutTypeFilter)
+                  ? [...listModel.availableWorkoutTypes, workoutTypeFilter]
+                  : listModel.availableWorkoutTypes
+                ).map((wt) => {
+                  const formatted = formatWorkoutTypeLabel(wt);
+                  return {
+                    value: wt,
+                    label:
+                      wt === 'unresolved'
+                        ? formatted
+                        : `${formatted.charAt(0).toUpperCase()}${formatted.slice(1)}`,
+                  };
+                }),
+              ]}
+            />
           </div>
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor={frequencySelectId} className={TYPOGRAPHY.label}>
               90-Day Frequency
             </label>
-            <select
+            <DropdownSelect
               id={frequencySelectId}
-              aria-label="Filter by 90-day frequency"
+              ariaLabel="Filter by 90-day frequency"
               value={frequencyFilter}
-              onChange={(e) => {
+              onChange={(val) => {
                 haptics.selection();
-                onFrequencyFilterChange(e.target.value as HistoryFrequencyFilter);
+                onFrequencyFilterChange(val as HistoryFrequencyFilter);
               }}
-              className={cn(
-                "w-full font-mono text-xs text-white outline-none px-3 border",
-                SURFACE.subtle,
-                BORDER.standard,
-                RADIUS.button,
-                CONTROL_HEIGHT.touchTarget,
-                "sm:min-h-[40px] sm:h-10",
-                FOCUS.ring
-              )}
-            >
-              <option value="all" className="bg-zinc-950 text-white">
-                All Frequencies (90d)
-              </option>
-              <option value="4plus" className="bg-zinc-950 text-white">
-                4+ sessions
-              </option>
-              <option value="1to3" className="bg-zinc-950 text-white">
-                1–3 sessions
-              </option>
-              <option value="0" className="bg-zinc-950 text-white">
-                No sessions (90d)
-              </option>
-            </select>
+              options={[
+                { value: 'all', label: 'All Frequencies (90d)' },
+                { value: '4plus', label: '4+ sessions' },
+                { value: '1to3', label: '1–3 sessions' },
+                { value: '0', label: 'No sessions (90d)' },
+              ]}
+            />
           </div>
         </Grid>
 
@@ -703,11 +688,28 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
 
       {/* Exercise Results */}
       {listModel.totalExercisesCount === 0 ? (
-        <EmptyState
-          icon={Dumbbell}
-          title="No Completed Exercises Yet"
-          description="Finish a workout with completed sets to unlock searchable per-exercise progression charts and records."
-        />
+        loading ? (
+          <div
+            data-testid="history-exercises-loading"
+            role="status"
+            aria-busy="true"
+            className={cn(
+              "border p-6 flex flex-col items-center justify-center gap-3 text-center min-h-[140px]",
+              SURFACE.recessed,
+              BORDER.subtle,
+              RADIUS.card
+            )}
+          >
+            <div className="w-5 h-5 border-2 border-zinc-800 border-t-orange-500 rounded-full motion-safe:animate-spin [animation-duration:1s]" />
+            <p className={TYPOGRAPHY.bodySecondary}>Loading exercise history…</p>
+          </div>
+        ) : (
+          <EmptyState
+            icon={Dumbbell}
+            title="No Completed Exercises Yet"
+            description="Finish a workout with completed sets to unlock searchable per-exercise progression charts and records."
+          />
+        )
       ) : listModel.items.length === 0 ? (
         <EmptyState
           icon={Search}
@@ -757,7 +759,7 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
                     </>
                   )}
                   <span aria-hidden="true">·</span>
-                  <span>Last: {item.lastCompletedDate}</span>
+                  <span>Last: {item.lastCompletedDisplayDate}</span>
                   <span aria-hidden="true">·</span>
                   <span>
                     {item.completedSessionCount} {item.completedSessionCount === 1 ? 'session' : 'sessions'}

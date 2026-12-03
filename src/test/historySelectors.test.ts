@@ -239,6 +239,100 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
       expect(getSessionPREvents(partitioned, singleDay)[0].exerciseDefinitionId).toBe('e3');
       expect(getSessionPREvents(partitioned, incomplete)).toEqual([]);
     });
+
+    it('preserves complementary exact Weight PR + legacy e1RM PR (and vice versa) while deduplicating overlapping PRs', () => {
+      const logA: SessionLog = {
+        id: 'log-a',
+        workoutId: 'push-a',
+        date: '2026-10-10',
+        complete: true,
+        durationMinutes: 40,
+        sets: {},
+      };
+      const logB: SessionLog = {
+        id: 'log-b',
+        workoutId: 'pull-a',
+        date: '2026-10-11',
+        complete: true,
+        durationMinutes: 45,
+        sets: {},
+      };
+
+      const events: PREvent[] = [
+        // Exact Weight PR + complementary legacy e1RM PR on log-a
+        {
+          id: 'exact-weight-a',
+          logId: 'log-a',
+          date: '2026-10-10',
+          monthKey: '2026-10',
+          exerciseDefinitionId: 'e1',
+          exerciseName: 'Bench Press',
+          isWeightPR: true,
+          isE1RMPR: false,
+          weight: 120,
+          reps: 1,
+          e1rm: 120,
+        },
+        {
+          id: 'legacy-e1rm-a',
+          date: '2026-10-10',
+          monthKey: '2026-10',
+          exerciseDefinitionId: 'e1',
+          exerciseName: 'Bench Press',
+          isWeightPR: false,
+          isE1RMPR: true,
+          weight: 100,
+          reps: 10,
+          e1rm: 133.3,
+        },
+        // Overlapping legacy Weight PR duplicate on log-a -> dropped
+        {
+          id: 'legacy-weight-dup-a',
+          date: '2026-10-10',
+          monthKey: '2026-10',
+          exerciseDefinitionId: 'e1',
+          exerciseName: 'Bench Press',
+          isWeightPR: true,
+          isE1RMPR: false,
+          weight: 120,
+          reps: 1,
+          e1rm: 120,
+        },
+        // Exact e1RM PR + complementary legacy Weight PR on log-b
+        {
+          id: 'exact-e1rm-b',
+          logId: 'log-b',
+          date: '2026-10-11',
+          monthKey: '2026-10',
+          exerciseDefinitionId: 'e2',
+          exerciseName: 'Barbell Row',
+          isWeightPR: false,
+          isE1RMPR: true,
+          weight: 90,
+          reps: 10,
+          e1rm: 120,
+        },
+        {
+          id: 'legacy-weight-b',
+          date: '2026-10-11',
+          monthKey: '2026-10',
+          exerciseDefinitionId: 'e2',
+          exerciseName: 'Barbell Row',
+          isWeightPR: true,
+          isE1RMPR: false,
+          weight: 110,
+          reps: 1,
+          e1rm: 110,
+        },
+      ];
+
+      const partitioned = partitionSessionPREvents(events, [logA, logB], '2026-10-15');
+      const mergedA = getSessionPREvents(partitioned, logA);
+      expect(mergedA.map((e) => e.id)).toEqual(['exact-weight-a', 'legacy-e1rm-a']);
+
+      const mergedB = getSessionPREvents(partitioned, logB);
+      expect(mergedB.map((e) => e.id)).toEqual(['exact-e1rm-b', 'legacy-weight-b']);
+    });
   });
 
   describe('classifyExerciseCapability & metric gating', () => {
@@ -446,9 +540,21 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
 
       expect(base.totalExercisesCount).toBe(3);
       expect(base.items.some((i) => i.exerciseDefinitionId === 'skipped')).toBe(false);
-      expect(base.items.find((i) => i.exerciseDefinitionId === 'bench')?.latestPerformanceLabel).toBe('105kg × 5');
-      expect(base.items.find((i) => i.exerciseDefinitionId === 'bench')?.sessions90dCount).toBe(4);
-      expect(base.items.find((i) => i.exerciseDefinitionId === 'row')?.sessions90dCount).toBe(0);
+      const benchItem = base.items.find((i) => i.exerciseDefinitionId === 'bench')!;
+      const rowItem = base.items.find((i) => i.exerciseDefinitionId === 'row')!;
+      expect(benchItem.latestPerformanceLabel).toBe('105kg × 5');
+      expect(benchItem.lastCompletedDate).toBe('2026-10-10');
+      expect(benchItem.lastCompletedDisplayDate).toBe('Oct 10');
+      expect(benchItem.sessions90dCount).toBe(4);
+      expect(benchItem.completedSessionCount).toBe(5);
+      expect(rowItem.lastCompletedDisplayDate).toBe('Apr 01');
+      expect(rowItem.sessions90dCount).toBe(0);
+
+      // Unused detail-only fields are omitted from browser list items
+      expect('weightPR' in benchItem).toBe(false);
+      expect('e1RMPR' in benchItem).toBe(false);
+      expect('bestRepPerformance' in benchItem).toBe(false);
+      expect('classification' in benchItem).toBe(false);
 
       // Muscle filter uses Chest -> includes bench only
       const chestOnly = selectHistoryExerciseListModel({
@@ -485,6 +591,192 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
         todayStr: today,
       });
       expect(freqZero.items.map((i) => i.exerciseDefinitionId)).toEqual(['row']);
+    });
+
+    it('sorts Exercises deterministically across recent, frequent, and az modes with exact tie-breakers and 90d boundaries', () => {
+      // Fixture:
+      // Alpha: oldest (2026-09-01), most completed sessions (20)
+      // Bravo: newest (2026-10-14), fewest completed sessions (3)
+      // Charlie: middle recency (2026-10-05), middle sessions (8)
+      const sortDefs = new Map<string, ExerciseDefinition>([
+        ['ex-alpha', makeExercise({ id: 'ex-alpha', name: 'Alpha Lift', target: 'Chest' })],
+        ['ex-bravo', makeExercise({ id: 'ex-bravo', name: 'Bravo Lift', target: 'Back' })],
+        ['ex-charlie', makeExercise({ id: 'ex-charlie', name: 'Charlie Lift', target: 'Legs' })],
+      ]);
+      const sortLogs: Record<string, SessionLog> = {};
+
+      for (let i = 0; i < 20; i++) {
+        const day = String((i % 20) + 1).padStart(2, '0');
+        sortLogs[`alpha-${i}`] = {
+          id: `alpha-${i}`,
+          workoutId: 'w-push',
+          date: i === 19 ? '2026-09-01' : `2026-07-${day}`,
+          complete: true,
+          durationMinutes: 30,
+          sets: { 'ex-alpha': [{ id: `sa-${i}`, weight: '60', reps: '8', done: true }] },
+        };
+      }
+      for (let i = 0; i < 3; i++) {
+        sortLogs[`bravo-${i}`] = {
+          id: `bravo-${i}`,
+          workoutId: 'w-pull',
+          date: i === 2 ? '2026-10-14' : `2026-10-0${i + 1}`,
+          complete: true,
+          durationMinutes: 30,
+          sets: { 'ex-bravo': [{ id: `sb-${i}`, weight: '70', reps: '8', done: true }] },
+        };
+      }
+      for (let i = 0; i < 8; i++) {
+        const day = String(i + 1).padStart(2, '0');
+        sortLogs[`charlie-${i}`] = {
+          id: `charlie-${i}`,
+          workoutId: 'w-upper',
+          date: i === 7 ? '2026-10-05' : `2026-09-${day}`,
+          complete: true,
+          durationMinutes: 30,
+          sets: { 'ex-charlie': [{ id: `sc-${i}`, weight: '80', reps: '8', done: true }] },
+        };
+      }
+
+      const sortIndex = buildFitnessIndex(sortLogs, sortDefs, today);
+
+      const recentSorted = selectHistoryExerciseListModel({
+        index: sortIndex,
+        workoutMap,
+        filters: { search: '', muscle: 'all', workoutType: 'all', frequency: 'all', sort: 'recent' },
+        todayStr: today,
+      });
+      expect(recentSorted.items.map((i) => i.exerciseDefinitionId)).toEqual([
+        'ex-bravo',
+        'ex-charlie',
+        'ex-alpha',
+      ]);
+
+      const frequentSorted = selectHistoryExerciseListModel({
+        index: sortIndex,
+        workoutMap,
+        filters: { search: '', muscle: 'all', workoutType: 'all', frequency: 'all', sort: 'frequent' },
+        todayStr: today,
+      });
+      expect(frequentSorted.items.map((i) => i.exerciseDefinitionId)).toEqual([
+        'ex-alpha',
+        'ex-charlie',
+        'ex-bravo',
+      ]);
+
+      const azSorted = selectHistoryExerciseListModel({
+        index: sortIndex,
+        workoutMap,
+        filters: { search: '', muscle: 'all', workoutType: 'all', frequency: 'all', sort: 'az' },
+        todayStr: today,
+      });
+      expect(azSorted.items.map((i) => i.exerciseDefinitionId)).toEqual([
+        'ex-alpha',
+        'ex-bravo',
+        'ex-charlie',
+      ]);
+
+      // Tie-breakers + 90-day boundary ('2026-07-18' inside vs '2026-07-17' outside relative to '2026-10-15')
+      const tieDefs = new Map<string, ExerciseDefinition>([
+        ['id-b', makeExercise({ id: 'id-b', name: 'squat 10', target: 'Legs' })],
+        ['id-a', makeExercise({ id: 'id-a', name: 'Squat 2', target: 'Legs' })],
+        ['id-c-2', makeExercise({ id: 'id-c-2', name: 'Bench Same', target: 'Chest' })],
+        ['id-c-1', makeExercise({ id: 'id-c-1', name: 'Bench Same', target: 'Chest' })],
+      ]);
+      const tieLogs: Record<string, SessionLog> = {
+        // Squat 2: trained on 2026-07-18 (inside 90d window) and 2026-10-10 (1 session on Oct 10)
+        't-1': {
+          id: 't-1',
+          workoutId: 'w-push',
+          date: '2026-07-18',
+          complete: true,
+          durationMinutes: 20,
+          sets: { 'id-a': [{ id: 't1s', weight: '100', reps: '5', done: true }] },
+        },
+        't-2': {
+          id: 't-2',
+          workoutId: 'w-push',
+          date: '2026-10-10',
+          complete: true,
+          durationMinutes: 20,
+          sets: { 'id-a': [{ id: 't2s', weight: '100', reps: '5', done: true }] },
+        },
+        // squat 10: higher frequency (3 sessions: 2026-07-17 outside 90d + 2 same-day sessions on 2026-10-10)
+        't-3': {
+          id: 't-3',
+          workoutId: 'w-push',
+          date: '2026-07-17',
+          complete: true,
+          durationMinutes: 20,
+          sets: { 'id-b': [{ id: 't3s', weight: '100', reps: '5', done: true }] },
+        },
+        't-4': {
+          id: 't-4',
+          workoutId: 'w-push',
+          date: '2026-10-10',
+          complete: true,
+          durationMinutes: 20,
+          sets: { 'id-b': [{ id: 't4s', weight: '100', reps: '5', done: true }] },
+        },
+        't-5': {
+          id: 't-5',
+          workoutId: 'w-push',
+          date: '2026-10-10',
+          complete: true,
+          durationMinutes: 20,
+          sets: { 'id-b': [{ id: 't5s', weight: '100', reps: '5', done: true }] },
+        },
+        // Identical-name pair with equal date/count to verify exerciseDefinitionId tie-breaker & equal-count recency tie-breaker
+        't-6': {
+          id: 't-6',
+          workoutId: 'w-push',
+          date: '2026-09-10',
+          complete: true,
+          durationMinutes: 20,
+          sets: { 'id-c-2': [{ id: 't6s', weight: '80', reps: '5', done: true }] },
+        },
+        't-7': {
+          id: 't-7',
+          workoutId: 'w-push',
+          date: '2026-09-10',
+          complete: true,
+          durationMinutes: 20,
+          sets: { 'id-c-1': [{ id: 't7s', weight: '80', reps: '5', done: true }] },
+        },
+      };
+      const tieIndex = buildFitnessIndex(tieLogs, tieDefs, today);
+
+      const recentTie = selectHistoryExerciseListModel({
+        index: tieIndex,
+        workoutMap,
+        filters: { search: '', muscle: 'all', workoutType: 'all', frequency: 'all', sort: 'recent' },
+        todayStr: today,
+      });
+      // For equal date 2026-10-10, 'Squat 2' comes BEFORE 'squat 10' (natural collator order) despite squat 10 having higher session count
+      // For equal date 2026-09-10 and equal name 'Bench Same', 'id-c-1' comes BEFORE 'id-c-2'
+      expect(recentTie.items.map((i) => i.exerciseDefinitionId)).toEqual([
+        'id-a',
+        'id-b',
+        'id-c-1',
+        'id-c-2',
+      ]);
+      // Verify 90d boundary + multi same-day distinct logId counting
+      expect(recentTie.items.find((i) => i.exerciseDefinitionId === 'id-a')?.sessions90dCount).toBe(2);
+      expect(recentTie.items.find((i) => i.exerciseDefinitionId === 'id-b')?.sessions90dCount).toBe(2);
+      expect(recentTie.items.find((i) => i.exerciseDefinitionId === 'id-b')?.completedSessionCount).toBe(3);
+
+      const azTie = selectHistoryExerciseListModel({
+        index: tieIndex,
+        workoutMap,
+        filters: { search: '', muscle: 'all', workoutType: 'all', frequency: 'all', sort: 'az' },
+        todayStr: today,
+      });
+      expect(azTie.items.map((i) => i.exerciseDefinitionId)).toEqual([
+        'id-c-1',
+        'id-c-2',
+        'id-a',
+        'id-b',
+      ]);
     });
 
     it('preserves multi same-date chart points via unique pointKey while scoping chartRange and keeping all-time history unfiltered', () => {

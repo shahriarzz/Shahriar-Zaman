@@ -161,6 +161,34 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
     },
   };
 
+  function getFilterTrigger(ariaLabel: string): HTMLButtonElement {
+    const trigger = container.querySelector(`button[aria-label="${ariaLabel}"]`) as HTMLButtonElement | null;
+    expect(trigger).toBeTruthy();
+    return trigger!;
+  }
+
+  function selectDropdownOption(ariaLabel: string, optionLabel: string) {
+    const trigger = getFilterTrigger(ariaLabel);
+    expect(trigger.getAttribute('aria-haspopup')).toBe('listbox');
+    act(() => {
+      trigger.click();
+    });
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const listboxId = trigger.getAttribute('aria-controls');
+    expect(listboxId).toBeTruthy();
+    const listbox = document.getElementById(listboxId!);
+    expect(listbox).toBeTruthy();
+    const options = Array.from(listbox!.querySelectorAll('[role="option"]')) as HTMLButtonElement[];
+    const match = options.find((opt) => opt.textContent?.trim() === optionLabel);
+    expect(match).toBeTruthy();
+    act(() => {
+      match!.click();
+    });
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.textContent).toContain(optionLabel);
+    expect(document.activeElement).toBe(trigger);
+  }
+
   function renderHistory(props: Partial<React.ComponentProps<typeof HistoryView>> = {}, ctxOverrides: Partial<FitnessContextType> = {}) {
     const ctx = createMockFitnessContext({
       logs: sampleLogs,
@@ -274,12 +302,13 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
     expect(exSearch).toBeTruthy();
     expect(exSearch.value).toBe('');
 
-    // Filter by Muscle Group = Back and sort A-Z
-    const muscleSelect = container.querySelector('select[aria-label="Filter by muscle group"]') as HTMLSelectElement;
-    act(() => {
-      muscleSelect.value = 'Back';
-      muscleSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    // Exercise rows show short formatted Last: date (MMM dd) rather than raw ISO YYYY-MM-DD
+    const initialBenchRow = container.querySelector('[data-history-exercise-item="e1"]')!;
+    expect(initialBenchRow.textContent).toContain('Last: Oct 14');
+    expect(initialBenchRow.textContent).not.toContain('Last: 2026-10-14');
+
+    // Filter by Muscle Group = Back via custom DropdownSelect and sort A-Z
+    selectDropdownOption('Filter by muscle group', 'Back');
     const azSortBtn = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'A–Z'
     ) as HTMLButtonElement;
@@ -313,7 +342,7 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
     act(() => {
       backBtn.click();
     });
-    expect((container.querySelector('select[aria-label="Filter by muscle group"]') as HTMLSelectElement).value).toBe('Back');
+    expect(getFilterTrigger('Filter by muscle group').textContent).toContain('Back');
 
     // Clear filters, open Bench Press (e1), click older 2026-10-05 timeline row -> jumps straight to Sessions with log-1 & e1 expanded!
     const clearBtn = Array.from(container.querySelectorAll('button')).find((b) =>
@@ -345,6 +374,145 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
     expect(jumpedCard).toBeTruthy();
     const jumpedExBtn = jumpedCard!.querySelector('[data-history-ex-key="2026-10-05_e1"] button');
     expect(jumpedExBtn?.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('supports full keyboard navigation, outside click, and focus restoration on DropdownSelect filters', () => {
+    renderHistory();
+
+    const exercisesTab = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Exercises'
+    ) as HTMLButtonElement;
+    act(() => {
+      exercisesTab.click();
+    });
+
+    const trigger = getFilterTrigger('Filter by 90-day frequency');
+    act(() => {
+      trigger.focus();
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    });
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const listboxId = trigger.getAttribute('aria-controls')!;
+    const listbox = document.getElementById(listboxId)!;
+    expect(listbox.getAttribute('role')).toBe('listbox');
+
+    // Escape closes menu without changing selection and restores focus to trigger
+    act(() => {
+      listbox.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.textContent).toContain('All Frequencies (90d)');
+    expect(document.activeElement).toBe(trigger);
+
+    // Re-open with ArrowDown, move down twice to "1–3 sessions", select with Enter
+    act(() => {
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    });
+    const reopenedListbox = document.getElementById(trigger.getAttribute('aria-controls')!)!;
+    act(() => {
+      reopenedListbox.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      reopenedListbox.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      reopenedListbox.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.textContent).toContain('1–3 sessions');
+    expect(document.activeElement).toBe(trigger);
+
+    // Outside click dismisses an open dropdown cleanly
+    const muscleTrigger = getFilterTrigger('Filter by muscle group');
+    act(() => {
+      muscleTrigger.click();
+    });
+    expect(muscleTrigger.getAttribute('aria-expanded')).toBe('true');
+    act(() => {
+      document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(muscleTrigger.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('sorts rendered Exercises DOM rows cleanly across Recently Trained, Most Trained, and A–Z clicks', () => {
+    const sortExerciseDefs = [
+      { id: 'ex-alpha', name: 'Alpha Lift', target: 'Chest' },
+      { id: 'ex-bravo', name: 'Bravo Lift', target: 'Back' },
+      { id: 'ex-charlie', name: 'Charlie Lift', target: 'Legs' },
+    ];
+    const sortLogs: Record<string, SessionLog> = {};
+    for (let i = 0; i < 20; i++) {
+      const day = String((i % 20) + 1).padStart(2, '0');
+      sortLogs[`alpha-${i}`] = {
+        id: `alpha-${i}`,
+        workoutId: 'push-a',
+        date: i === 19 ? '2026-09-01' : `2026-07-${day}`,
+        complete: true,
+        durationMinutes: 30,
+        sets: { 'ex-alpha': [{ id: `sa-${i}`, weight: '60', reps: '8', done: true }] },
+      };
+    }
+    for (let i = 0; i < 3; i++) {
+      sortLogs[`bravo-${i}`] = {
+        id: `bravo-${i}`,
+        workoutId: 'pull-a',
+        date: i === 2 ? '2026-10-14' : `2026-10-0${i + 1}`,
+        complete: true,
+        durationMinutes: 30,
+        sets: { 'ex-bravo': [{ id: `sb-${i}`, weight: '70', reps: '8', done: true }] },
+      };
+    }
+    for (let i = 0; i < 8; i++) {
+      const day = String(i + 1).padStart(2, '0');
+      sortLogs[`charlie-${i}`] = {
+        id: `charlie-${i}`,
+        workoutId: 'push-a',
+        date: i === 7 ? '2026-10-05' : `2026-09-${day}`,
+        complete: true,
+        durationMinutes: 30,
+        sets: { 'ex-charlie': [{ id: `sc-${i}`, weight: '80', reps: '8', done: true }] },
+      };
+    }
+
+    const savedStates: HistoryTabState[] = [];
+    renderHistory(
+      { onSaveState: (s) => savedStates.push(s) },
+      { exerciseDefinitions: sortExerciseDefs, logs: sortLogs }
+    );
+
+    const exercisesTab = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Exercises'
+    ) as HTMLButtonElement;
+    act(() => {
+      exercisesTab.click();
+    });
+
+    const getRenderedIds = () =>
+      Array.from(container.querySelectorAll('[data-history-exercise-item]')).map((el) =>
+        el.getAttribute('data-history-exercise-item')
+      );
+    const getSortBtn = (label: string) =>
+      Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === label
+      ) as HTMLButtonElement;
+
+    // Initial state: Recently Trained active -> Bravo (Oct 14), Charlie (Oct 05), Alpha (Sep 01)
+    expect(getSortBtn('Recently Trained').getAttribute('aria-pressed')).toBe('true');
+    expect(getRenderedIds()).toEqual(['ex-bravo', 'ex-charlie', 'ex-alpha']);
+    expect(savedStates[savedStates.length - 1].exerciseSort).toBe('recent');
+
+    // Click Most Trained -> Alpha (20), Charlie (8), Bravo (3)
+    act(() => {
+      getSortBtn('Most Trained').click();
+    });
+    expect(getSortBtn('Most Trained').getAttribute('aria-pressed')).toBe('true');
+    expect(getRenderedIds()).toEqual(['ex-alpha', 'ex-charlie', 'ex-bravo']);
+    expect(savedStates[savedStates.length - 1].exerciseSort).toBe('frequent');
+
+    // Click A–Z -> Alpha, Bravo, Charlie
+    act(() => {
+      getSortBtn('A–Z').click();
+    });
+    expect(getSortBtn('A–Z').getAttribute('aria-pressed')).toBe('true');
+    expect(getRenderedIds()).toEqual(['ex-alpha', 'ex-bravo', 'ex-charlie']);
+    expect(savedStates[savedStates.length - 1].exerciseSort).toBe('az');
   });
 
   it('opens Exercises detail directly for exercise-only initialTarget and parses ?view= deep links cleanly', async () => {
@@ -438,10 +606,10 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
     );
     expect(onClearInitialDate).not.toHaveBeenCalled();
 
-    // Still waiting when logs arrive without the target yet
+    // Still loading while partial logs arrive without the target yet
     renderHistory(
       { initialTarget: target, onClearInitialDate },
-      { logs: { 'log-4': sampleLogs['log-4'] }, loading: false }
+      { logs: { 'log-4': sampleLogs['log-4'] }, loading: true }
     );
     expect(onClearInitialDate).not.toHaveBeenCalled();
     expect(container.querySelector('[data-history-log-id="log-4"] button[aria-expanded="true"]')).toBeNull();
@@ -462,7 +630,7 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
     expect(scrollToSpy).toHaveBeenCalled();
   });
 
-  it('enforces strict logId identity across multiple same-date sessions and refuses arbitrary date fallback', async () => {
+  it('enforces strict logId identity across multiple same-date sessions and settles missing logId cleanly without locking state', async () => {
     const sameDateLogs: Record<string, SessionLog> = {
       'log-am': {
         id: 'log-am',
@@ -482,14 +650,59 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
       },
     };
 
-    // 1. Specific missing logId must NOT fall back to log-am/log-pm on 2026-10-10
+    // 1. Specific missing logId with date consumes target cleanly, shows that date's sessions without expanding either, and leaves subsequent saves unblocked
     const onClearMissing = vi.fn();
+    const savedAfterMissing: HistoryTabState[] = [];
     renderHistory(
-      { initialTarget: { date: '2026-10-10', logId: 'nonexistent-log' }, onClearInitialDate: onClearMissing },
-      { logs: sameDateLogs }
+      {
+        initialTarget: { date: '2026-10-10', logId: 'nonexistent-log' },
+        onClearInitialDate: onClearMissing,
+        onSaveState: (s) => savedAfterMissing.push(s),
+      },
+      { logs: sameDateLogs, loading: false }
     );
-    expect(onClearMissing).not.toHaveBeenCalled();
+    expect(onClearMissing).toHaveBeenCalledTimes(1);
+    expect(container.querySelectorAll('[data-history-log-id]')).toHaveLength(2);
     expect(container.querySelectorAll('button[aria-expanded="true"]')).toHaveLength(0);
+    const exTabAfterMissing = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Exercises'
+    ) as HTMLButtonElement;
+    act(() => {
+      exTabAfterMissing.click();
+    });
+    expect(savedAfterMissing[savedAfterMissing.length - 1].activeView).toBe('exercises');
+
+    // 1b. Missing logId without date stays pending while loading: true, settles cleanly on loading: false, and does not block subsequent saves
+    const onClearNoDateMissing = vi.fn();
+    const savedAfterNoDateMissing: HistoryTabState[] = [];
+    renderHistory(
+      {
+        initialTarget: { logId: 'nonexistent-no-date' },
+        onClearInitialDate: onClearNoDateMissing,
+        onSaveState: (s) => savedAfterNoDateMissing.push(s),
+      },
+      { logs: {}, loading: true }
+    );
+    expect(onClearNoDateMissing).not.toHaveBeenCalled();
+
+    renderHistory(
+      {
+        initialTarget: { logId: 'nonexistent-no-date' },
+        onClearInitialDate: onClearNoDateMissing,
+        onSaveState: (s) => savedAfterNoDateMissing.push(s),
+      },
+      { logs: sameDateLogs, loading: false }
+    );
+    expect(onClearNoDateMissing).toHaveBeenCalledTimes(1);
+    expect(container.querySelectorAll('[data-history-log-id]')).toHaveLength(2);
+    expect(container.querySelectorAll('button[aria-expanded="true"]')).toHaveLength(0);
+    const switchToEx = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Exercises'
+    ) as HTMLButtonElement;
+    act(() => {
+      switchToEx.click();
+    });
+    expect(savedAfterNoDateMissing[savedAfterNoDateMissing.length - 1].activeView).toBe('exercises');
 
     // 2. Date-only target on ambiguous multi-session date filters to date without picking an arbitrary session
     renderHistory(
@@ -629,7 +842,26 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
     expect(finalSaved.expandedDate).toBe('log-1');
     expect(finalSaved.selectedExKey).toBe('log-1_e1');
 
-    // 3. Clear All Filters resets search, muscle, workoutType, frequency, and sort
+    // 3. Combined AND filters, Unresolved workoutType filter, and Clear All Filters resetting all filter & sort controls
+    const extraLogs: Record<string, SessionLog> = {
+      ...sampleLogs,
+      'log-unresolved': {
+        id: 'log-unresolved',
+        workoutId: 'deleted-routine-xyz',
+        date: '2026-10-11',
+        complete: true,
+        durationMinutes: 35,
+        sets: {
+          e4: [{ id: 'su-1', weight: '60', reps: '10', done: true }],
+        },
+      },
+    };
+    const combinedSavedStates: HistoryTabState[] = [];
+    renderHistory(
+      { onSaveState: (s) => combinedSavedStates.push(s) },
+      { logs: extraLogs }
+    );
+
     const exercisesTab = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'Exercises'
     ) as HTMLButtonElement;
@@ -637,14 +869,13 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
       exercisesTab.click();
     });
 
-    const freqSelect = container.querySelector('select[aria-label="Filter by 90-day frequency"]') as HTMLSelectElement;
-    const typeSelect = container.querySelector('select[aria-label="Filter by workout type"]') as HTMLSelectElement;
-    act(() => {
-      freqSelect.value = '4plus';
-      freqSelect.dispatchEvent(new Event('change', { bubbles: true }));
-      typeSelect.value = 'pull';
-      typeSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    // Unresolved/deleted workout option appears cleanly and isolates e4
+    selectDropdownOption('Filter by workout type', 'Unresolved / Custom');
+    expect(Array.from(container.querySelectorAll('[data-history-exercise-item]')).map((el) => el.getAttribute('data-history-exercise-item'))).toEqual(['e4']);
+
+    // Combined AND filters producing zero matches triggers No Matching Exercises + Clear All Filters
+    selectDropdownOption('Filter by 90-day frequency', '4+ sessions');
+    selectDropdownOption('Filter by workout type', 'Pull');
     expect(container.textContent).toContain('No Matching Exercises');
 
     const clearAllBtn = Array.from(container.querySelectorAll('button')).find((b) =>
@@ -653,10 +884,82 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
     act(() => {
       clearAllBtn.click();
     });
-    expect((container.querySelector('select[aria-label="Filter by muscle group"]') as HTMLSelectElement).value).toBe('all');
-    expect((container.querySelector('select[aria-label="Filter by workout type"]') as HTMLSelectElement).value).toBe('all');
-    expect((container.querySelector('select[aria-label="Filter by 90-day frequency"]') as HTMLSelectElement).value).toBe('all');
+    expect(getFilterTrigger('Filter by muscle group').textContent).toContain('All Muscles');
+    expect(getFilterTrigger('Filter by workout type').textContent).toContain('All Workout Types');
+    expect(getFilterTrigger('Filter by 90-day frequency').textContent).toContain('All Frequencies (90d)');
     expect((container.querySelector('input[aria-label="Search completed exercises"]') as HTMLInputElement).value).toBe('');
-    expect(savedStates[savedStates.length - 1].exerciseSort).toBe('recent');
+    expect(combinedSavedStates[combinedSavedStates.length - 1].exerciseSort).toBe('recent');
+  });
+
+  it('suppresses false empty states while loading is true and reveals existing records immediately when already present', () => {
+    // 1. Sessions loading + empty logs -> shows loading indicator, not "No Workouts Logged Yet"
+    renderHistory({}, { logs: {}, loading: true });
+    expect(container.querySelector('[data-testid="history-sessions-loading"]')).toBeTruthy();
+    expect(container.textContent).not.toContain('No Workouts Logged Yet');
+
+    // Switch to Exercises while still loading + empty -> shows exercises loading indicator, not "No Completed Exercises Yet"
+    const exercisesTab = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Exercises'
+    ) as HTMLButtonElement;
+    act(() => {
+      exercisesTab.click();
+    });
+    expect(container.querySelector('[data-testid="history-exercises-loading"]')).toBeTruthy();
+    expect(container.textContent).not.toContain('No Completed Exercises Yet');
+
+    // Exercise detail while still loading + empty -> shows detail loading indicator, not "No Completed History Found"
+    act(() => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    renderHistory(
+      {
+        savedState: {
+          search: '',
+          expandedDate: null,
+          selectedExKey: null,
+          activeMonthTab: null,
+          activeView: 'exercises',
+          exerciseSearch: '',
+          showMonthlyReports: false,
+          showAllSessions: false,
+          selectedExerciseId: 'e1',
+          chartRange: '90d',
+          chartMetric: null,
+          muscleFilter: 'all',
+          workoutTypeFilter: 'all',
+          frequencyFilter: 'all',
+          exerciseSort: 'recent',
+        },
+      },
+      { logs: {}, loading: true }
+    );
+    expect(container.querySelector('[data-testid="history-exercise-detail-loading"]')).toBeTruthy();
+    expect(container.textContent).not.toContain('No Completed History Found');
+
+    // Settling loading: false with empty logs recovers stale detail to Exercise Browser empty state, and switching to Sessions shows "No Workouts Logged Yet"
+    renderHistory({}, { logs: {}, loading: false });
+    expect(container.textContent).toContain('No Completed Exercises Yet');
+
+    const sessionsTabSettled = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Sessions'
+    ) as HTMLButtonElement;
+    act(() => {
+      sessionsTabSettled.click();
+    });
+    expect(container.textContent).toContain('No Workouts Logged Yet');
+
+    // Non-empty logs while loading: true render immediately without blocking cached entries
+    renderHistory({}, { logs: sampleLogs, loading: true });
+    expect(container.querySelector('[data-testid="history-sessions-loading"]')).toBeNull();
+    expect(container.querySelectorAll('[data-history-log-id]')).toHaveLength(2);
+    const exercisesTabCached = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Exercises'
+    ) as HTMLButtonElement;
+    act(() => {
+      exercisesTabCached.click();
+    });
+    expect(container.querySelector('[data-testid="history-exercises-loading"]')).toBeNull();
+    expect(container.querySelectorAll('[data-history-exercise-item]').length).toBeGreaterThan(0);
   });
 });

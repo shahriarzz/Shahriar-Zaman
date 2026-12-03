@@ -148,7 +148,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const shouldReduceMotion = useReducedMotion();
 
   const consumedInitialTargetRef = useRef<string | null>(null);
-  const justAppliedTargetRef = useRef<boolean>(false);
+  const [consumedTargetSignature, setConsumedTargetSignature] = useState<string | null>(null);
   const staleSavedExerciseIdRef = useRef<string | null>(savedState?.selectedExerciseId ?? null);
   const pendingScrollSelectorRef = useRef<string | null>(null);
 
@@ -169,13 +169,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     : null;
 
   const isTargetPendingConsumption = Boolean(
-    targetSignature && consumedInitialTargetRef.current !== targetSignature
+    targetSignature && consumedTargetSignature !== targetSignature
   );
 
-  // Sync incoming navigation target (Dashboard, Calendar, Deep Links) only once resolvable
+  // Sync incoming navigation target (Dashboard, Calendar, Deep Links) once data stops loading
   useEffect(() => {
     if (!effectiveTarget || !targetSignature) {
       consumedInitialTargetRef.current = null;
+      setConsumedTargetSignature(null);
       return;
     }
 
@@ -184,6 +185,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     }
 
     const isLoadingData = Boolean(loading);
+    if (isLoadingData) {
+      return;
+    }
+
+    const consumeTarget = () => {
+      consumedInitialTargetRef.current = targetSignature;
+      setConsumedTargetSignature(targetSignature);
+    };
 
     // Exercise-only navigation (or explicit view: 'exercises') opens the Exercises view/detail
     const isExerciseOnlyTarget =
@@ -192,24 +201,15 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       !effectiveTarget.logId;
 
     if (effectiveTarget.view === 'exercises' || isExerciseOnlyTarget) {
+      consumeTarget();
+      staleSavedExerciseIdRef.current = null;
       if (effectiveTarget.exerciseDefinitionId) {
         const resolvedMeta = index.exerciseMetaById.get(effectiveTarget.exerciseDefinitionId);
         const resolvedId = resolvedMeta?.id || effectiveTarget.exerciseDefinitionId;
-        const hasExerciseHistory = index.exerciseIndex.has(resolvedId);
-        if (isLoadingData || (!hasExerciseHistory && sortedLogs.length === 0)) {
-          return;
-        }
-        consumedInitialTargetRef.current = targetSignature;
-        justAppliedTargetRef.current = true;
-        staleSavedExerciseIdRef.current = null;
         setActiveView('exercises');
         setSelectedExerciseId(resolvedId);
         setChartMetric(null);
       } else {
-        if (isLoadingData) return;
-        consumedInitialTargetRef.current = targetSignature;
-        justAppliedTargetRef.current = true;
-        staleSavedExerciseIdRef.current = null;
         setActiveView('exercises');
         setSelectedExerciseId(null);
       }
@@ -220,51 +220,45 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       return;
     }
 
-    if (isLoadingData) {
-      return;
-    }
-
     let matched: SessionLog | undefined;
     let isAmbiguousDateOnly = false;
+    let unresolvedRequestedDateWithSessions = false;
 
     if (effectiveTarget.logId) {
       // Exact logId match is mandatory; never fall back to first session on the same date
       matched = sortedLogs.find((log) => log.id === effectiveTarget.logId);
-      if (!matched) {
-        return;
+      if (!matched && effectiveTarget.date) {
+        unresolvedRequestedDateWithSessions = sortedLogs.some(
+          (log) => log.date === effectiveTarget.date
+        );
       }
     } else if (effectiveTarget.date) {
-      if (sortedLogs.length === 0) {
-        return;
-      }
       const dateMatches = sortedLogs.filter((log) => log.date === effectiveTarget.date);
-      if (dateMatches.length === 0) {
-        return;
-      }
-      if (effectiveTarget.exerciseDefinitionId) {
-        const exerciseMatches = dateMatches.filter((log) =>
-          Object.keys(log.sets || {}).some(
-            (k) =>
-              k === effectiveTarget.exerciseDefinitionId ||
-              index.exerciseMetaById.get(k)?.id === effectiveTarget.exerciseDefinitionId
-          )
-        );
-        if (exerciseMatches.length === 1) {
-          matched = exerciseMatches[0];
+      if (dateMatches.length > 0) {
+        if (effectiveTarget.exerciseDefinitionId) {
+          const exerciseMatches = dateMatches.filter((log) =>
+            Object.keys(log.sets || {}).some(
+              (k) =>
+                k === effectiveTarget.exerciseDefinitionId ||
+                index.exerciseMetaById.get(k)?.id === effectiveTarget.exerciseDefinitionId
+            )
+          );
+          if (exerciseMatches.length === 1) {
+            matched = exerciseMatches[0];
+          } else if (dateMatches.length === 1) {
+            matched = dateMatches[0];
+          } else {
+            isAmbiguousDateOnly = true;
+          }
         } else if (dateMatches.length === 1) {
           matched = dateMatches[0];
         } else {
           isAmbiguousDateOnly = true;
         }
-      } else if (dateMatches.length === 1) {
-        matched = dateMatches[0];
-      } else {
-        isAmbiguousDateOnly = true;
       }
     }
 
-    consumedInitialTargetRef.current = targetSignature;
-    justAppliedTargetRef.current = true;
+    consumeTarget();
     setActiveView('sessions');
     setEditingLogId(null);
     setEditSessionState(null);
@@ -293,7 +287,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       } else {
         pendingScrollSelectorRef.current = `[data-history-log-id="${safeLogId}"]`;
       }
-    } else if (isAmbiguousDateOnly && effectiveTarget.date) {
+    } else if ((isAmbiguousDateOnly || unresolvedRequestedDateWithSessions) && effectiveTarget.date) {
       setSearch(effectiveTarget.searchQuery ?? effectiveTarget.date);
       setExpandedDate(null);
       setSelectedExKey(null);
@@ -313,7 +307,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     loading,
     sortedLogs,
     index.exerciseMetaById,
-    index.exerciseIndex,
     onClearInitialDate,
   ]);
 
@@ -329,7 +322,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       );
       staleSavedExerciseIdRef.current = null;
       if (!hasEligible) {
-        justAppliedTargetRef.current = true;
         setSelectedExerciseId(null);
         setChartMetric(null);
       }
@@ -337,10 +329,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   }, [loading, isTargetPendingConsumption, selectedExerciseId, index.exerciseIndex, effectiveTodayStr]);
 
   // Save lightweight preferences outside the view so state survives tab switches
-  // Guarded so mount-time save never overwrites a pending or freshly applied navigation target
+  // Guarded so mount-time save never overwrites a pending navigation target
   useEffect(() => {
-    if (isTargetPendingConsumption || justAppliedTargetRef.current) {
-      justAppliedTargetRef.current = false;
+    if (isTargetPendingConsumption) {
       return;
     }
     onSaveState?.({
@@ -608,6 +599,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           index={index}
           workoutMap={workoutMap}
           prEvents={prEvents || []}
+          loading={Boolean(loading)}
           todayStr={effectiveTodayStr}
           exerciseSearch={exerciseSearch}
           onExerciseSearchChange={setExerciseSearch}
@@ -1104,11 +1096,28 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
             {filteredSessions.length === 0 ? (
               sortedLogs.length === 0 ? (
-                <EmptyState
-                  icon={Dumbbell}
-                  title="No Workouts Logged Yet"
-                  description="Complete a training session from the Dashboard to start building your training logbook."
-                />
+                loading ? (
+                  <div
+                    data-testid="history-sessions-loading"
+                    role="status"
+                    aria-busy="true"
+                    className={cn(
+                      "border p-6 flex flex-col items-center justify-center gap-3 text-center min-h-[140px]",
+                      SURFACE.recessed,
+                      BORDER.subtle,
+                      RADIUS.card
+                    )}
+                  >
+                    <div className="w-5 h-5 border-2 border-zinc-800 border-t-orange-500 rounded-full motion-safe:animate-spin [animation-duration:1s]" />
+                    <p className={TYPOGRAPHY.bodySecondary}>Loading training history…</p>
+                  </div>
+                ) : (
+                  <EmptyState
+                    icon={Dumbbell}
+                    title="No Workouts Logged Yet"
+                    description="Complete a training session from the Dashboard to start building your training logbook."
+                  />
+                )
               ) : (
                 <EmptyState
                   icon={Search}
