@@ -1,16 +1,31 @@
 import { useMemo } from 'react';
-import { format, isSameMonth } from 'date-fns';
+import { format, isSameMonth, subDays } from 'date-fns';
 import { useFitness } from '../context/FitnessContext';
 import { useFitnessDerivedData } from './useFitnessDerivedData';
 import { WorkoutType } from '../types/fitness';
+import { WeeklySetTargetRange } from '../types/tabViewState';
 import {
   selectTimeRangeAnalytics,
-  selectMonthlyHeatmapSummary
+  selectMonthlyHeatmapSummary,
+  selectExercise1RMProgression,
+  selectDefault1RMExerciseId,
+  selectWeeklyAnalyticsTrends,
+  selectMovementPatternBalance,
+  evaluateWeeklySetTargets,
+  selectRepBandPRs,
+  selectNonExternalExerciseProgressions
 } from '../utils/fitnessDerivedSelectors';
+import {
+  selectExerciseProgressionComparisons,
+  selectLongitudinalBalanceAlerts,
+  selectEvidenceProgressFindings
+} from '../utils/trainingIntelligence';
+import { selectMuscleWorkloadContext } from '../utils/muscleIntelligence';
 import {
   MUSCLE_CATEGORIES,
   MuscleCategory
 } from '../utils/exerciseResolver';
+import { resolveLocalCalendarDate } from '../utils/fitnessCalculations';
 import { WORKOUT_COLORS } from '../utils/fitnessHelpers';
 import { SEMANTIC_COLORS } from '../styles/tokens';
 import { useCalendarGrid } from './useCalendarGrid';
@@ -23,13 +38,15 @@ export interface UseAnalyticsDataParams {
   muscleMetric: MuscleMetric;
   selected1RMExerciseId: string | null;
   currentHeatmapMonth: Date;
+  weeklySetTargets?: Partial<Record<MuscleCategory, WeeklySetTargetRange>>;
 }
 
 export function useAnalyticsData({
   timeRange,
   muscleMetric,
   selected1RMExerciseId,
-  currentHeatmapMonth
+  currentHeatmapMonth,
+  weeklySetTargets
 }: UseAnalyticsDataParams) {
   const { appState } = useFitness();
   const {
@@ -41,8 +58,27 @@ export function useAnalyticsData({
     currentDate
   } = useFitnessDerivedData();
 
-  // Active 1RM selection
-  const active1RMExerciseId = selected1RMExerciseId || priorityExercises[0]?.id || '';
+  const validCurrentDate = useMemo(() => resolveLocalCalendarDate(currentDate), [currentDate]);
+  const validTodayStr = useMemo(() => format(validCurrentDate, 'yyyy-MM-dd'), [validCurrentDate]);
+
+  // Canonical external-load default lift selection (Phase A2 & D2)
+  const default1RMSelection = useMemo(
+    () => selectDefault1RMExerciseId(index, priorityExercises, selected1RMExerciseId ?? undefined),
+    [index, priorityExercises, selected1RMExerciseId]
+  );
+
+  const active1RMExerciseId =
+    default1RMSelection.selectedId ||
+    selected1RMExerciseId ||
+    priorityExercises.find((ex) => ex.resolvedLoadMode === 'external')?.id ||
+    priorityExercises[0]?.id ||
+    '';
+
+  const resolved1RMExerciseName =
+    default1RMSelection.selectedName ||
+    priorityExercises.find((e) => e.id === active1RMExerciseId)?.name ||
+    index.exerciseMetaById.get(active1RMExerciseId)?.name ||
+    '';
 
   // 1. Time Range Slice & Aggregated Metrics via selector over canonical index (decoupled from active1RMExerciseId)
   const baseAggregated = useMemo(() => {
@@ -53,27 +89,33 @@ export function useAnalyticsData({
       timeRange,
       appState?.cycleStart,
       undefined,
-      currentDate
+      validCurrentDate
     );
-  }, [index, workoutMap, coreWorkoutByCycleDayMap, timeRange, appState?.cycleStart, currentDate]);
+  }, [index, workoutMap, coreWorkoutByCycleDayMap, timeRange, appState?.cycleStart, validCurrentDate]);
 
-  // Dedicated 1RM progression calculation - updates only 1RM trend when selected exercise changes
+  // Dedicated range-scoped 1RM progression calculation — only updates when selected exercise or timeRange changes
   const active1RMTrend = useMemo(() => {
     if (!active1RMExerciseId) return [];
-    return index.e1rmHistoryByExercise.get(active1RMExerciseId) || [];
-  }, [index.e1rmHistoryByExercise, active1RMExerciseId]);
+    return selectExercise1RMProgression(
+      index,
+      active1RMExerciseId,
+      baseAggregated.currentRange ?? timeRange,
+      validCurrentDate
+    );
+  }, [index, active1RMExerciseId, baseAggregated.currentRange, timeRange, validCurrentDate]);
 
   const aggregated = useMemo(() => ({
     ...baseAggregated,
     active1RMTrend
   }), [baseAggregated, active1RMTrend]);
 
-  // 2. Heatmap calendar data consuming canonical index (computes monthly heatmap intensity locally)
+  // 2. Heatmap calendar data consuming canonical index with explicit referenceToday and completion/future segregation
   const heatmapGrid = useCalendarGrid({
     monthDate: currentHeatmapMonth,
     index,
     workoutMap,
-    weekStartsOn: 1
+    weekStartsOn: 1,
+    referenceToday: validCurrentDate
   });
 
   const heatmapSummary = useMemo(() => {
@@ -82,9 +124,9 @@ export function useAnalyticsData({
       coreWorkoutByCycleDayMap,
       currentHeatmapMonth,
       appState?.cycleStart,
-      currentDate
+      validCurrentDate
     );
-  }, [index, coreWorkoutByCycleDayMap, currentHeatmapMonth, appState?.cycleStart, currentDate]);
+  }, [index, coreWorkoutByCycleDayMap, currentHeatmapMonth, appState?.cycleStart, validCurrentDate]);
 
   const heatmapData = useMemo(() => {
     const logVolMap: Record<string, number> = index.volumeByDate || {};
@@ -125,11 +167,11 @@ export function useAnalyticsData({
     });
   }, [muscleMetric, aggregated.rangeMuscleVolume, aggregated.rangeMuscleSets, aggregated.rangeMuscleFrequency]);
 
-  // 4. Workout Distribution Pie Chart Data
+  // 4. Workout Distribution Pie Chart Data (Phase B6: separates explicit custom vs unresolved)
   const workoutPieData = useMemo(() => {
     return (Object.entries(aggregated.workoutTypeDistribution) as [string, number][])
       .map(([type, count]) => ({
-        name: type.toUpperCase(),
+        name: type === 'unresolved' ? 'UNRESOLVED' : type.toUpperCase(),
         type,
         value: count,
         color: WORKOUT_COLORS[type as WorkoutType] || SEMANTIC_COLORS.zinc
@@ -137,72 +179,109 @@ export function useAnalyticsData({
       .sort((a, b) => b.value - a.value);
   }, [aggregated.workoutTypeDistribution]);
 
-  // 5. Data-derived Insights
-  const insightsList = useMemo(() => {
-    const list: string[] = [];
+  // 5. Weekly Analytics Trends (Mon-Sun), Period Comparisons & Progression Intelligence (Phases C & D)
+  const weeklyTrends = useMemo(() => {
+    return selectWeeklyAnalyticsTrends(index, timeRange, validCurrentDate);
+  }, [index, timeRange, validCurrentDate]);
 
+  const activeWindowStartDate = useMemo(() => {
+    if (baseAggregated.currentRange?.start) return baseAggregated.currentRange.start;
+    if (timeRange === '7d') return format(subDays(validCurrentDate, 6), 'yyyy-MM-dd');
+    if (timeRange === '30d') return format(subDays(validCurrentDate, 29), 'yyyy-MM-dd');
+    if (timeRange === '90d') return format(subDays(validCurrentDate, 89), 'yyyy-MM-dd');
+    return baseAggregated.firstLogDate || '1970-01-01';
+  }, [baseAggregated.currentRange, baseAggregated.firstLogDate, timeRange, validCurrentDate]);
+
+  const movementPatternBalance = useMemo(() => {
+    return selectMovementPatternBalance(index, activeWindowStartDate, validTodayStr);
+  }, [index, activeWindowStartDate, validTodayStr]);
+
+  const targetEvaluations = useMemo(() => {
+    return evaluateWeeklySetTargets(weeklyTrends, weeklySetTargets);
+  }, [weeklyTrends, weeklySetTargets]);
+
+  const exerciseProgressions = useMemo(() => {
+    if (!baseAggregated.currentRange || !baseAggregated.previousRange) return [];
+    return selectExerciseProgressionComparisons(
+      index,
+      baseAggregated.currentRange,
+      baseAggregated.previousRange
+    );
+  }, [index, baseAggregated.currentRange, baseAggregated.previousRange]);
+
+  const repBandPRs = useMemo(() => selectRepBandPRs(index), [index]);
+
+  const nonExternalProgressions = useMemo(() => {
+    return selectNonExternalExerciseProgressions(
+      index,
+      baseAggregated.currentRange ?? timeRange,
+      validCurrentDate
+    );
+  }, [index, baseAggregated.currentRange, timeRange, validCurrentDate]);
+
+  const muscleWorkloadContext = useMemo(() => {
+    return selectMuscleWorkloadContext(index, validCurrentDate);
+  }, [index, validCurrentDate]);
+
+  const longitudinalAlerts = useMemo(() => {
+    return selectLongitudinalBalanceAlerts({
+      weeklyTrends,
+      targetEvaluations,
+      movementPatternBalance
+    });
+  }, [weeklyTrends, targetEvaluations, movementPatternBalance]);
+
+  const evidenceFindings = useMemo(() => {
+    return selectEvidenceProgressFindings({
+      timeRange,
+      periodComparison: baseAggregated.periodComparison ?? null,
+      weeklyTrends,
+      exerciseProgressions,
+      longitudinalAlerts,
+      muscleBalance: baseAggregated.periodComparison?.current.muscleBalance
+    });
+  }, [
+    timeRange,
+    baseAggregated.periodComparison,
+    weeklyTrends,
+    exerciseProgressions,
+    longitudinalAlerts
+  ]);
+
+  // 6. Canonical Evidence-Based Insights List
+  const insightsList = useMemo(() => {
     if (aggregated.rangeLogsCount === 0) {
       return ['No completed training logs in this window. Complete a session to generate performance analytics.'];
     }
-
-    // Top muscle volume (exclude Uncategorized from muscle focus insights)
-    const topMuscle = (Object.entries(aggregated.rangeMuscleVolume) as [MuscleCategory, number][])
-      .filter(([cat]) => cat !== 'Uncategorized')
-      .sort((a, b) => b[1] - a[1])[0];
-    if (topMuscle && topMuscle[1] > 0 && aggregated.rangeVolume > 0) {
-      const pct = Math.round((topMuscle[1] / aggregated.rangeVolume) * 100);
-      list.push(`${topMuscle[0]} volume represents ${pct}% of total tonnage (${(topMuscle[1] / 1000).toFixed(1)}k kg) during this period.`);
+    if (evidenceFindings.length > 0) {
+      return evidenceFindings.map((f) => f.summary);
     }
-
-    // Routine focus
-    if (workoutPieData.length > 0) {
-      const topRoutine = workoutPieData[0];
-      list.push(`${topRoutine.name} routines account for the highest session frequency (${topRoutine.value} sessions).`);
-    }
-
-    // Scheduled adherence
-    if (aggregated.adherence.evaluatedScheduledWorkouts > 0) {
-      const pendingSuffix = aggregated.isTodayCorePending ? '; today pending' : '';
-      list.push(
-        `Core scheduled adherence stands at ${aggregated.adherencePct}% (${aggregated.completedScheduledCore}/${aggregated.adherence.evaluatedScheduledWorkouts} scheduled workouts completed${pendingSuffix}).`
-      );
-    }
-
-    // Most frequent movement
-    if (aggregated.mostFrequentExercises.length > 0) {
-      const topEx = aggregated.mostFrequentExercises[0];
-      list.push(`${topEx.name} is the most frequently performed exercise with ${topEx.count} logged sessions.`);
-    }
-
-    // Measured duration
-    if (aggregated.avgDuration > 0) {
-      list.push(`Workouts averaged ${aggregated.avgDuration} minutes of active training duration.`);
-    }
-
-    return list;
-  }, [
-    aggregated.rangeLogsCount,
-    aggregated.rangeMuscleVolume,
-    aggregated.rangeVolume,
-    aggregated.adherence.evaluatedScheduledWorkouts,
-    aggregated.adherencePct,
-    aggregated.completedScheduledCore,
-    aggregated.isTodayCorePending,
-    aggregated.mostFrequentExercises,
-    aggregated.avgDuration,
-    workoutPieData
-  ]);
+    return [
+      'Completed sessions recorded in this period, but multi-period comparative criteria are not yet met.'
+    ];
+  }, [aggregated.rangeLogsCount, evidenceFindings]);
 
   return {
     index,
     workoutMap,
     coreWorkoutByCycleDayMap,
     priorityExercises,
+    selectable1RMExercises: default1RMSelection.selectableExercises,
     active1RMExerciseId,
+    resolved1RMExerciseName,
     aggregated,
     heatmapData,
     muscleChartData,
     workoutPieData,
+    weeklyTrends,
+    movementPatternBalance,
+    targetEvaluations,
+    exerciseProgressions,
+    repBandPRs,
+    nonExternalProgressions,
+    muscleWorkloadContext,
+    longitudinalAlerts,
+    evidenceFindings,
     insightsList,
     getCycleDayForDate
   };

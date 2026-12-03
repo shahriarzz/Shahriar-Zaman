@@ -11,14 +11,26 @@ import {
   eachDayOfInterval
 } from 'date-fns';
 import { Workout, SetLog } from '../types/fitness';
-import type { FitnessIndex, ExerciseIndexEntry } from './fitnessDerivedSelectors';
+import type {
+  FitnessIndex,
+  ExerciseIndexEntry,
+  WeeklyAnalyticsTrendsResult,
+  PeriodComparisonSummary,
+  MovementPatternBalanceResult,
+  WeeklyCategoryTargetEvaluation,
+  AnalyticsTimeRange
+} from './fitnessDerivedSelectors';
+import { ALL_MUSCLE_GROUPS, MUSCLE_GROUP_LABELS, MuscleBalanceResult, MuscleGroup } from './muscleIntelligence';
+import { MuscleCategory } from './exerciseResolver';
 import {
   isCompletedSession,
   buildCycleScheduleResolver,
   CycleScheduleResolver,
   parseStrictWeight,
   parseStrictReps,
-  calculateE1RM
+  calculateE1RM,
+  isValidCalendarDate,
+  resolveLocalCalendarDate
 } from './fitnessCalculations';
 
 // ----------------------------------------------------------------------------
@@ -120,7 +132,11 @@ export interface PerformanceEvaluationWindow {
 export interface PerformanceScoreComponent {
   score: number | null;
   weight: number;
+  baseWeight: number;
   available: boolean;
+  sampleCount: number;
+  minimumSampleCount: number;
+  availabilityReason: string;
   windowType: 'current_window' | 'previous_window' | 'lifetime_baseline';
   windowDescription: string;
 }
@@ -136,6 +152,9 @@ export interface PerformanceScoreInsight {
     volumeConsistency: PerformanceScoreComponent;
   };
   confidence: 'high' | 'medium' | 'low';
+  availableComponentsCount: number;
+  availableWeightSum: number;
+  unavailableReason: string | null;
   primaryFactors: string[];
   evaluationWindow: PerformanceEvaluationWindow;
 }
@@ -501,12 +520,17 @@ function calculateExerciseStrengthTrend(
   currentRange: DateRange,
   comparisonRange: DateRange
 ): ExerciseStrengthTrendBreakdown | null {
+  // Strength e1RM comparisons apply strictly to weighted external-load exercises
+  if (exerciseEntry.resolvedExercise && exerciseEntry.resolvedExercise.resolvedLoadMode !== 'external') {
+    return null;
+  }
+
   // entry.sessions only contains completed sessions with completed sets
   const currentSessions = exerciseEntry.sessions.filter(
-    s => s.date >= currentRange.start && s.date <= currentRange.end && s.maxE1RM > 0
+    s => isValidCalendarDate(s.date) && s.date >= currentRange.start && s.date <= currentRange.end && s.maxE1RM > 0
   );
   const previousSessions = exerciseEntry.sessions.filter(
-    s => s.date >= comparisonRange.start && s.date <= comparisonRange.end && s.maxE1RM > 0
+    s => isValidCalendarDate(s.date) && s.date >= comparisonRange.start && s.date <= comparisonRange.end && s.maxE1RM > 0
   );
 
   if (currentSessions.length === 0 || previousSessions.length === 0) {
@@ -625,9 +649,7 @@ export function calculatePerformanceScore({
 }: CalculatePerformanceScoreOptions): PerformanceScoreInsight {
   const primaryFactors: string[] = [];
 
-  const parsedNow = typeof now === 'string' ? parseISO(now) : now;
-  const validNow = isValid(parsedNow) ? startOfDay(parsedNow) : startOfDay(new Date());
-
+  const validNow = resolveLocalCalendarDate(now);
   const currentEndStr = format(validNow, 'yyyy-MM-dd');
   const currentStartStr = format(subDays(validNow, 27), 'yyyy-MM-dd');
   const prevEndStr = format(subDays(validNow, 28), 'yyyy-MM-dd');
@@ -638,9 +660,11 @@ export function calculatePerformanceScore({
     previousRange: { start: prevStartStr, end: prevEndStr }
   };
 
-  // Component 1: Adherence (weight 0.25)
+  // Component 1: Adherence (baseWeight 0.25, minimum 4 evaluated scheduled core workouts)
+  const minAdherenceSamples = 4;
+  const adherenceSamples = adherence.evaluatedScheduledWorkouts;
+  const adherenceAvailable = adherenceSamples >= minAdherenceSamples;
   let adherenceScore: number | null = null;
-  const adherenceAvailable = adherence.evaluatedScheduledWorkouts > 0;
   if (adherenceAvailable) {
     adherenceScore = Math.min(100, Math.max(0, adherence.percent));
     if (adherenceScore >= 90) {
@@ -653,16 +677,43 @@ export function calculatePerformanceScore({
   const adherenceComponent: PerformanceScoreComponent = {
     score: adherenceScore,
     weight: 0.25,
+    baseWeight: 0.25,
     available: adherenceAvailable,
+    sampleCount: adherenceSamples,
+    minimumSampleCount: minAdherenceSamples,
+    availabilityReason: adherenceAvailable
+      ? `Evaluated ${adherenceSamples} scheduled core workouts.`
+      : `Requires at least ${minAdherenceSamples} evaluated scheduled core workouts (${adherenceSamples}/${minAdherenceSamples}).`,
     windowType: 'current_window',
     windowDescription: `Current evaluation window (${evalWindow.currentRange.start} to ${evalWindow.currentRange.end})`
   };
 
-  // Component 2: Completion (weight 0.15)
+  // Component 2: Set completion (baseWeight 0.15, minimum 10 eligible set rows from verified completed sessions)
+  const minCompletionSamples = 10;
+  let eligibleSetRowsCount = 0;
+  let completedSetRowsCount = 0;
+  Object.entries(index.eligibleSetRowsByDate || {}).forEach(([d, rows]) => {
+    if (isValidCalendarDate(d) && d >= evalWindow.currentRange.start && d <= evalWindow.currentRange.end) {
+      eligibleSetRowsCount += rows || 0;
+      completedSetRowsCount += index.completedSetsByDate?.[d] || 0;
+    }
+  });
+
+  const resolvedCompletionRate =
+    completionRate !== undefined && Number.isFinite(completionRate)
+      ? completionRate
+      : eligibleSetRowsCount > 0
+      ? completedSetRowsCount / eligibleSetRowsCount
+      : undefined;
+
+  const completionAvailable =
+    eligibleSetRowsCount >= minCompletionSamples &&
+    resolvedCompletionRate !== undefined &&
+    Number.isFinite(resolvedCompletionRate);
+
   let completionScore: number | null = null;
-  const completionAvailable = completionRate !== undefined && Number.isFinite(completionRate);
-  if (completionAvailable && completionRate !== undefined) {
-    completionScore = Math.min(100, Math.max(0, Math.round(completionRate * 100)));
+  if (completionAvailable && resolvedCompletionRate !== undefined) {
+    completionScore = Math.min(100, Math.max(0, Math.round(resolvedCompletionRate * 100)));
     if (completionScore >= 90) {
       primaryFactors.push('Consistent set completion rate');
     }
@@ -671,14 +722,27 @@ export function calculatePerformanceScore({
   const completionComponent: PerformanceScoreComponent = {
     score: completionScore,
     weight: 0.15,
+    baseWeight: 0.15,
     available: completionAvailable,
+    sampleCount: eligibleSetRowsCount,
+    minimumSampleCount: minCompletionSamples,
+    availabilityReason: completionAvailable
+      ? `Evaluated ${eligibleSetRowsCount} eligible set rows across completed sessions.`
+      : `Requires at least ${minCompletionSamples} eligible set rows from completed sessions (${eligibleSetRowsCount}/${minCompletionSamples}).`,
     windowType: 'current_window',
     windowDescription: `Current evaluation window (${evalWindow.currentRange.start} to ${evalWindow.currentRange.end})`
   };
 
-  // Component 3: Strength progression (weight 0.30)
+  // Component 3: Strength progression (baseWeight 0.30, minimum 3 comparable weighted exercises)
+  const minStrengthSamples = 3;
+  const strengthSamples = strengthTrend?.comparableExercises ?? 0;
+  const strengthAvailable =
+    strengthSamples >= minStrengthSamples &&
+    strengthTrend?.percentChange !== null &&
+    strengthTrend?.percentChange !== undefined &&
+    Number.isFinite(strengthTrend.percentChange);
+
   let strengthScore: number | null = null;
-  const strengthAvailable = strengthTrend?.percentChange !== null && strengthTrend?.percentChange !== undefined;
   if (strengthAvailable && strengthTrend && strengthTrend.percentChange !== null) {
     const baseline = 75;
     const scaled = baseline + (strengthTrend.percentChange * 5);
@@ -695,41 +759,44 @@ export function calculatePerformanceScore({
   const strengthProgressionComponent: PerformanceScoreComponent = {
     score: strengthScore,
     weight: 0.30,
+    baseWeight: 0.30,
     available: strengthAvailable,
+    sampleCount: strengthSamples,
+    minimumSampleCount: minStrengthSamples,
+    availabilityReason: strengthAvailable
+      ? `Compared ${strengthSamples} weighted exercises across current and prior windows.`
+      : `Requires at least ${minStrengthSamples} comparable weighted exercises (${strengthSamples}/${minStrengthSamples}).`,
     windowType: 'previous_window',
     windowDescription: `Current window (${evalWindow.currentRange.start} to ${evalWindow.currentRange.end}) vs previous window (${evalWindow.previousRange.start} to ${evalWindow.previousRange.end})`
   };
 
-  // Component 4: Performance vs previous sessions (weight 0.15)
-  // Evaluates exercises whose latest session occurred within the evaluation window vs their preceding session
-  let performanceScoreVal: number | null = null;
-  let performanceAvailable = false;
+  // Component 4: Performance vs previous sessions (baseWeight 0.15, minimum 3 comparable weighted pairs)
+  const minPrevPairSamples = 3;
   const recentRatios: number[] = [];
-
   const windowStartStr = evalWindow.currentRange.start;
   const windowEndStr = evalWindow.currentRange.end;
-  const maxPrecedingAgeDaysStr = format(subDays(validNow, 90), 'yyyy-MM-dd');
+  const maxPrecedingAgeDaysStr = format(subDays(resolveLocalCalendarDate(evalWindow.currentRange.end), 90), 'yyyy-MM-dd');
 
   index.exerciseIndex.forEach(entry => {
+    if (entry.resolvedExercise && entry.resolvedExercise.resolvedLoadMode !== 'external') {
+      return;
+    }
     if (entry.sessions.length >= 2) {
       const s0 = entry.sessions[0];
       const s1 = entry.sessions[1];
-      // Latest session must be within the current evaluation window
-      if (s0.date < windowStartStr || s0.date > windowEndStr) {
-        return;
-      }
-      // Immediately preceding session must be within the comparison window
-      if (s1.date < maxPrecedingAgeDaysStr) {
-        return;
-      }
+      if (!isValidCalendarDate(s0.date) || !isValidCalendarDate(s1.date)) return;
+      if (s0.date < windowStartStr || s0.date > windowEndStr) return;
+      if (s1.date < maxPrecedingAgeDaysStr) return;
       if (s0.maxE1RM > 0 && s1.maxE1RM > 0) {
         recentRatios.push(s0.maxE1RM / s1.maxE1RM);
       }
     }
   });
 
-  if (recentRatios.length > 0) {
-    performanceAvailable = true;
+  const prevPairSamples = recentRatios.length;
+  const performanceAvailable = prevPairSamples >= minPrevPairSamples;
+  let performanceScoreVal: number | null = null;
+  if (performanceAvailable) {
     const medianRatio = median(recentRatios);
     if (medianRatio >= 1.05) performanceScoreVal = 95;
     else if (medianRatio >= 1.0) performanceScoreVal = 85;
@@ -741,71 +808,86 @@ export function calculatePerformanceScore({
   const performanceVsPreviousComponent: PerformanceScoreComponent = {
     score: performanceScoreVal,
     weight: 0.15,
+    baseWeight: 0.15,
     available: performanceAvailable,
+    sampleCount: prevPairSamples,
+    minimumSampleCount: minPrevPairSamples,
+    availabilityReason: performanceAvailable
+      ? `Compared ${prevPairSamples} recent weighted exercise sessions vs prior baseline.`
+      : `Requires at least ${minPrevPairSamples} comparable weighted exercise pairs (${prevPairSamples}/${minPrevPairSamples}).`,
     windowType: 'current_window',
-    windowDescription: `Exercises in current window (${evalWindow.currentRange.start} to ${evalWindow.currentRange.end}) vs preceding baseline`
+    windowDescription: `Weighted exercises in current window (${evalWindow.currentRange.start} to ${evalWindow.currentRange.end}) vs preceding baseline`
   };
 
-  // Component 5: Volume consistency (weight 0.15)
-  // Build consecutive calendar weeks for evaluation period, strictly preserving zero-volume weeks
+  // Component 5: Weekly volume regularity (baseWeight 0.15, minimum 3 strictly elapsed full Mon-Sun weeks)
+  const minVolumeWeeks = 3;
   let volumeScore: number | null = null;
-  let volumeAvailable = false;
 
-  const endParsed = parseISO(evalWindow.currentRange.end);
-  const validEvalEnd = isValid(endParsed) ? endParsed : validNow;
+  const validEvalEnd = resolveLocalCalendarDate(evalWindow.currentRange.end);
+  const evalEndStr = format(validEvalEnd, 'yyyy-MM-dd');
   const currentWeekStart = startOfWeek(validEvalEnd, { weekStartsOn: 1 });
 
-  // Check user active calendar history
   const firstSessionStr = index.lifetimeStats.firstSessionDate;
-  const hasHistory = !!firstSessionStr;
-  const firstSessionDate = hasHistory ? parseISO(firstSessionStr) : null;
-  const earliestWeekStart = (hasHistory && isValid(firstSessionDate))
-    ? startOfWeek(firstSessionDate!, { weekStartsOn: 1 })
+  const hasHistory = Boolean(firstSessionStr && isValidCalendarDate(firstSessionStr));
+  const earliestWeekStart = hasHistory
+    ? startOfWeek(parseISO(firstSessionStr!), { weekStartsOn: 1 })
     : currentWeekStart;
 
-  // Build the 4 consecutive calendar weeks ending at current week, enforcing upper bound
-  const consecutiveWeeks: { weekStart: Date; weekStr: string; volume: number }[] = [];
-  for (let i = 3; i >= 0; i--) {
+  const eligibleElapsedWeeks: { weekStartStr: string; weekEndStr: string; volume: number }[] = [];
+
+  for (let i = 5; i >= 0; i--) {
     const wStart = subWeeks(currentWeekStart, i);
-    const weekStr = format(wStart, 'MMM dd, yyyy');
     const wEnd = endOfWeek(wStart, { weekStartsOn: 1 });
+    const wStartStr = format(wStart, 'yyyy-MM-dd');
+    const wEndStr = format(wEnd, 'yyyy-MM-dd');
+
+    // Only evaluate strictly elapsed full Mon-Sun weeks (Sunday must have ended; current partial week excluded)
+    if (wEndStr >= evalEndStr) continue;
+    if (!hasHistory || wStart < earliestWeekStart) continue;
+
     const weekDays = eachDayOfInterval({ start: wStart, end: wEnd });
-    let volume = 0;
+    let weekExternalVolume = 0;
+    let weekCompletedSessions = 0;
+
     weekDays.forEach(d => {
       const dStr = format(d, 'yyyy-MM-dd');
-      if (dStr <= evalWindow.currentRange.end) {
-        volume += (index.volumeByDate[dStr] || 0);
-      }
+      weekExternalVolume += index.volumeByDate[dStr] || 0;
+      weekCompletedSessions += index.completedSessionCountByDate?.[dStr] || 0;
     });
-    consecutiveWeeks.push({ weekStart: wStart, weekStr, volume });
+
+    // Exclude bodyweight-only / zero-tonnage completed weeks from external-tonnage regularity samples
+    if (weekCompletedSessions > 0 && weekExternalVolume === 0) {
+      continue;
+    }
+
+    eligibleElapsedWeeks.push({
+      weekStartStr: wStartStr,
+      weekEndStr: wEndStr,
+      volume: weekExternalVolume
+    });
   }
 
-  // Weeks that fall within the user's active calendar history
-  const weeksInHistory = consecutiveWeeks.filter(w => w.weekStart >= earliestWeekStart);
+  const evaluatedWeeks = eligibleElapsedWeeks.slice(-4);
+  const volumeSamples = evaluatedWeeks.length;
+  const volumeAvailable = hasHistory && volumeSamples >= minVolumeWeeks;
 
-  // Require at least 2 distinct calendar weeks in user history to evaluate volume consistency
-  if (hasHistory && weeksInHistory.length >= 2) {
-    volumeAvailable = true;
-    const evaluatedWeeks = weeksInHistory.slice(-4);
+  if (volumeAvailable) {
     const evaluatedVolumes = evaluatedWeeks.map(w => w.volume);
     const minV = Math.min(...evaluatedVolumes);
     const maxV = Math.max(...evaluatedVolumes);
 
     if (minV === 0) {
-      // Missed week with zero volume: volume consistency decreases appropriately
       volumeScore = 50;
-      primaryFactors.push('Inconsistent weekly volume (zero-volume week detected)');
+      primaryFactors.push('Inconsistent weekly volume regularity (zero-volume elapsed week detected)');
     } else {
       const ratio = maxV > 0 ? minV / maxV : 0;
       if (ratio >= 0.7) {
         volumeScore = 90;
-        primaryFactors.push('Consistent weekly volume load');
+        primaryFactors.push('Consistent weekly volume regularity across completed weeks');
       } else if (ratio >= 0.5) {
         volumeScore = 75;
       } else {
-        // Deload / taper secondary interpretation: when non-zero volume drops with high adherence
-        const isHighConsistency = (adherenceAvailable && (adherenceScore || 0) >= 80) || (completionAvailable && (completionScore || 0) >= 80);
-        volumeScore = isHighConsistency ? 75 : 60;
+        volumeScore = 60;
       }
     }
   }
@@ -813,9 +895,23 @@ export function calculatePerformanceScore({
   const volumeConsistencyComponent: PerformanceScoreComponent = {
     score: volumeScore,
     weight: 0.15,
+    baseWeight: 0.15,
     available: volumeAvailable,
+    sampleCount: volumeSamples,
+    minimumSampleCount: minVolumeWeeks,
+    availabilityReason: volumeAvailable
+      ? `Evaluated ${volumeSamples} strictly elapsed Mon–Sun weeks with external-load observations.`
+      : `Requires at least ${minVolumeWeeks} strictly elapsed Mon–Sun weeks excluding partial or bodyweight-only weeks (${volumeSamples}/${minVolumeWeeks}).`,
     windowType: 'current_window',
-    windowDescription: `Consecutive calendar weeks up to ${evalWindow.currentRange.end}`
+    windowDescription: `Strictly elapsed Mon–Sun calendar weeks before ${evalEndStr} (partial week excluded)`
+  };
+
+  const componentsMap = {
+    adherence: adherenceComponent,
+    completion: completionComponent,
+    strengthProgression: strengthProgressionComponent,
+    performanceVsPrevious: performanceVsPreviousComponent,
+    volumeConsistency: volumeConsistencyComponent
   };
 
   const rawComponents = [
@@ -826,28 +922,38 @@ export function calculatePerformanceScore({
     volumeConsistencyComponent
   ];
 
-  const availableWeights = rawComponents.filter(c => c.available && c.score !== null);
-  const sumWeights = availableWeights.reduce((sum, c) => sum + c.weight, 0);
+  const availableComponents = rawComponents.filter(c => c.available && c.score !== null);
+  const availableComponentsCount = availableComponents.length;
+  const availableWeightSum = Math.round(availableComponents.reduce((sum, c) => sum + c.baseWeight, 0) * 100) / 100;
 
-  if (sumWeights === 0) {
+  // Composite eligibility gate: >= 4 available components AND >= 0.85 available base weight
+  if (availableComponentsCount < 4 || availableWeightSum < 0.85) {
+    const missingNames: string[] = [];
+    if (!adherenceComponent.available) missingNames.push('Adherence');
+    if (!completionComponent.available) missingNames.push('Set Completion');
+    if (!strengthProgressionComponent.available) missingNames.push('Strength Progression');
+    if (!performanceVsPreviousComponent.available) missingNames.push('Performance vs Previous');
+    if (!volumeConsistencyComponent.available) missingNames.push('Weekly Volume Regularity');
+
+    const reason =
+      `Composite score unavailable (${availableComponentsCount}/5 components, ${Math.round(availableWeightSum * 100)}% of 85% minimum base weight). ` +
+      (missingNames.length > 0 ? `Insufficient evidence for: ${missingNames.join(', ')}.` : '');
+
     return {
       score: null,
       status: 'Unavailable',
-      components: {
-        adherence: adherenceComponent,
-        completion: completionComponent,
-        strengthProgression: strengthProgressionComponent,
-        performanceVsPrevious: performanceVsPreviousComponent,
-        volumeConsistency: volumeConsistencyComponent
-      },
+      components: componentsMap,
       confidence: 'low',
-      primaryFactors: ['Insufficient baseline data for scoring'],
+      availableComponentsCount,
+      availableWeightSum,
+      unavailableReason: reason,
+      primaryFactors: [reason],
       evaluationWindow: evalWindow
     };
   }
 
-  const weightedSum = availableWeights.reduce((sum, c) => sum + (c.score! * c.weight), 0);
-  const finalScore = Math.round(weightedSum / sumWeights);
+  const weightedSum = availableComponents.reduce((sum, c) => sum + (c.score! * c.baseWeight), 0);
+  const finalScore = Math.round(weightedSum / availableWeightSum);
 
   let status: PerformanceScoreStatus;
   if (finalScore >= 90) status = 'Excellent';
@@ -856,20 +962,24 @@ export function calculatePerformanceScore({
   else if (finalScore >= 60) status = 'Needs attention';
   else status = 'Struggling';
 
-  const confidence: 'high' | 'medium' | 'low' =
-    availableWeights.length >= 4 ? 'high' : availableWeights.length >= 2 ? 'medium' : 'low';
+  const hasStrongEvidence =
+    availableComponentsCount === 5 &&
+    adherenceComponent.sampleCount >= 6 &&
+    completionComponent.sampleCount >= 20 &&
+    strengthProgressionComponent.sampleCount >= 4 &&
+    performanceVsPreviousComponent.sampleCount >= 4 &&
+    volumeConsistencyComponent.sampleCount >= 4;
+
+  const confidence: 'high' | 'medium' | 'low' = hasStrongEvidence ? 'high' : 'medium';
 
   return {
     score: finalScore,
     status,
-    components: {
-      adherence: adherenceComponent,
-      completion: completionComponent,
-      strengthProgression: strengthProgressionComponent,
-      performanceVsPrevious: performanceVsPreviousComponent,
-      volumeConsistency: volumeConsistencyComponent
-    },
+    components: componentsMap,
     confidence,
+    availableComponentsCount,
+    availableWeightSum,
+    unavailableReason: null,
     primaryFactors,
     evaluationWindow: evalWindow
   };
@@ -881,6 +991,7 @@ export function calculatePerformanceScore({
 
 /**
  * Calculates canonical PR events across session history.
+ * Strictly tracks external-load exercises.
  * Invariant: A single completed set that simultaneously establishes a Weight PR and e1RM PR
  * counts as ONE user-visible PR event.
  */
@@ -895,21 +1006,21 @@ export function calculatePREvents(
 
   let cutoffTodayStr = index.referenceTodayStr;
   if (referenceToday !== undefined) {
-    const parsedRef = typeof referenceToday === 'string' ? parseISO(referenceToday) : referenceToday;
-    cutoffTodayStr = isValid(parsedRef) ? format(parsedRef, 'yyyy-MM-dd') : format(new Date(), 'yyyy-MM-dd');
+    cutoffTodayStr = format(resolveLocalCalendarDate(referenceToday), 'yyyy-MM-dd');
   } else if (!cutoffTodayStr) {
     cutoffTodayStr = format(new Date(), 'yyyy-MM-dd');
   }
 
   // Process chronologically across verified non-future completed sessions
   const chronologicalLogs = index.sortedLogsAscending.filter(
-    log => isCompletedSession(log) && (!log.date || log.date <= cutoffTodayStr!)
+    log => isCompletedSession(log) && isValidCalendarDate(log.date) && log.date <= cutoffTodayStr!
   );
 
   chronologicalLogs.forEach(log => {
     const monthKey = log.date.substring(0, 7);
     Object.entries(log.sets).forEach(([exId, sets]) => {
       const meta = index.exerciseMetaById.get(exId);
+      if (meta && meta.resolvedLoadMode !== 'external') return;
       const normId = meta?.id || exId;
       const exName = meta?.name || 'Exercise';
 
@@ -954,4 +1065,493 @@ export function calculatePREvents(
   });
 
   return prEvents;
+}
+
+// ----------------------------------------------------------------------------
+// 8. Exercise-Level Progression Comparisons (Phase C9)
+// ----------------------------------------------------------------------------
+
+export type ExerciseProgressionStatus = 'improving' | 'maintaining' | 'declining';
+
+export interface ExerciseProgressionComparisonItem {
+  exerciseDefinitionId: string;
+  exerciseName: string;
+  currentBestE1RM: number;
+  previousBestE1RM: number;
+  percentChange: number;
+  status: ExerciseProgressionStatus;
+  currentRange: DateRange;
+  previousRange: DateRange;
+  currentSamples: number;
+  previousSamples: number;
+}
+
+/**
+ * Classifies per-exercise weighted e1RM progression across equal-length windows.
+ * Thresholds: >= +2.5% improving, <= -2.5% declining, otherwise maintaining.
+ * Excludes non-external movements and exercises lacking positive e1RM in either window.
+ */
+export function selectExerciseProgressionComparisons(
+  index: FitnessIndex,
+  currentRange: DateRange,
+  comparisonRange: DateRange
+): ExerciseProgressionComparisonItem[] {
+  const results: ExerciseProgressionComparisonItem[] = [];
+
+  index.exerciseIndex.forEach(entry => {
+    if (entry.resolvedExercise && entry.resolvedExercise.resolvedLoadMode !== 'external') {
+      return;
+    }
+
+    const currentSessions = entry.sessions.filter(
+      s => isValidCalendarDate(s.date) && s.date >= currentRange.start && s.date <= currentRange.end && s.maxE1RM > 0
+    );
+    const previousSessions = entry.sessions.filter(
+      s => isValidCalendarDate(s.date) && s.date >= comparisonRange.start && s.date <= comparisonRange.end && s.maxE1RM > 0
+    );
+
+    if (currentSessions.length === 0 || previousSessions.length === 0) {
+      return;
+    }
+
+    const currentBestE1RM = Math.round(Math.max(...currentSessions.map(s => s.maxE1RM)) * 10) / 10;
+    const previousBestE1RM = Math.round(Math.max(...previousSessions.map(s => s.maxE1RM)) * 10) / 10;
+    if (currentBestE1RM <= 0 || previousBestE1RM <= 0) return;
+
+    const percentChange = Math.round((((currentBestE1RM - previousBestE1RM) / previousBestE1RM) * 100) * 10) / 10;
+    const status: ExerciseProgressionStatus =
+      percentChange >= 2.5
+        ? 'improving'
+        : percentChange <= -2.5
+        ? 'declining'
+        : 'maintaining';
+
+    results.push({
+      exerciseDefinitionId: entry.exerciseDefinitionId,
+      exerciseName: entry.name,
+      currentBestE1RM,
+      previousBestE1RM,
+      percentChange,
+      status,
+      currentRange,
+      previousRange: comparisonRange,
+      currentSamples: currentSessions.length,
+      previousSamples: previousSessions.length
+    });
+  });
+
+  return results.sort(
+    (a, b) => Math.abs(b.percentChange) - Math.abs(a.percentChange) || a.exerciseName.localeCompare(b.exerciseName)
+  );
+}
+
+// ----------------------------------------------------------------------------
+// 9. Longitudinal Balance Alerts (Phase D6)
+// ----------------------------------------------------------------------------
+
+export interface LongitudinalBalanceAlert {
+  id: string;
+  kind: 'target_below' | 'target_above' | 'muscle_distribution_shift' | 'coverage_notice';
+  severity: 'caution' | 'info';
+  category?: MuscleCategory;
+  muscle?: MuscleGroup;
+  title: string;
+  summary: string;
+  weeksObserved: number;
+  matchingWeeksCount: number;
+  coveragePercent: number | null;
+}
+
+export function selectLongitudinalBalanceAlerts({
+  weeklyTrends,
+  targetEvaluations,
+  movementPatternBalance
+}: {
+  weeklyTrends: WeeklyAnalyticsTrendsResult;
+  targetEvaluations: WeeklyCategoryTargetEvaluation[];
+  movementPatternBalance?: MovementPatternBalanceResult;
+}): LongitudinalBalanceAlert[] {
+  const alerts: LongitudinalBalanceAlert[] = [];
+
+  // 1. User-defined weekly primary-set target adherence across >= 3 of last 4 complete weeks
+  const completeWeeks = weeklyTrends.weeks.filter(w => w.status === 'complete');
+  const recentCompleteWeekKeys = new Set(completeWeeks.slice(-4).map(w => w.weekStartDate));
+
+  if (recentCompleteWeekKeys.size >= 3 && targetEvaluations.length > 0) {
+    const byCategory = new Map<MuscleCategory, WeeklyCategoryTargetEvaluation[]>();
+    targetEvaluations.forEach(ev => {
+      if (!ev.target || ev.weekStatus !== 'complete' || !recentCompleteWeekKeys.has(ev.weekStartDate)) {
+        return;
+      }
+      if (!byCategory.has(ev.category)) {
+        byCategory.set(ev.category, []);
+      }
+      byCategory.get(ev.category)!.push(ev);
+    });
+
+    Array.from(byCategory.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .forEach(([category, evals]) => {
+        if (evals.length < 3) return;
+        const belowCount = evals.filter(e => e.status === 'below').length;
+        const aboveCount = evals.filter(e => e.status === 'above').length;
+        const target = evals[0].target!;
+
+        if (belowCount >= 3) {
+          alerts.push({
+            id: `target-below-${category}`,
+            kind: 'target_below',
+            severity: 'caution',
+            category,
+            title: `${category} primary sets below target`,
+            summary: `Below your entered weekly target (${target.min}–${target.max} sets) in ${belowCount} of the last ${evals.length} completed weeks.`,
+            weeksObserved: evals.length,
+            matchingWeeksCount: belowCount,
+            coveragePercent: null
+          });
+        } else if (aboveCount >= 3) {
+          alerts.push({
+            id: `target-above-${category}`,
+            kind: 'target_above',
+            severity: 'info',
+            category,
+            title: `${category} primary sets above target`,
+            summary: `Above your entered weekly target (${target.min}–${target.max} sets) in ${aboveCount} of the last ${evals.length} completed weeks.`,
+            weeksObserved: evals.length,
+            matchingWeeksCount: aboveCount,
+            coveragePercent: null
+          });
+        }
+      });
+  }
+
+  // 2. Personal-baseline WSE concentration shifts (requires >= 4 complete weeks & >= 70% coverage)
+  if (completeWeeks.length >= 4) {
+    const baselineWeeks = completeWeeks.slice(-4, -1);
+    const latestComplete = completeWeeks[completeWeeks.length - 1];
+    const latestCov = latestComplete.attributionCoverage.coveragePercent;
+    const minBaselineCov = baselineWeeks.reduce<number>(
+      (minVal, w) => Math.min(minVal, w.attributionCoverage.coveragePercent ?? 0),
+      100
+    );
+
+    if (
+      latestCov !== null &&
+      latestCov >= 70 &&
+      minBaselineCov >= 70 &&
+      latestComplete.totalWSE > 0
+    ) {
+      const shiftCandidates: { muscle: MuscleGroup; latestShare: number; baselineShare: number; diffPts: number }[] = [];
+
+      ALL_MUSCLE_GROUPS.forEach(muscle => {
+        const latestShare = (latestComplete.wseByMuscle[muscle] / latestComplete.totalWSE) * 100;
+        const baselineShares = baselineWeeks
+          .filter(w => w.totalWSE > 0)
+          .map(w => (w.wseByMuscle[muscle] / w.totalWSE) * 100);
+        if (baselineShares.length < 3) return;
+        const avgBaselineShare = baselineShares.reduce((s, v) => s + v, 0) / baselineShares.length;
+        const diffPts = latestShare - avgBaselineShare;
+        if (diffPts >= 12 && latestShare >= avgBaselineShare * 1.5) {
+          shiftCandidates.push({
+            muscle,
+            latestShare: Math.round(latestShare * 10) / 10,
+            baselineShare: Math.round(avgBaselineShare * 10) / 10,
+            diffPts: Math.round(diffPts * 10) / 10
+          });
+        }
+      });
+
+      shiftCandidates
+        .sort((a, b) => b.diffPts - a.diffPts || a.muscle.localeCompare(b.muscle))
+        .slice(0, 2)
+        .forEach(cand => {
+          alerts.push({
+            id: `wse-shift-${cand.muscle}`,
+            kind: 'muscle_distribution_shift',
+            severity: 'info',
+            muscle: cand.muscle,
+            title: `${MUSCLE_GROUP_LABELS[cand.muscle]} WSE concentration shift`,
+            summary: `${MUSCLE_GROUP_LABELS[cand.muscle]} accounted for ${cand.latestShare}% of completed WSE in ${latestComplete.label} (${cand.baselineShare}% prior 3-week baseline) — higher than your recent personal distribution.`,
+            weeksObserved: 4,
+            matchingWeeksCount: 1,
+            coveragePercent: latestCov
+          });
+        });
+    }
+  }
+
+  // 3. Explicit low movement-pattern coverage disclosure when requested
+  if (
+    movementPatternBalance &&
+    movementPatternBalance.totalEligibleSets >= 10 &&
+    movementPatternBalance.coveragePercent !== null &&
+    movementPatternBalance.coveragePercent < 50
+  ) {
+    alerts.push({
+      id: 'movement-pattern-coverage-low',
+      kind: 'coverage_notice',
+      severity: 'info',
+      title: 'Movement pattern classification incomplete',
+      summary: `${movementPatternBalance.classifiedSets} of ${movementPatternBalance.totalEligibleSets} completed sets (${movementPatternBalance.coveragePercent}%) have an assigned movement pattern.`,
+      weeksObserved: completeWeeks.length,
+      matchingWeeksCount: 0,
+      coveragePercent: movementPatternBalance.coveragePercent
+    });
+  }
+
+  return alerts;
+}
+
+// ----------------------------------------------------------------------------
+// 10. Evidence-Based Progress Findings (Phase C11 & D7)
+// ----------------------------------------------------------------------------
+
+export type EvidenceFindingType =
+  | 'strength_improvement'
+  | 'strength_decline'
+  | 'workload_change'
+  | 'cadence_change'
+  | 'muscle_distribution'
+  | 'balance_alert';
+
+export interface EvidenceProgressFinding {
+  id: string;
+  type: EvidenceFindingType;
+  priority: number;
+  summary: string;
+  currentValue: string;
+  previousValue: string;
+  changeText: string;
+  currentRange: DateRange | null;
+  previousRange: DateRange | null;
+  sampleCount: number;
+  coveragePercent: number | null;
+  confidence: 'high' | 'medium';
+  entityIds: string[];
+}
+
+export function selectEvidenceProgressFindings({
+  timeRange,
+  periodComparison,
+  weeklyTrends,
+  exerciseProgressions,
+  longitudinalAlerts,
+  muscleBalance
+}: {
+  timeRange: AnalyticsTimeRange;
+  periodComparison: PeriodComparisonSummary | null;
+  weeklyTrends: WeeklyAnalyticsTrendsResult;
+  exerciseProgressions: ExerciseProgressionComparisonItem[];
+  longitudinalAlerts: LongitudinalBalanceAlert[];
+  muscleBalance?: MuscleBalanceResult;
+}): EvidenceProgressFinding[] {
+  const findings: EvidenceProgressFinding[] = [];
+  const usedMetrics = new Set<string>();
+
+  // 1. Strongest comparable weighted improvement
+  const topImprovement = exerciseProgressions
+    .filter(p => p.status === 'improving')
+    .sort((a, b) => b.percentChange - a.percentChange || a.exerciseName.localeCompare(b.exerciseName))[0];
+  if (topImprovement) {
+    usedMetrics.add(`ex:${topImprovement.exerciseDefinitionId}`);
+    findings.push({
+      id: `strength-up-${topImprovement.exerciseDefinitionId}`,
+      type: 'strength_improvement',
+      priority: 1,
+      summary: `${topImprovement.exerciseName} estimated 1RM rose +${topImprovement.percentChange}% (${topImprovement.previousBestE1RM}kg to ${topImprovement.currentBestE1RM}kg) vs prior window.`,
+      currentValue: `${topImprovement.currentBestE1RM}kg`,
+      previousValue: `${topImprovement.previousBestE1RM}kg`,
+      changeText: `+${topImprovement.percentChange}%`,
+      currentRange: topImprovement.currentRange,
+      previousRange: topImprovement.previousRange,
+      sampleCount: topImprovement.currentSamples + topImprovement.previousSamples,
+      coveragePercent: null,
+      confidence: topImprovement.currentSamples >= 2 && topImprovement.previousSamples >= 2 ? 'high' : 'medium',
+      entityIds: [topImprovement.exerciseDefinitionId]
+    });
+  }
+
+  // 2. Comparable weighted decline
+  const topDecline = exerciseProgressions
+    .filter(p => p.status === 'declining')
+    .sort((a, b) => a.percentChange - b.percentChange || a.exerciseName.localeCompare(b.exerciseName))[0];
+  if (topDecline) {
+    usedMetrics.add(`ex:${topDecline.exerciseDefinitionId}`);
+    findings.push({
+      id: `strength-down-${topDecline.exerciseDefinitionId}`,
+      type: 'strength_decline',
+      priority: 2,
+      summary: `${topDecline.exerciseName} estimated 1RM declined ${topDecline.percentChange}% (${topDecline.previousBestE1RM}kg to ${topDecline.currentBestE1RM}kg) vs prior window.`,
+      currentValue: `${topDecline.currentBestE1RM}kg`,
+      previousValue: `${topDecline.previousBestE1RM}kg`,
+      changeText: `${topDecline.percentChange}%`,
+      currentRange: topDecline.currentRange,
+      previousRange: topDecline.previousRange,
+      sampleCount: topDecline.currentSamples + topDecline.previousSamples,
+      coveragePercent: null,
+      confidence: topDecline.currentSamples >= 2 && topDecline.previousSamples >= 2 ? 'high' : 'medium',
+      entityIds: [topDecline.exerciseDefinitionId]
+    });
+  }
+
+  // 3. Period-over-period external tonnage change (valid positive prior baseline only)
+  if (
+    timeRange !== 'all' &&
+    periodComparison &&
+    periodComparison.volume.status === 'valid' &&
+    periodComparison.volume.changePct !== null &&
+    Math.abs(periodComparison.volume.changePct) >= 10 &&
+    periodComparison.current.completedSessions >= 2 &&
+    periodComparison.previous.completedSessions >= 2
+  ) {
+    const pct = periodComparison.volume.changePct;
+    const sign = pct > 0 ? '+' : '';
+    usedMetrics.add('period_volume');
+    findings.push({
+      id: `volume-shift-${periodComparison.currentRange.start}`,
+      type: 'workload_change',
+      priority: 3,
+      summary: `Completed external-load tonnage changed ${sign}${pct}% (${Math.round(periodComparison.previous.volume).toLocaleString()} kg to ${Math.round(periodComparison.current.volume).toLocaleString()} kg) vs preceding ${timeRange.toUpperCase()}.`,
+      currentValue: `${Math.round(periodComparison.current.volume).toLocaleString()} kg`,
+      previousValue: `${Math.round(periodComparison.previous.volume).toLocaleString()} kg`,
+      changeText: `${sign}${pct}%`,
+      currentRange: periodComparison.currentRange,
+      previousRange: periodComparison.previousRange,
+      sampleCount: periodComparison.current.completedSessions + periodComparison.previous.completedSessions,
+      coveragePercent: null,
+      confidence: periodComparison.current.completedSessions >= 4 && periodComparison.previous.completedSessions >= 4 ? 'high' : 'medium',
+      entityIds: []
+    });
+  } else if (
+    timeRange !== 'all' &&
+    periodComparison &&
+    periodComparison.completedSets.status === 'valid' &&
+    periodComparison.completedSets.changePct !== null &&
+    Math.abs(periodComparison.completedSets.changePct) >= 15 &&
+    periodComparison.current.completedSets >= 6 &&
+    periodComparison.previous.completedSets >= 6 &&
+    !usedMetrics.has('period_volume')
+  ) {
+    const pct = periodComparison.completedSets.changePct;
+    const sign = pct > 0 ? '+' : '';
+    usedMetrics.add('period_sets');
+    findings.push({
+      id: `sets-shift-${periodComparison.currentRange.start}`,
+      type: 'workload_change',
+      priority: 3,
+      summary: `Completed sets changed ${sign}${pct}% (${periodComparison.previous.completedSets} to ${periodComparison.current.completedSets} sets) vs preceding ${timeRange.toUpperCase()}.`,
+      currentValue: `${periodComparison.current.completedSets} sets`,
+      previousValue: `${periodComparison.previous.completedSets} sets`,
+      changeText: `${sign}${pct}%`,
+      currentRange: periodComparison.currentRange,
+      previousRange: periodComparison.previousRange,
+      sampleCount: periodComparison.current.completedSessions + periodComparison.previous.completedSessions,
+      coveragePercent: null,
+      confidence: 'medium',
+      entityIds: []
+    });
+  }
+
+  // 4. Persistent longitudinal balance alerts (target or personal distribution baseline)
+  longitudinalAlerts.forEach(alert => {
+    if (alert.kind === 'coverage_notice') return;
+    const metricKey = alert.category ? `cat:${alert.category}` : alert.muscle ? `muscle:${alert.muscle}` : alert.id;
+    if (usedMetrics.has(metricKey)) return;
+    usedMetrics.add(metricKey);
+    findings.push({
+      id: `alert-${alert.id}`,
+      type: 'balance_alert',
+      priority: 4,
+      summary: alert.summary,
+      currentValue: `${alert.matchingWeeksCount}/${alert.weeksObserved} wks`,
+      previousValue: 'Personal target/baseline',
+      changeText: alert.title,
+      currentRange: weeklyTrends.rangeStart ? { start: weeklyTrends.rangeStart, end: weeklyTrends.rangeEnd } : null,
+      previousRange: null,
+      sampleCount: alert.weeksObserved,
+      coveragePercent: alert.coveragePercent,
+      confidence: alert.weeksObserved >= 4 ? 'high' : 'medium',
+      entityIds: alert.category ? [alert.category] : alert.muscle ? [alert.muscle] : []
+    });
+  });
+
+  // 5. Completed session frequency comparison
+  if (
+    timeRange !== 'all' &&
+    periodComparison &&
+    periodComparison.completedSessions.status === 'valid' &&
+    periodComparison.completedSessions.delta !== null &&
+    Math.abs(periodComparison.completedSessions.delta) >= 2
+  ) {
+    const delta = periodComparison.completedSessions.delta;
+    const sign = delta > 0 ? '+' : '';
+    usedMetrics.add('period_sessions');
+    findings.push({
+      id: `cadence-shift-${periodComparison.currentRange.start}`,
+      type: 'cadence_change',
+      priority: 5,
+      summary: `Completed session count moved by ${sign}${delta} (${periodComparison.previous.completedSessions} to ${periodComparison.current.completedSessions} sessions) vs prior equal-length window.`,
+      currentValue: `${periodComparison.current.completedSessions} sessions`,
+      previousValue: `${periodComparison.previous.completedSessions} sessions`,
+      changeText: `${sign}${delta} sessions`,
+      currentRange: periodComparison.currentRange,
+      previousRange: periodComparison.previousRange,
+      sampleCount: periodComparison.current.completedSessions + periodComparison.previous.completedSessions,
+      coveragePercent: null,
+      confidence: periodComparison.previous.completedSessions >= 3 ? 'high' : 'medium',
+      entityIds: []
+    });
+  }
+
+  // 6. Anatomical WSE distribution comparison (requires >= 60% attribution coverage in both periods)
+  if (timeRange !== 'all' && periodComparison) {
+    const curBal = muscleBalance || periodComparison.current.muscleBalance;
+    const prevBal = periodComparison.previous.muscleBalance;
+    const curCov = curBal.coverage.coveragePercent;
+    const prevCov = prevBal.coverage.coveragePercent;
+
+    if (
+      curCov !== null &&
+      prevCov !== null &&
+      curCov >= 60 &&
+      prevCov >= 60 &&
+      curBal.totalAttributedWSE > 0 &&
+      prevBal.totalAttributedWSE > 0
+    ) {
+      const prevShareMap = new Map<MuscleGroup, number>(
+        prevBal.allGroups.map(g => [g.muscle, g.sharePercent])
+      );
+      const topShift = curBal.allGroups
+        .map(g => {
+          const prevShare = prevShareMap.get(g.muscle) ?? 0;
+          return {
+            ...g,
+            prevShare,
+            diff: Math.round((g.sharePercent - prevShare) * 10) / 10
+          };
+        })
+        .sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff) || a.muscle.localeCompare(b.muscle))[0];
+
+      if (topShift && Math.abs(topShift.diff) >= 5 && !usedMetrics.has(`muscle:${topShift.muscle}`)) {
+        const sign = topShift.diff > 0 ? '+' : '';
+        findings.push({
+          id: `wse-period-${topShift.muscle}`,
+          type: 'muscle_distribution',
+          priority: 6,
+          summary: `Estimated ${topShift.label} WSE share shifted ${sign}${topShift.diff} pts (${topShift.prevShare}% to ${topShift.sharePercent}%, ${curCov}% attribution coverage).`,
+          currentValue: `${topShift.sharePercent}%`,
+          previousValue: `${topShift.prevShare}%`,
+          changeText: `${sign}${topShift.diff} pts`,
+          currentRange: periodComparison.currentRange,
+          previousRange: periodComparison.previousRange,
+          sampleCount: curBal.coverage.totalEligibleSets + prevBal.coverage.totalEligibleSets,
+          coveragePercent: curCov,
+          confidence: curCov >= 80 && prevCov >= 80 ? 'high' : 'medium',
+          entityIds: [topShift.muscle]
+        });
+      }
+    }
+  }
+
+  return findings.sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
 }

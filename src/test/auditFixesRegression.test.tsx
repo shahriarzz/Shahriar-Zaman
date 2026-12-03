@@ -9,7 +9,7 @@ import {
   sanitizeWorkout,
   sanitizeSessionLog,
 } from '../utils/fitnessCalculations';
-import { calculatePREvents } from '../utils/trainingIntelligence';
+import { calculateAdherence, calculatePREvents } from '../utils/trainingIntelligence';
 import { buildFitnessIndex } from '../utils/fitnessDerivedSelectors';
 import { INITIAL_EXERCISE_DEFINITIONS, INITIAL_WORKOUTS } from '../types/initialData';
 import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
@@ -22,6 +22,7 @@ import { ProgramIdentityCard } from '../components/manage/ProgramIdentityCard';
 import { ProgramEditor } from '../components/manage/ProgramEditor';
 import { Layout } from '../components/Layout';
 import { useAnalyticsData } from '../hooks/useAnalyticsData';
+import { useFitnessDerivedData } from '../hooks/useFitnessDerivedData';
 import { SessionLog, Workout } from '../types/fitness';
 
 const defsMap = createExerciseDefinitionMap(INITIAL_EXERCISE_DEFINITIONS);
@@ -304,7 +305,11 @@ describe('Adversarial Repository Audit Fixes — Regression Suite', () => {
       const coreMap = new Map(INITIAL_WORKOUTS.filter(w => w.isCore && w.cycleDay).map(w => [w.cycleDay!, w]));
 
       let capturedInsights: string[] = [];
+      let adherencePendingCount = 0;
+      let adherenceEvalCount = 0;
+      let adherenceCompletedCount = 0;
       const Probe: React.FC = () => {
+        const derived = useFitnessDerivedData();
         const res = useAnalyticsData({
           timeRange: '30d',
           muscleMetric: 'volume',
@@ -312,8 +317,18 @@ describe('Adversarial Repository Audit Fixes — Regression Suite', () => {
           currentHeatmapMonth: new Date(2026, 9, 1),
         });
         capturedInsights = res.insightsList;
+        adherencePendingCount = derived.adherenceInsight.pendingScheduledWorkouts;
+        adherenceEvalCount = derived.adherenceInsight.evaluatedScheduledWorkouts;
+        adherenceCompletedCount = derived.adherenceInsight.completedScheduled;
         return null;
       };
+
+      const computedAdherence = calculateAdherence({
+        index,
+        coreWorkoutByCycleDayMap: coreMap,
+        cycleStart,
+        now: today,
+      });
 
       await act(async () => {
         root.render(
@@ -324,6 +339,7 @@ describe('Adversarial Repository Audit Fixes — Regression Suite', () => {
                 currentDate: today,
                 workoutMap: new Map(INITIAL_WORKOUTS.map(w => [w.id, w])),
                 coreWorkoutByCycleDayMap: coreMap,
+                adherenceInsight: computedAdherence,
                 priorityExercises: [{ id: 'e1', name: 'Bench' }],
                 getCycleDayForDate: () => 3,
               } as any}
@@ -334,10 +350,12 @@ describe('Adversarial Repository Audit Fixes — Regression Suite', () => {
         );
       });
 
-      const adherenceLine = capturedInsights.find(l => l.includes('Core scheduled adherence stands at'));
-      expect(adherenceLine).toBeDefined();
-      expect(adherenceLine).toContain('today pending');
-      expect(adherenceLine).toContain('1/2 scheduled workouts completed');
+      expect(adherencePendingCount).toBe(1);
+      expect(adherenceCompletedCount).toBe(1);
+      expect(adherenceEvalCount).toBe(2);
+      expect(capturedInsights).toEqual([
+        'Completed sessions recorded in this period, but multi-period comparative criteria are not yet met.'
+      ]);
     });
   });
 

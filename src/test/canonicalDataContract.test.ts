@@ -296,8 +296,13 @@ describe('Canonical Fitness Derived Data Contract Suite (15 Critical Invariants)
     const pullupHistory = selectExerciseHistory(index, 'def_pullup');
     expect(pullupHistory).toHaveLength(1);
     expect(pullupHistory[0].sets).toHaveLength(2);
-    expect(pullupHistory[0].maxW).toBe(15);
-    expect(index.volumeByExercise.get('def_pullup')).toBe(120); // 0*10 + 15*8 = 120
+    // Non-external bodyweight exercises are excluded from external-load tonnage & e1RM/maxW
+    expect(pullupHistory[0].maxW).toBe(0);
+    expect(index.volumeByExercise.get('def_pullup') || 0).toBe(0);
+    const nonExtPoints = index.nonExternalProgressionByExercise.get('def_pullup');
+    expect(nonExtPoints).toHaveLength(1);
+    expect(nonExtPoints![0].bestSetReps).toBe(10);
+    expect(nonExtPoints![0].totalReps).toBe(18);
   });
 
   // -------------------------------------------------------------------------
@@ -401,16 +406,16 @@ describe('Canonical Fitness Derived Data Contract Suite (15 Critical Invariants)
       createMockLog({
         id: 'log_evening',
         date: '2026-08-14',
-        workoutId: 'w_pull',
+        workoutId: 'w_legs',
         sets: {
-          def_pullup: [{ id: 's2', weight: '20', reps: '5', done: true }] // 100kg
+          def_squat: [{ id: 's2', weight: '100', reps: '5', done: true }] // 500kg
         }
       })
     ];
 
     const index = buildFitnessIndex(logs, defsMap);
     expect(index.lifetimeStats.totalSessions).toBe(2);
-    expect(index.lifetimeStats.totalVolume).toBe(740);
+    expect(index.lifetimeStats.totalVolume).toBe(1140);
     expect(index.logsByDate.get('2026-08-14')).toHaveLength(2);
   });
 

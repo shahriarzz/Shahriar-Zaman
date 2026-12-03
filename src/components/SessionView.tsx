@@ -6,6 +6,7 @@ import { useActiveSessionContext } from '../context/ActiveSessionContext';
 import { useConfirm } from '../context/ConfirmContext';
 import { Workout, Exercise, SetLog, WorkoutType, ExerciseDefinition } from '../types/fitness';
 import { WORKOUT_COLORS, dk, generateId, getAdjustedCycleStart, resolveWorkoutExercise, formatCompactWeight } from '../utils/fitnessHelpers';
+import { resolveExerciseLoadMode } from '../utils/exerciseResolver';
 import {
   sanitizeSessionLog,
   calculateSetsVolume,
@@ -101,6 +102,7 @@ export function calculateSessionPRs({
     const exDefId = ex.exerciseDefinitionId;
     const resolvedEx = resolveWorkoutExercise(ex, exerciseDefinitions);
     const exName = resolvedEx.name || 'Exercise';
+    if (resolveExerciseLoadMode(resolvedEx) !== 'external') return;
     const todaySets = sessionSets[exDefId] || [];
     const validDoneToday: { w: number; r: number }[] = [];
     todaySets.forEach(s => {
@@ -228,6 +230,26 @@ export function areAllProgrammedSetsDone(
   return status.totalProgrammedSets > 0 && !status.hasIncompleteProgrammedSets;
 }
 
+export function computeSessionVolumeByLoadMode(
+  workout: Workout | null | undefined,
+  sessionSets: Record<string, SetLog[]>,
+  exerciseDefinitions: ExerciseDefinition[]
+): number {
+  if (!sessionSets) return 0;
+  let total = 0;
+  Object.entries(sessionSets).forEach(([exDefId, sets]) => {
+    if (!Array.isArray(sets) || sets.length === 0) return;
+    const workoutEx = workout?.exercises?.find((e) => e.exerciseDefinitionId === exDefId);
+    const def = exerciseDefinitions.find((d) => d.id === exDefId);
+    const resolved = workoutEx
+      ? resolveWorkoutExercise(workoutEx, exerciseDefinitions)
+      : def;
+    const loadMode = resolveExerciseLoadMode(resolved);
+    total += calculateSetsVolume(sets, loadMode);
+  });
+  return total;
+}
+
 export type SetInputField = 'weight' | 'reps';
 
 export interface SetInputFocusTarget {
@@ -304,6 +326,38 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
   onCardCommit,
 }) => {
   const exDefId = ex.exerciseDefinitionId || ex.id;
+  const loadMode = resolveExerciseLoadMode(ex);
+  const weightColumnLabel =
+    loadMode === 'added_load'
+      ? 'Added'
+      : loadMode === 'assistance'
+      ? 'Assist'
+      : loadMode === 'bodyweight'
+      ? 'Opt.'
+      : 'KG';
+  const weightPlaceholder =
+    loadMode === 'added_load'
+      ? '+kg'
+      : loadMode === 'bodyweight'
+      ? 'opt.'
+      : 'kg';
+  const weightAriaLabelSuffix =
+    loadMode === 'added_load'
+      ? 'added load'
+      : loadMode === 'assistance'
+      ? 'assistance'
+      : loadMode === 'bodyweight'
+      ? 'optional load'
+      : 'weight';
+  const loadModeHelperNote =
+    loadMode === 'added_load'
+      ? 'Bodyweight + added load — recorded load does not include bodyweight'
+      : loadMode === 'assistance'
+      ? 'Counterweight assistance — lower load at matched reps = progression'
+      : loadMode === 'bodyweight'
+      ? 'Bodyweight-only — load is optional and excluded from barbell tonnage & e1RM'
+      : null;
+
   useEffect(() => {
     if (!onCardCommit) return;
     onCardCommit(exDefId);
@@ -568,9 +622,14 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
 
           {/* Sets Table (prioritized interactive logging area) */}
           <div className="px-2 py-3 sm:p-6 sm:pt-4 space-y-2.5">
+            {loadModeHelperNote && (
+              <p className={cn(TYPOGRAPHY.helperText, "px-0 sm:px-2")}>
+                {loadModeHelperNote}
+              </p>
+            )}
             <div className={cn("grid grid-cols-[16px_minmax(0,1fr)_minmax(0,1fr)_44px_44px] sm:grid-cols-[40px_1fr_1fr_60px_45px] gap-1 sm:gap-3 uppercase text-zinc-400 px-0 sm:px-2 text-center", TYPOGRAPHY.eyebrow)}>
               <span>Set</span>
-              <span>KG</span>
+              <span>{weightColumnLabel}</span>
               <span>Reps</span>
               <span>Done</span>
               <span>Del</span>
@@ -604,7 +663,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                         type="number"
                         variant="standard"
                         size="lg"
-                        placeholder="kg"
+                        placeholder={weightPlaceholder}
                         value={s.weight}
                         inputMode="decimal"
                         enterKeyHint="next"
@@ -617,7 +676,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                           }
                         }}
                         onChange={(e) => updateSet(ex.id, si, 'weight', e.target.value)}
-                        aria-label={`Set ${si + 1} weight`}
+                        aria-label={`Set ${si + 1} ${weightAriaLabelSuffix}`}
                         className={cn(
                           "text-center font-mono tabular-nums px-1 sm:px-3",
                           isExtremeWeight && "border-amber-500/80 text-amber-400 focus:border-amber-400",
@@ -1329,9 +1388,9 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
     }
   }, [cancelPendingFocus]);
 
-  // Calculate volume: only done === true sets count as completed training volume
+  // Calculate volume: only done === true sets count as completed training volume, respecting exercise loadMode
   const calculateVolumeLocal = () => {
-    return calculateSetsVolume(Object.values(sessionSets).flat() as SetLog[]);
+    return computeSessionVolumeByLoadMode(activeWorkout, sessionSets, exerciseDefinitions);
   };
 
   // STEP 3: Transactional session completion flow
@@ -1453,11 +1512,10 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
       // Sets Done strictly reports programmed sets (completedProgrammedSets / totalProgrammedSets);
       // Total Volume includes all valid completed sets (including additional manual sets).
       const summaryProgrammedStatus = getProgrammedFinishStatus(activeWorkout, summarySetsSource);
-      const flatSummarySets = (Object.values(summarySetsSource || {}) as SetLog[][]).flat();
       setFinishedSummary({
         completedSets: summaryProgrammedStatus.completedProgrammedSets,
         programmedSets: summaryProgrammedStatus.totalProgrammedSets,
-        totalVolume: calculateSetsVolume(flatSummarySets),
+        totalVolume: computeSessionVolumeByLoadMode(activeWorkout, summarySetsSource, exerciseDefinitions),
         wasPartial: summaryProgrammedStatus.hasIncompleteProgrammedSets,
       });
 

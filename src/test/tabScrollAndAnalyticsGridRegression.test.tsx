@@ -421,8 +421,8 @@ describe('Tab Scroll Reset & Analytics Stat Grid Regression Suite', () => {
       // Verify that "Sessions in Window" displays 14 sessions
       expect(card!.textContent).toContain('14');
       expect(card!.textContent).toContain('sessions');
-      // Sublabel matches time range convention (default 30d => 30D window)
-      expect(card!.textContent).toContain('Logged in 30D window');
+      // Sublabel matches time range convention (default 30d => Selected range (30D))
+      expect(card!.textContent).toContain('Selected range (30D)');
     });
 
     it('renders zero-data and unavailable states cleanly for Sessions in Window', () => {

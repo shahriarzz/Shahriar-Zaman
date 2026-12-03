@@ -15,6 +15,7 @@ import {
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrorHandler';
 import { FitnessDatabaseSnapshot } from './useFitnessData';
 import { PushAutoBackup } from './useFitnessBackups';
+import { isValidExerciseLoadMode, isValidMovementPattern } from '../utils/exerciseResolver';
 
 interface UseFitnessExercisesProps {
   user: User | null;
@@ -45,6 +46,8 @@ export function useFitnessExercises({
   ): Promise<ExerciseDefinition> => {
     const now = Date.now();
     const id = defData.id || `ex-${generateId()}`;
+    const validLoadMode = isValidExerciseLoadMode(defData.loadMode) ? defData.loadMode : undefined;
+    const validMovementPattern = isValidMovementPattern(defData.movementPattern) ? defData.movementPattern : undefined;
     const newDef: ExerciseDefinition = {
       id,
       name: defData.name.trim(),
@@ -52,6 +55,8 @@ export function useFitnessExercises({
       equipment: defData.equipment?.trim() || '',
       instructions: defData.instructions?.trim() || '',
       tags: defData.tags || [],
+      ...(validLoadMode ? { loadMode: validLoadMode } : {}),
+      ...(validMovementPattern ? { movementPattern: validMovementPattern } : {}),
       updatedAt: now
     };
 
@@ -86,7 +91,15 @@ export function useFitnessExercises({
 
   const updateExerciseDefinition = useCallback(async (def: ExerciseDefinition): Promise<void> => {
     const now = Date.now();
-    const updatedDef: ExerciseDefinition = { ...def, updatedAt: now };
+    const { loadMode: rawLoadMode, movementPattern: rawPattern, ...restDef } = def;
+    const validLoadMode = isValidExerciseLoadMode(rawLoadMode) ? rawLoadMode : undefined;
+    const validMovementPattern = isValidMovementPattern(rawPattern) ? rawPattern : undefined;
+    const updatedDef: ExerciseDefinition = {
+      ...restDef,
+      ...(validLoadMode ? { loadMode: validLoadMode } : {}),
+      ...(validMovementPattern ? { movementPattern: validMovementPattern } : {}),
+      updatedAt: now
+    };
     const currentDefs = exerciseDefsRef.current;
     const nextDefs = currentDefs.map(d => d.id === def.id ? updatedDef : d);
 

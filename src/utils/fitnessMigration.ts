@@ -16,6 +16,16 @@ import {
   safeRemoveItem,
   safeSetItem,
 } from '../lib/safeStorage';
+import { isValidExerciseLoadMode, isValidMovementPattern } from './exerciseResolver';
+
+function cleanOptionalExerciseMetadata(def: ExerciseDefinition): ExerciseDefinition {
+  const { loadMode: rawLoadMode, movementPattern: rawPattern, ...rest } = def;
+  return {
+    ...rest,
+    ...(isValidExerciseLoadMode(rawLoadMode) ? { loadMode: rawLoadMode } : {}),
+    ...(isValidMovementPattern(rawPattern) ? { movementPattern: rawPattern } : {})
+  };
+}
 
 // Extract exercise definitions from workouts if migrating legacy data
 export function canonicalizeWorkoutExercise(
@@ -70,7 +80,7 @@ export function extractExerciseDefinitionsFromWorkouts(
   if (Array.isArray(existingDefs)) {
     existingDefs.forEach(def => {
       if (def && def.id) {
-        defMap.set(def.id, { ...def });
+        defMap.set(def.id, cleanOptionalExerciseMetadata(def));
         if (def.name) {
           nameToIdMap.set(def.name.trim().toLowerCase(), def.id);
         }
@@ -85,13 +95,17 @@ export function extractExerciseDefinitionsFromWorkouts(
 
       if (!defMap.has(defId)) {
         const defName = ex.name?.trim() || 'Exercise';
+        const validLoadMode = isValidExerciseLoadMode(ex.loadMode) ? ex.loadMode : undefined;
+        const validPattern = isValidMovementPattern(ex.movementPattern) ? ex.movementPattern : undefined;
         const newDef: ExerciseDefinition = {
           id: defId,
           name: defName,
           target: ex.target || 'General',
           equipment: ex.equipment || '',
           instructions: ex.instructions || '',
-          tags: Array.isArray(ex.tags) ? ex.tags : []
+          tags: Array.isArray(ex.tags) ? ex.tags : [],
+          ...(validLoadMode ? { loadMode: validLoadMode } : {}),
+          ...(validPattern ? { movementPattern: validPattern } : {})
         };
         defMap.set(defId, newDef);
         nameToIdMap.set(defName.toLowerCase(), defId);

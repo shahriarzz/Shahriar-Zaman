@@ -110,13 +110,19 @@ describe('MuscleBalanceRecovery Component UI & Interaction Suite', () => {
       detailsBtn.click();
     });
 
-    // Breakdown is now visible
+    // Breakdown is now visible, including explicit role weights (1.00 / 0.50 / 0.25 WSE)
     expect(container.textContent).toContain('Curated:');
     expect(container.textContent).toContain('Inferred:');
     expect(container.textContent).toContain('Unclassified:');
+    expect(container.textContent).toContain('1.00 WSE');
+    expect(container.textContent).toContain('0.50 WSE');
+    expect(container.textContent).toContain('0.25 WSE');
     expect(container.textContent).toContain(
       'Attribution coverage measures how many eligible sets could be mapped to muscles; it does not measure the accuracy of the underlying biomechanical mapping.'
     );
+    expect(container.textContent).toContain('7D Raw WSE');
+    expect(container.textContent).toContain('14D Raw WSE');
+    expect(container.textContent).toContain('28D Raw WSE');
 
     // Click Hide button
     act(() => {

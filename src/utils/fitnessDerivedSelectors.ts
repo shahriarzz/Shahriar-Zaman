@@ -1,5 +1,18 @@
-import { format, parseISO, subDays, differenceInCalendarDays, isValid, startOfWeek, startOfMonth, endOfMonth, startOfDay } from 'date-fns';
-import { SessionLog, SetLog, Workout, ExerciseDefinition } from '../types/fitness';
+import {
+  format,
+  parseISO,
+  subDays,
+  differenceInCalendarDays,
+  isValid,
+  startOfWeek,
+  endOfWeek,
+  addWeeks,
+  eachDayOfInterval,
+  startOfMonth,
+  endOfMonth,
+  startOfDay
+} from 'date-fns';
+import { SessionLog, SetLog, Workout, ExerciseDefinition, ExerciseLoadMode } from '../types/fitness';
 import { INITIAL_WORKOUTS } from '../types/initialData';
 import {
   calculateSetVolume,
@@ -13,6 +26,9 @@ import {
   CycleScheduleResolver,
   CycleScheduleDayState,
   isCompletedSession,
+  isValidCalendarDate,
+  resolveLocalCalendarDate,
+  DateRange,
   getRollingDateRange,
   getPreviousDateRange,
   dk,
@@ -20,15 +36,19 @@ import {
   SparklineData
 } from './fitnessCalculations';
 
-export type { SparklineData, CycleScheduleResolver, CycleScheduleDayState };
+export type { SparklineData, CycleScheduleResolver, CycleScheduleDayState, DateRange };
 export { buildCycleScheduleResolver };
 
 import {
   resolveExercise,
   MuscleCategory,
   MUSCLE_CATEGORIES,
+  MOVEMENT_PATTERNS,
+  MovementPatternCategory,
+  MOVEMENT_PATTERN_LABELS,
   ResolvedExerciseMeta
 } from './exerciseResolver';
+import { WeeklySetTargetRange } from '../types/tabViewState';
 import { calculateAdherence, calculateTrainingStreak } from './trainingIntelligence';
 import {
   MuscleGroup,
@@ -185,12 +205,214 @@ export interface ExerciseIndexEntry {
   progression: E1RMProgressionPoint[];
 }
 
+export type AnalyticsTimeRange = '7d' | '30d' | '90d' | 'all';
+
+export type RepBandKey = '1-5' | '6-10' | '11-15' | '16-20';
+
+export const REP_BAND_KEYS: readonly RepBandKey[] = ['1-5', '6-10', '11-15', '16-20'] as const;
+
+export const REP_BAND_LABELS: Record<RepBandKey, string> = {
+  '1-5': '1–5 reps',
+  '6-10': '6–10 reps',
+  '11-15': '11–15 reps',
+  '16-20': '16–20 reps'
+};
+
+export interface RepBandPRRecord {
+  exerciseDefinitionId: string;
+  exerciseName: string;
+  repBand: RepBandKey;
+  weight: number;
+  reps: number;
+  date: string;
+  logId?: string;
+  category: MuscleCategory;
+}
+
+export interface ExerciseRepBandPRSummary {
+  exerciseDefinitionId: string;
+  exerciseName: string;
+  category: MuscleCategory;
+  bands: Partial<Record<RepBandKey, RepBandPRRecord>>;
+  latestDate: string;
+}
+
+export interface NonExternalProgressionPoint {
+  date: string;
+  displayDate: string;
+  logId: string;
+  loadMode: Exclude<ExerciseLoadMode, 'external'>;
+  completedSetsCount: number;
+  bestSetReps: number;
+  totalReps: number;
+  bestAddedLoad: number | null;
+  repsAtBestAddedLoad: number;
+  minAssistanceWeight: number | null;
+  repsAtMinAssistance: number;
+  detail: string;
+}
+
+export interface NonExternalExerciseProgressionSummary {
+  exerciseDefinitionId: string;
+  exerciseName: string;
+  loadMode: Exclude<ExerciseLoadMode, 'external'>;
+  category: MuscleCategory;
+  points: NonExternalProgressionPoint[];
+  latestDetail: string;
+  progressDeltaLabel: string | null;
+  improved: boolean | null;
+}
+
+export type VolumeComparisonStatus =
+  | 'valid'
+  | 'new_activity'
+  | 'no_prior_tonnage'
+  | 'no_tonnage_recorded'
+  | 'not_applicable';
+
+export interface PeriodMetricComparison {
+  status: VolumeComparisonStatus;
+  label: string;
+  changePct: number | null;
+  delta: number | null;
+  currentValue: number;
+  priorValue: number;
+}
+
+export interface PeriodRangeSummary {
+  start: string;
+  end: string;
+  volume: number;
+  completedSets: number;
+  completedSessions: number;
+  activeDays: number;
+  volumeByCategory: Record<MuscleCategory, number>;
+  setsByCategory: Record<MuscleCategory, number>;
+  muscleBalance: MuscleBalanceResult;
+}
+
+export interface PeriodComparisonSummary {
+  currentRange: DateRange;
+  previousRange: DateRange;
+  current: PeriodRangeSummary;
+  previous: PeriodRangeSummary;
+  volume: PeriodMetricComparison;
+  completedSets: PeriodMetricComparison;
+  completedSessions: PeriodMetricComparison;
+  activeDays: PeriodMetricComparison;
+  muscleWSE: PeriodMetricComparison;
+}
+
+export type WeeklyBucketStatus = 'complete' | 'partial' | 'future';
+
+export interface WeeklyCategoryGroupItem {
+  category: MuscleCategory | 'Other';
+  label: string;
+  volume: number;
+  underlyingCategories: MuscleCategory[];
+}
+
+export interface WeeklyTrendBucket {
+  weekStartDate: string;
+  weekEndDate: string;
+  label: string;
+  status: WeeklyBucketStatus;
+  volume: number;
+  completedSets: number;
+  completedSessions: number;
+  activeDays: number;
+  volumeByCategory: Record<MuscleCategory, number>;
+  setsByCategory: Record<MuscleCategory, number>;
+  categoryDistributionGroups: WeeklyCategoryGroupItem[];
+  wseByMuscle: Record<MuscleGroup, number>;
+  totalWSE: number;
+  attributionCoverage: AttributionCoverageSummary;
+  volumeWoWPct: number | null;
+  volumeWoWDelta: number | null;
+  setsWoWDelta: number | null;
+  sessionsWoWDelta: number | null;
+}
+
+export interface WeeklyAnalyticsTrendsResult {
+  timeRange: AnalyticsTimeRange;
+  rangeStart: string | null;
+  rangeEnd: string;
+  weeks: WeeklyTrendBucket[];
+  completeWeeksCount: number;
+  partialWeeksCount: number;
+}
+
+export interface MovementPatternCountItem {
+  pattern: MovementPatternCategory;
+  label: string;
+  sets: number;
+  shareOfClassifiedPct: number | null;
+}
+
+export interface MovementPatternBalanceResult {
+  patterns: MovementPatternCountItem[];
+  setsByPattern: Record<MovementPatternCategory, number>;
+  totalEligibleSets: number;
+  classifiedSets: number;
+  unclassifiedSets: number;
+  coveragePercent: number | null;
+  pushPullSummary: {
+    pushSets: number;
+    pullSets: number;
+    available: boolean;
+    note: string;
+  };
+  horizontalVerticalSummary: {
+    horizontalSets: number;
+    verticalSets: number;
+    available: boolean;
+    note: string;
+  };
+}
+
+export type WeeklyTargetEvaluationStatus =
+  | 'no_target'
+  | 'in_progress'
+  | 'below'
+  | 'within'
+  | 'above';
+
+export interface WeeklyCategoryTargetEvaluation {
+  category: MuscleCategory;
+  weekStartDate: string;
+  weekStatus: WeeklyBucketStatus;
+  sets: number;
+  target: WeeklySetTargetRange | null;
+  status: WeeklyTargetEvaluationStatus;
+  label: string;
+}
+
+export interface WindowCadenceSummary {
+  completedSessionsPerWeek: number;
+  activeDaysPerWeek: number;
+  avgGapDaysInWindow: number | null;
+  priorCompletedSessions: number | null;
+  frequencyDeltaSessions: number | null;
+  frequencyComparisonStatus: VolumeComparisonStatus;
+  distinctActiveDatesCount: number;
+}
+
+export interface Selectable1RMExercise {
+  id: string;
+  name: string;
+  target: string;
+  latestDate: string;
+  pointsCount: number;
+  isPriority: boolean;
+}
+
 /**
  * High-performance canonical index of fitness data.
  * Constructed in O(N log N + S + E log E + D log D) over session logs, sets, exercises, and distinct dates.
  *
  * Sets Accounting Semantics:
  * - `completedSetsByDate`: Total performed (done: true) sets from verified completed sessions only.
+ * - `eligibleSetRowsByDate`: All logged set rows (both done: true and done: false) from verified non-future completed sessions.
  * - `plannedSetsByDate`: Total programmed or logged set rows on this date across all sessions (including incomplete sessions).
  */
 export interface FitnessIndex {
@@ -201,6 +423,16 @@ export interface FitnessIndex {
   volumeByDate: Record<string, number>;
   /** Total performed (done: true) sets from verified completed sessions */
   completedSetsByDate: Record<string, number>;
+  /** All logged set rows from verified non-future completed sessions (completion-rate denominator) */
+  eligibleSetRowsByDate: Record<string, number>;
+  /** Total verified non-future completed sessions per calendar date */
+  completedSessionCountByDate: Record<string, number>;
+  /** External tonnage grouped by exercise primary MuscleCategory per date */
+  volumeByMuscleCategoryByDate: Record<string, Record<MuscleCategory, number>>;
+  /** Done set counts grouped by exercise primary MuscleCategory per date */
+  setsByMuscleCategoryByDate: Record<string, Record<MuscleCategory, number>>;
+  /** Done set counts grouped by primary MovementPatternCategory per date */
+  movementPatternSetsByDate: Record<string, Record<MovementPatternCategory, number>>;
   /** Total programmed/logged set rows on this date across all sessions (including incomplete) */
   plannedSetsByDate: Record<string, number>;
   exerciseMetaById: Map<string, ResolvedExerciseMeta>;
@@ -222,7 +454,9 @@ export interface FitnessIndex {
   weightPRs: WeightPRRecord[];
   e1RMPRsMap: Map<string, E1RMPRRecord>;
   e1RMPRs: E1RMPRRecord[];
+  repBandPRsMap: Map<string, Partial<Record<RepBandKey, RepBandPRRecord>>>;
   e1rmHistoryByExercise: Map<string, E1RMProgressionPoint[]>;
+  nonExternalProgressionByExercise: Map<string, NonExternalProgressionPoint[]>;
   lifetimeStats: LifetimeStats;
   weeklyVolumeMap: Record<string, number>;
   biggestWeek: { weekStr: string; volume: number };
@@ -268,10 +502,11 @@ function computeCalendarTrainingStreakFromDates(datesSet: Set<string>, reference
  * This measures daily training frequency regardless of split or rest schedule.
  */
 function computeCalendarTrainingStreak(logs: SessionLog[], referenceDate: Date = new Date()): number {
+  const todayStr = format(resolveLocalCalendarDate(referenceDate), 'yyyy-MM-dd');
   const datesSet = new Set<string>();
   for (let i = 0; i < logs.length; i++) {
     const l = logs[i];
-    if (l && l.date && isCompletedSession(l)) {
+    if (l && isValidCalendarDate(l.date) && l.date <= todayStr && isCompletedSession(l)) {
       datesSet.add(l.date);
     }
   }
@@ -314,9 +549,38 @@ function computeLongestStreakFromDates(distinctDatesAscending: string[]): number
   return longestStreak;
 }
 
+function createEmptyMuscleCategoryRecord(): Record<MuscleCategory, number> {
+  const rec = {} as Record<MuscleCategory, number>;
+  MUSCLE_CATEGORIES.forEach(cat => {
+    rec[cat] = 0;
+  });
+  return rec;
+}
+
+const ALL_MOVEMENT_PATTERN_CATEGORIES: readonly MovementPatternCategory[] = [
+  ...MOVEMENT_PATTERNS,
+  'unclassified'
+] as const;
+
+function createEmptyMovementPatternRecord(): Record<MovementPatternCategory, number> {
+  const rec = {} as Record<MovementPatternCategory, number>;
+  ALL_MOVEMENT_PATTERN_CATEGORIES.forEach(p => {
+    rec[p] = 0;
+  });
+  return rec;
+}
+
+export function getRepBandKey(reps: number): RepBandKey | null {
+  if (!Number.isInteger(reps) || reps < 1 || reps > 20) return null;
+  if (reps <= 5) return '1-5';
+  if (reps <= 10) return '6-10';
+  if (reps <= 15) return '11-15';
+  return '16-20';
+}
+
 /**
  * Builds the canonical FitnessIndex with O(N log N + S + E log E + D log D) sorting and traversal cost.
- * Enforces canonical date validation boundary: future-dated logs never qualify
+ * Enforces canonical date validation boundary: invalid calendar dates and future-dated logs never qualify
  * as completed or contribute to lifetime volume, PRs, streaks, or completion metrics.
  */
 export function buildFitnessIndex(
@@ -324,16 +588,14 @@ export function buildFitnessIndex(
   defsMap: Map<string, ExerciseDefinition> = new Map(),
   now: Date | string = new Date()
 ): FitnessIndex {
-  const parsedNow = typeof now === 'string' ? parseISO(now) : now;
-  const validNow = isValid(parsedNow) ? parsedNow : new Date();
+  const validNow = resolveLocalCalendarDate(now);
   const todayStr = format(validNow, 'yyyy-MM-dd');
 
   const rawLogs = Array.isArray(logs) ? logs : Object.values(logs || {});
-  
-  // Validated & sorted logs (avoid extra spread copy before sort)
+
+  // Validated & sorted logs (strict YYYY-MM-DD round-trip validity, rejecting rollovers like 2026-02-31)
   const sortedLogsDescending = rawLogs.filter(l => {
-    if (!l || !l.date) return false;
-    return isValid(parseISO(l.date));
+    return Boolean(l && isValidCalendarDate(l.date));
   }).sort((a, b) => {
     if (a.date !== b.date) return b.date.localeCompare(a.date);
     return (b.id || '').localeCompare(a.id || '');
@@ -347,11 +609,13 @@ export function buildFitnessIndex(
   const completedSetsByExercise = new Map<string, { date: string; set: SetLog; logId: string }[]>();
   const volumeByExercise = new Map<string, number>();
   const exerciseCountsMap = new Map<string, { count: number; volume: number; name: string; category: MuscleCategory; resolvedMeta: ResolvedExerciseMeta }>();
-  
-  // Independent PR maps
+
+  // Independent PR & progression maps
   const weightPRsMap = new Map<string, WeightPRRecord>();
   const e1RMPRsMap = new Map<string, E1RMPRRecord>();
+  const repBandPRsMap = new Map<string, Partial<Record<RepBandKey, RepBandPRRecord>>>();
   const e1rmHistoryByExercise = new Map<string, E1RMProgressionPoint[]>();
+  const nonExternalProgressionByExercise = new Map<string, NonExternalProgressionPoint[]>();
   const weeklyVolumeMap: Record<string, number> = {};
 
   // Canonical resolution map containing ALL exercise definitions plus any in logs
@@ -363,6 +627,11 @@ export function buildFitnessIndex(
   // Additional indexed structures populated in single pass
   const volumeByDate: Record<string, number> = {};
   const completedSetsByDate: Record<string, number> = {};
+  const eligibleSetRowsByDate: Record<string, number> = {};
+  const completedSessionCountByDate: Record<string, number> = {};
+  const volumeByMuscleCategoryByDate: Record<string, Record<MuscleCategory, number>> = {};
+  const setsByMuscleCategoryByDate: Record<string, Record<MuscleCategory, number>> = {};
+  const movementPatternSetsByDate: Record<string, Record<MovementPatternCategory, number>> = {};
   const plannedSetsByDate: Record<string, number> = {};
   const logsByWorkout: Record<string, SessionLog[]> = {};
   const sessionsByExercise: Record<string, ExerciseSessionHistoryEntry[]> = {};
@@ -372,13 +641,11 @@ export function buildFitnessIndex(
   const maxWeightByExercise = new Map<string, number>();
 
   // Initialize muscle aggregations with all categories including Uncategorized
-  const volumeByMuscle: Record<MuscleCategory, number> = {} as any;
-  const setsByMuscle: Record<MuscleCategory, number> = {} as any;
+  const volumeByMuscle = createEmptyMuscleCategoryRecord();
+  const setsByMuscle = createEmptyMuscleCategoryRecord();
   const muscleOccurrence: Record<MuscleCategory, Set<string>> = {} as any;
 
   MUSCLE_CATEGORIES.forEach(cat => {
-    volumeByMuscle[cat] = 0;
-    setsByMuscle[cat] = 0;
     muscleOccurrence[cat] = new Set();
   });
 
@@ -402,22 +669,21 @@ export function buildFitnessIndex(
   // Single pass over ascending logs (chronological order)
   sortedLogsAscending.forEach(log => {
     let logSessionVol = 0;
-    // Canonical boundary: future-dated logs cannot qualify as completed for lifetime/PR metrics
-    const isCompleted = isCompletedSession(log) && (!log.date || log.date <= todayStr);
+    // Canonical boundary: invalid or future-dated logs cannot qualify as completed
+    const isCompleted = isCompletedSession(log) && isValidCalendarDate(log.date) && log.date <= todayStr;
     let parsedCompletedDate: Date | null = null;
     let completedDisplayDate = '';
 
     if (isCompleted) {
       totalCompletedSessions++;
-      if (log.date) {
-        if (!firstCompletedDate) firstCompletedDate = log.date;
-        lastCompletedDate = log.date;
-        completedDatesSet.add(log.date);
-        const parsed = parseISO(log.date);
-        if (isValid(parsed)) {
-          parsedCompletedDate = parsed;
-          completedDisplayDate = format(parsed, 'MMM dd');
-        }
+      completedSessionCountByDate[log.date] = (completedSessionCountByDate[log.date] || 0) + 1;
+      if (!firstCompletedDate) firstCompletedDate = log.date;
+      lastCompletedDate = log.date;
+      completedDatesSet.add(log.date);
+      const parsed = parseISO(log.date);
+      if (isValid(parsed)) {
+        parsedCompletedDate = parsed;
+        completedDisplayDate = format(parsed, 'MMM dd');
       }
       if (log.durationMinutes && log.durationMinutes > 0) {
         totalLifetimeMinutes += log.durationMinutes;
@@ -433,13 +699,19 @@ export function buildFitnessIndex(
       logsByDate.get(log.date)!.push(log);
 
       if (!muscleFrequencyByDate[log.date]) {
-        muscleFrequencyByDate[log.date] = {} as any;
-        MUSCLE_CATEGORIES.forEach(cat => {
-          muscleFrequencyByDate[log.date][cat] = 0;
-        });
+        muscleFrequencyByDate[log.date] = createEmptyMuscleCategoryRecord();
       }
 
       if (isCompleted) {
+        if (!volumeByMuscleCategoryByDate[log.date]) {
+          volumeByMuscleCategoryByDate[log.date] = createEmptyMuscleCategoryRecord();
+        }
+        if (!setsByMuscleCategoryByDate[log.date]) {
+          setsByMuscleCategoryByDate[log.date] = createEmptyMuscleCategoryRecord();
+        }
+        if (!movementPatternSetsByDate[log.date]) {
+          movementPatternSetsByDate[log.date] = createEmptyMovementPatternRecord();
+        }
         if (!muscleStimulusByDate[log.date]) {
           muscleStimulusByDate[log.date] = {} as any;
           ALL_MUSCLE_GROUPS.forEach(m => {
@@ -483,11 +755,16 @@ export function buildFitnessIndex(
           exerciseMetaById.set(normId, exMeta);
         }
         const category = exMeta.category;
+        const loadMode = exMeta.resolvedLoadMode;
+        const movementPattern = exMeta.resolvedMovementPattern;
 
-        // Canonical Invariant: Only completed sessions contribute to training analytics
+        // Canonical Invariant: Only verified non-future completed sessions contribute to training analytics
         if (!isCompleted) return;
 
         const loggedSets = setList.filter((s): s is SetLog => Boolean(s));
+        // Phase A4: Eligible set rows denominator includes both done: true and done: false within verified completed sessions
+        eligibleSetRowsByDate[log.date] = (eligibleSetRowsByDate[log.date] || 0) + loggedSets.length;
+
         const doneSets = loggedSets.filter(s => Boolean(s.done));
         if (doneSets.length === 0) {
           latestLoggedSessionByExercise.set(normId, {
@@ -513,41 +790,42 @@ export function buildFitnessIndex(
           muscleProfileByExId.set(normId, muscleProfile);
         }
 
-        // Attribution coverage & stimulus accounting (each eligible set contributes to denominator exactly once)
-        if (log.date) {
-          const dateCoverage = muscleAttributionCoverageByDate[log.date];
-          if (dateCoverage) {
-            dateCoverage.totalEligibleSets += doneSets.length;
-            if (muscleProfile.source === 'curated') {
-              dateCoverage.curatedSets += doneSets.length;
-            } else if (muscleProfile.source === 'inferred') {
-              dateCoverage.inferredSets += doneSets.length;
-            } else {
-              dateCoverage.unclassifiedSets += doneSets.length;
-            }
+        // Attribution coverage & stimulus accounting (all doneSets regardless of loadMode)
+        const dateCoverage = muscleAttributionCoverageByDate[log.date];
+        if (dateCoverage) {
+          dateCoverage.totalEligibleSets += doneSets.length;
+          if (muscleProfile.source === 'curated') {
+            dateCoverage.curatedSets += doneSets.length;
+          } else if (muscleProfile.source === 'inferred') {
+            dateCoverage.inferredSets += doneSets.length;
+          } else {
+            dateCoverage.unclassifiedSets += doneSets.length;
           }
+        }
 
-          const dayStimulus = muscleStimulusByDate[log.date];
-          if (dayStimulus && muscleProfile.involvements.length > 0) {
-            doneSets.forEach(() => {
-              muscleProfile.involvements.forEach(inv => {
-                const wse = getRoleWeight(inv.role);
-                dayStimulus[inv.muscle] = (dayStimulus[inv.muscle] || 0) + wse;
-                lifetimeLastTrainedDateByMuscle[inv.muscle] = log.date;
-              });
+        const dayStimulus = muscleStimulusByDate[log.date];
+        if (dayStimulus && muscleProfile.involvements.length > 0) {
+          doneSets.forEach(() => {
+            muscleProfile!.involvements.forEach(inv => {
+              const wse = getRoleWeight(inv.role);
+              dayStimulus[inv.muscle] = (dayStimulus[inv.muscle] || 0) + wse;
+              lifetimeLastTrainedDateByMuscle[inv.muscle] = log.date;
             });
-          }
+          });
         }
 
         totalLifetimeSets += doneSets.length;
-        if (log.date) {
-          completedSetsByDate[log.date] = (completedSetsByDate[log.date] || 0) + doneSets.length;
-        }
+        completedSetsByDate[log.date] = (completedSetsByDate[log.date] || 0) + doneSets.length;
+        setsByMuscleCategoryByDate[log.date][category] =
+          (setsByMuscleCategoryByDate[log.date][category] || 0) + doneSets.length;
+        movementPatternSetsByDate[log.date][movementPattern] =
+          (movementPatternSetsByDate[log.date][movementPattern] || 0) + doneSets.length;
+
         if (log.workoutId) {
           setsByWorkout[log.workoutId] = (setsByWorkout[log.workoutId] || 0) + doneSets.length;
         }
 
-        if (log.date && muscleFrequencyByDate[log.date]) {
+        if (muscleFrequencyByDate[log.date]) {
           muscleFrequencyByDate[log.date][category] = (muscleFrequencyByDate[log.date][category] || 0) + 1;
         }
 
@@ -556,76 +834,138 @@ export function buildFitnessIndex(
         let maxEpleyInSession = 0;
         let maxSetDetailInSession = '';
 
+        // Non-external progression accumulators
+        let bestSetReps = 0;
+        let totalRepsInSession = 0;
+        let bestAddedLoad: number | null = null;
+        let repsAtBestAddedLoad = 0;
+        let minAssistanceWeight: number | null = null;
+        let repsAtMinAssistance = 0;
+
         doneSets.forEach(s => {
           const parsedW = parseStrictWeight(s.weight, 0.0001, 5000);
           const w = parsedW !== null ? parsedW : 0;
           const parsedR = parseStrictReps(s.reps, 1, 1000);
           const r = parsedR !== null ? parsedR : 0;
-          const setVol = calculateSetVolume(s);
+          const setVol = calculateSetVolume(s, loadMode);
           exSessionVol += setVol;
 
-          if (w > maxWInSession) maxWInSession = w;
+          if (loadMode === 'external') {
+            if (w > maxWInSession) maxWInSession = w;
 
-          // Single-pass maxWeight tracking across all sessions for this exercise
-          const prevExMax = maxWeightByExercise.get(normId) || 0;
-          if (w > prevExMax) {
-            maxWeightByExercise.set(normId, w);
-          }
+            const prevExMax = maxWeightByExercise.get(normId) || 0;
+            if (w > prevExMax) {
+              maxWeightByExercise.set(normId, w);
+            }
 
-          if (w > 0) {
-            // Independent Weight PR tracking
-            const existingWeightPR = weightPRsMap.get(normId);
-            const isWeightPR = !existingWeightPR || w > existingWeightPR.weight || (w === existingWeightPR.weight && r > existingWeightPR.reps);
-            if (isWeightPR) {
-              weightPRsMap.set(normId, {
-                exerciseDefinitionId: normId,
-                exerciseName: exMeta.name,
-                weight: w,
-                reps: r,
-                date: log.date,
-                logId: log.id,
-                category
-              });
+            if (w > 0) {
+              const existingWeightPR = weightPRsMap.get(normId);
+              const isWeightPR = !existingWeightPR || w > existingWeightPR.weight || (w === existingWeightPR.weight && r > existingWeightPR.reps);
+              if (isWeightPR) {
+                weightPRsMap.set(normId, {
+                  exerciseDefinitionId: normId,
+                  exerciseName: exMeta!.name,
+                  weight: w,
+                  reps: r,
+                  date: log.date,
+                  logId: log.id,
+                  category
+                });
+              }
+            }
+
+            if (w > 0 && r > 0) {
+              const epley = calculateE1RM(w, r);
+              if (epley > maxEpleyInSession) {
+                maxEpleyInSession = epley;
+                maxSetDetailInSession = `${w}kg × ${r} reps`;
+              }
+
+              const existingE1RMPR = e1RMPRsMap.get(normId);
+              const isE1RMPR = !existingE1RMPR || epley > existingE1RMPR.maxEpley;
+              if (isE1RMPR) {
+                e1RMPRsMap.set(normId, {
+                  exerciseDefinitionId: normId,
+                  exerciseName: exMeta!.name,
+                  maxEpley: epley,
+                  weight: w,
+                  reps: r,
+                  date: log.date,
+                  logId: log.id,
+                  setDetail: `${w}kg × ${r} reps`,
+                  category
+                });
+              }
+
+              // D1: Rep-band personal records (1-5, 6-10, 11-15, 16-20; reps > 20 excluded)
+              const band = getRepBandKey(r);
+              if (band) {
+                let exBands = repBandPRsMap.get(normId);
+                if (!exBands) {
+                  exBands = {};
+                  repBandPRsMap.set(normId, exBands);
+                }
+                const prevBand = exBands[band];
+                if (
+                  !prevBand ||
+                  w > prevBand.weight ||
+                  (w === prevBand.weight && r >= prevBand.reps)
+                ) {
+                  exBands[band] = {
+                    exerciseDefinitionId: normId,
+                    exerciseName: exMeta!.name,
+                    repBand: band,
+                    weight: w,
+                    reps: r,
+                    date: log.date,
+                    logId: log.id,
+                    category
+                  };
+                }
+              }
+            }
+          } else {
+            // D2: Non-external bodyweight / added_load / assistance tracking
+            totalRepsInSession += r;
+            if (r > bestSetReps) {
+              bestSetReps = r;
+            }
+            if (loadMode === 'added_load' && w > 0) {
+              if (
+                bestAddedLoad === null ||
+                w > bestAddedLoad ||
+                (w === bestAddedLoad && r > repsAtBestAddedLoad)
+              ) {
+                bestAddedLoad = w;
+                repsAtBestAddedLoad = r;
+              }
+            } else if (loadMode === 'assistance' && w > 0) {
+              if (
+                minAssistanceWeight === null ||
+                w < minAssistanceWeight ||
+                (w === minAssistanceWeight && r > repsAtMinAssistance)
+              ) {
+                minAssistanceWeight = w;
+                repsAtMinAssistance = r;
+              }
             }
           }
 
-          if (w > 0 && r > 0) {
-            const epley = calculateE1RM(w, r);
-            if (epley > maxEpleyInSession) {
-              maxEpleyInSession = epley;
-              maxSetDetailInSession = `${w}kg × ${r} reps`;
-            }
-
-            // Independent e1RM PR tracking
-            const existingE1RMPR = e1RMPRsMap.get(normId);
-            const isE1RMPR = !existingE1RMPR || epley > existingE1RMPR.maxEpley;
-            if (isE1RMPR) {
-              e1RMPRsMap.set(normId, {
-                exerciseDefinitionId: normId,
-                exerciseName: exMeta.name,
-                maxEpley: epley,
-                weight: w,
-                reps: r,
-                date: log.date,
-                logId: log.id,
-                setDetail: `${w}kg × ${r} reps`,
-                category
-              });
-            }
-          }
-
-          // Completed sets list
           if (!completedSetsByExercise.has(normId)) {
             completedSetsByExercise.set(normId, []);
           }
           completedSetsByExercise.get(normId)!.push({ date: log.date, set: s, logId: log.id });
         });
 
-        // Accumulate single-pass volume into log session total
+        // Accumulate single-pass volume into log session total (external only)
         logSessionVol += exSessionVol;
 
         // Muscle distribution
         volumeByMuscle[category] = (volumeByMuscle[category] || 0) + exSessionVol;
+        if (exSessionVol > 0) {
+          volumeByMuscleCategoryByDate[log.date][category] =
+            (volumeByMuscleCategoryByDate[log.date][category] || 0) + exSessionVol;
+        }
         setsByMuscle[category] = (setsByMuscle[category] || 0) + doneSets.length;
         muscleOccurrence[category].add(log.id);
 
@@ -655,7 +995,6 @@ export function buildFitnessIndex(
 
         latestLoggedSessionByExercise.set(normId, sessionHistoryItem);
 
-        // Exercise history record
         if (!historyByExercise.has(normId)) {
           historyByExercise.set(normId, []);
         }
@@ -666,8 +1005,8 @@ export function buildFitnessIndex(
         }
         sessionsByExercise[normId].push(sessionHistoryItem);
 
-        // 1RM progression entry
-        if (maxEpleyInSession > 0) {
+        // 1RM progression entry (strictly external load only)
+        if (loadMode === 'external' && maxEpleyInSession > 0) {
           if (!e1rmHistoryByExercise.has(normId)) {
             e1rmHistoryByExercise.set(normId, []);
           }
@@ -676,6 +1015,34 @@ export function buildFitnessIndex(
             displayDate: completedDisplayDate,
             epley1RM: maxEpleyInSession,
             setDetail: maxSetDetailInSession
+          });
+        } else if (loadMode !== 'external' && (bestSetReps > 0 || bestAddedLoad !== null || minAssistanceWeight !== null)) {
+          if (!nonExternalProgressionByExercise.has(normId)) {
+            nonExternalProgressionByExercise.set(normId, []);
+          }
+          let detail = `${bestSetReps} reps best · ${totalRepsInSession} total`;
+          if (loadMode === 'added_load' && bestAddedLoad !== null) {
+            detail = repsAtBestAddedLoad > 0
+              ? `+${bestAddedLoad}kg × ${repsAtBestAddedLoad} reps`
+              : `+${bestAddedLoad}kg`;
+          } else if (loadMode === 'assistance' && minAssistanceWeight !== null) {
+            detail = repsAtMinAssistance > 0
+              ? `${minAssistanceWeight}kg assist × ${repsAtMinAssistance} reps`
+              : `${minAssistanceWeight}kg assist`;
+          }
+          nonExternalProgressionByExercise.get(normId)!.push({
+            date: log.date,
+            displayDate: completedDisplayDate,
+            logId: log.id,
+            loadMode,
+            completedSetsCount: doneSets.length,
+            bestSetReps,
+            totalReps: totalRepsInSession,
+            bestAddedLoad,
+            repsAtBestAddedLoad,
+            minAssistanceWeight,
+            repsAtMinAssistance,
+            detail
           });
         }
       });
@@ -688,7 +1055,6 @@ export function buildFitnessIndex(
       if (log.date && logSessionVol > 0) {
         volumeByDate[log.date] = (volumeByDate[log.date] || 0) + logSessionVol;
 
-        // Weekly volume
         if (parsedCompletedDate) {
           try {
             const weekStr = format(startOfWeek(parsedCompletedDate, { weekStartsOn: 1 }), 'MMM dd, yyyy');
@@ -725,16 +1091,13 @@ export function buildFitnessIndex(
   const e1RMPRs = Array.from(e1RMPRsMap.values()).sort((a, b) => b.maxEpley - a.maxEpley);
 
   // Frequency by muscle
-  const frequencyByMuscle: Record<MuscleCategory, number> = {} as any;
+  const frequencyByMuscle = createEmptyMuscleCategoryRecord();
   MUSCLE_CATEGORIES.forEach(cat => {
     frequencyByMuscle[cat] = muscleOccurrence[cat]?.size || 0;
   });
 
-  // logsByDate keys were inserted in ascending sortedLogsAscending order
   const distinctDates = Array.from(logsByDate.keys());
 
-  // Construct comprehensive exerciseIndex map for O(1) multi-faceted access
-  // Uses single-pass maxWeight directly (no 2nd iteration of completedSets!)
   const exerciseIndex = new Map<string, ExerciseIndexEntry>();
   exerciseCountsMap.forEach((freqVal, exId) => {
     const ascendingSessions = historyByExercise.get(exId) || [];
@@ -789,6 +1152,11 @@ export function buildFitnessIndex(
     distinctDates,
     volumeByDate,
     completedSetsByDate,
+    eligibleSetRowsByDate,
+    completedSessionCountByDate,
+    volumeByMuscleCategoryByDate,
+    setsByMuscleCategoryByDate,
+    movementPatternSetsByDate,
     plannedSetsByDate,
     exerciseMetaById,
     logsByWorkout,
@@ -809,7 +1177,9 @@ export function buildFitnessIndex(
     weightPRs,
     e1RMPRsMap,
     e1RMPRs,
+    repBandPRsMap,
     e1rmHistoryByExercise,
+    nonExternalProgressionByExercise,
     lifetimeStats,
     weeklyVolumeMap,
     biggestWeek,
@@ -1106,9 +1476,138 @@ export function selectExerciseHistory(
 
 export function selectExercise1RMProgression(
   index: FitnessIndex,
-  exerciseDefinitionId: string
+  exerciseDefinitionId: string,
+  rangeWindow?: DateRange | AnalyticsTimeRange,
+  now: Date | string = new Date()
 ): E1RMProgressionPoint[] {
-  return index.e1rmHistoryByExercise.get(exerciseDefinitionId) || [];
+  const allPoints = index.e1rmHistoryByExercise.get(exerciseDefinitionId) || [];
+  const todayStr = index.referenceTodayStr && isValidCalendarDate(index.referenceTodayStr)
+    ? index.referenceTodayStr
+    : format(resolveLocalCalendarDate(now), 'yyyy-MM-dd');
+
+  let startBound: string | null = null;
+  let endBound = todayStr;
+
+  if (typeof rangeWindow === 'string') {
+    if (rangeWindow === '7d') {
+      const r = getRollingDateRange(todayStr, 7);
+      startBound = r.start;
+      endBound = r.end;
+    } else if (rangeWindow === '30d') {
+      const r = getRollingDateRange(todayStr, 30);
+      startBound = r.start;
+      endBound = r.end;
+    } else if (rangeWindow === '90d') {
+      const r = getRollingDateRange(todayStr, 90);
+      startBound = r.start;
+      endBound = r.end;
+    }
+  } else if (rangeWindow && typeof rangeWindow === 'object') {
+    if (isValidCalendarDate(rangeWindow.start)) startBound = rangeWindow.start;
+    if (isValidCalendarDate(rangeWindow.end)) {
+      endBound = rangeWindow.end < todayStr ? rangeWindow.end : todayStr;
+    }
+  }
+
+  return allPoints.filter(p => {
+    if (!isValidCalendarDate(p.date)) return false;
+    if (p.date > endBound) return false;
+    if (startBound && p.date < startBound) return false;
+    return true;
+  });
+}
+
+export function selectDefault1RMExerciseId(
+  index: FitnessIndex,
+  priorityExercises: Pick<ResolvedExerciseMeta, 'id' | 'name' | 'target'>[],
+  manualSelectionId?: string
+): {
+  selectedId: string;
+  selectedName: string;
+  selectableExercises: Selectable1RMExercise[];
+  isFallback: boolean;
+} {
+  const validToday = index.referenceTodayStr && isValidCalendarDate(index.referenceTodayStr)
+    ? index.referenceTodayStr
+    : dk();
+
+  const priorityIdSet = new Set(priorityExercises.map(p => p.id));
+  const validExercisesMap = new Map<string, Selectable1RMExercise>();
+
+  index.e1rmHistoryByExercise.forEach((points, exId) => {
+    const validPoints = points.filter(p => isValidCalendarDate(p.date) && p.date <= validToday && p.epley1RM > 0);
+    if (validPoints.length === 0) return;
+    const meta = index.exerciseMetaById.get(exId);
+    if (!meta || meta.resolvedLoadMode !== 'external') return;
+
+    const latestDate = validPoints[validPoints.length - 1].date;
+    validExercisesMap.set(exId, {
+      id: exId,
+      name: meta.name,
+      target: meta.target,
+      latestDate,
+      pointsCount: validPoints.length,
+      isPriority: priorityIdSet.has(exId)
+    });
+  });
+
+  if (validExercisesMap.size === 0) {
+    return {
+      selectedId: '',
+      selectedName: '',
+      selectableExercises: [],
+      isFallback: false
+    };
+  }
+
+  const orderedSelectable: Selectable1RMExercise[] = [];
+  const added = new Set<string>();
+
+  for (const p of priorityExercises) {
+    const item = validExercisesMap.get(p.id);
+    if (item && !added.has(item.id)) {
+      orderedSelectable.push(item);
+      added.add(item.id);
+    }
+  }
+
+  const remaining = Array.from(validExercisesMap.values())
+    .filter(item => !added.has(item.id))
+    .sort((a, b) => b.latestDate.localeCompare(a.latestDate) || a.name.localeCompare(b.name));
+  orderedSelectable.push(...remaining);
+
+  // 1. Preserve manual selection when it still has valid progression history
+  if (manualSelectionId && validExercisesMap.has(manualSelectionId)) {
+    const chosen = validExercisesMap.get(manualSelectionId)!;
+    return {
+      selectedId: chosen.id,
+      selectedName: chosen.name,
+      selectableExercises: orderedSelectable,
+      isFallback: false
+    };
+  }
+
+  // 2. Highest-priority exercise with at least one valid progression point
+  for (const p of priorityExercises) {
+    const match = validExercisesMap.get(p.id);
+    if (match) {
+      return {
+        selectedId: match.id,
+        selectedName: match.name,
+        selectableExercises: orderedSelectable,
+        isFallback: Boolean(manualSelectionId)
+      };
+    }
+  }
+
+  // 3. Otherwise exercise with most recent valid progression point
+  const fallback = remaining[0] || orderedSelectable[0];
+  return {
+    selectedId: fallback.id,
+    selectedName: fallback.name,
+    selectableExercises: orderedSelectable,
+    isFallback: Boolean(manualSelectionId)
+  };
 }
 
 export function selectMuscleDistribution(
@@ -1133,8 +1632,7 @@ export function selectWeightSummary(
   weightLog: Record<string, number | { weight: number; updatedAt?: number }> | undefined | null,
   now: Date | string = new Date()
 ): WeightSummaryData {
-  const parsedNow = typeof now === 'string' ? parseISO(now) : now;
-  const todayStr = isValid(parsedNow) ? format(parsedNow, 'yyyy-MM-dd') : dk();
+  const todayStr = format(resolveLocalCalendarDate(now), 'yyyy-MM-dd');
   const weightEntries = getSortedWeightEntries(weightLog, todayStr);
   const currentWeight = weightEntries.length > 0 ? weightEntries[0][1] : '--';
   const recentWeightLogs = weightEntries.slice(0, 5);
@@ -1148,59 +1646,182 @@ export function selectWeightSummary(
   };
 }
 
+function buildPeriodMetricComparison(
+  currentValue: number,
+  priorValue: number,
+  timeRange: AnalyticsTimeRange,
+  options?: {
+    priorCompletedSessions?: number;
+    mode?: 'tonnage' | 'generic';
+  }
+): PeriodMetricComparison {
+  const mode = options?.mode ?? 'generic';
+  const priorCompletedSessions = options?.priorCompletedSessions ?? 0;
+
+  if (timeRange === 'all') {
+    return {
+      status: 'not_applicable',
+      label: 'No previous equal-length window',
+      changePct: null,
+      delta: null,
+      currentValue,
+      priorValue
+    };
+  }
+
+  if (priorValue > 0) {
+    const changePct = Math.round(((currentValue - priorValue) / priorValue) * 100);
+    const sign = changePct > 0 ? '+' : '';
+    return {
+      status: 'valid',
+      label: `${sign}${changePct}%`,
+      changePct,
+      delta: Math.round((currentValue - priorValue) * 100) / 100,
+      currentValue,
+      priorValue
+    };
+  }
+
+  if (currentValue === 0) {
+    return {
+      status: 'no_tonnage_recorded',
+      label: mode === 'tonnage' ? 'No tonnage recorded' : 'No activity recorded',
+      changePct: null,
+      delta: 0,
+      currentValue,
+      priorValue
+    };
+  }
+
+  if (mode === 'tonnage' && priorCompletedSessions > 0) {
+    return {
+      status: 'no_prior_tonnage',
+      label: 'No prior tonnage',
+      changePct: null,
+      delta: currentValue,
+      currentValue,
+      priorValue
+    };
+  }
+
+  return {
+    status: 'new_activity',
+    label: 'New activity',
+    changePct: null,
+    delta: currentValue,
+    currentValue,
+    priorValue
+  };
+}
+
+function aggregatePeriodRangeSummary(
+  index: FitnessIndex,
+  startStr: string,
+  endStr: string
+): PeriodRangeSummary {
+  let volume = 0;
+  let completedSets = 0;
+  let completedSessions = 0;
+  const activeDaysSet = new Set<string>();
+  const volumeByCategory = createEmptyMuscleCategoryRecord();
+  const setsByCategory = createEmptyMuscleCategoryRecord();
+
+  const startDate = parseISO(startStr);
+  const endDate = parseISO(endStr);
+  if (isValid(startDate) && isValid(endDate) && startDate <= endDate) {
+    const days = eachDayOfInterval({ start: startDate, end: endDate });
+    for (const day of days) {
+      const d = format(day, 'yyyy-MM-dd');
+      const v = index.volumeByDate[d] || 0;
+      const s = index.completedSetsByDate[d] || 0;
+      const sessCount = index.completedSessionCountByDate[d] || 0;
+      volume += v;
+      completedSets += s;
+      completedSessions += sessCount;
+      if (sessCount > 0) {
+        activeDaysSet.add(d);
+      }
+
+      const dayCatVol = index.volumeByMuscleCategoryByDate[d];
+      if (dayCatVol) {
+        MUSCLE_CATEGORIES.forEach(cat => {
+          volumeByCategory[cat] += dayCatVol[cat] || 0;
+        });
+      }
+
+      const dayCatSets = index.setsByMuscleCategoryByDate[d];
+      if (dayCatSets) {
+        MUSCLE_CATEGORIES.forEach(cat => {
+          setsByCategory[cat] += dayCatSets[cat] || 0;
+        });
+      }
+    }
+  }
+
+  const muscleBalance = selectMuscleBalanceForRange(index, startStr, endStr);
+
+  return {
+    start: startStr,
+    end: endStr,
+    volume: Math.round(volume * 100) / 100,
+    completedSets,
+    completedSessions,
+    activeDays: activeDaysSet.size,
+    volumeByCategory,
+    setsByCategory,
+    muscleBalance
+  };
+}
+
 /**
- * Pure selector for time-windowed analytics aggregation without re-calculating primitives
- * Consumes existing workoutMap and coreWorkoutByCycleDayMap without rebuilding maps.
+ * Pure selector for time-windowed analytics aggregation without re-calculating primitives.
+ * Enforces canonical calendar date validation, non-future exclusion, zero-baseline protection,
+ * and equal-length period comparisons.
  */
 export function selectTimeRangeAnalytics(
   index: FitnessIndex,
   workoutMap: Map<string, Workout>,
   coreWorkoutByCycleDayMap: Map<number, Workout>,
-  timeRange: '7d' | '30d' | '90d' | 'all',
+  timeRange: AnalyticsTimeRange,
   cycleStart?: string | null,
   active1RMExerciseId?: string,
   now: Date | string = new Date()
 ) {
-  const parsedNow = typeof now === 'string' ? parseISO(now) : now;
-  const validNow = isValid(parsedNow) ? parsedNow : new Date();
+  const validNow = resolveLocalCalendarDate(now);
   const todayStr = format(validNow, 'yyyy-MM-dd');
 
-  // Calculate cutoffs using canonical rolling date range helpers
+  let currentRangeObj: DateRange | null = null;
+  let previousRangeObj: DateRange | null = null;
   let cutoffDateStr: string | null = null;
-  let priorCutoffDateStr: string | null = null;
 
   if (timeRange === '7d') {
-    const currentRange = getRollingDateRange(validNow, 7);
-    const priorRange = getPreviousDateRange(currentRange.start, 7);
-    cutoffDateStr = currentRange.start;
-    priorCutoffDateStr = priorRange.start;
+    currentRangeObj = getRollingDateRange(validNow, 7);
+    previousRangeObj = getPreviousDateRange(currentRangeObj.start, 7);
+    cutoffDateStr = currentRangeObj.start;
   } else if (timeRange === '30d') {
-    const currentRange = getRollingDateRange(validNow, 30);
-    const priorRange = getPreviousDateRange(currentRange.start, 30);
-    cutoffDateStr = currentRange.start;
-    priorCutoffDateStr = priorRange.start;
+    currentRangeObj = getRollingDateRange(validNow, 30);
+    previousRangeObj = getPreviousDateRange(currentRangeObj.start, 30);
+    cutoffDateStr = currentRangeObj.start;
   } else if (timeRange === '90d') {
-    const currentRange = getRollingDateRange(validNow, 90);
-    const priorRange = getPreviousDateRange(currentRange.start, 90);
-    cutoffDateStr = currentRange.start;
-    priorCutoffDateStr = priorRange.start;
+    currentRangeObj = getRollingDateRange(validNow, 90);
+    previousRangeObj = getPreviousDateRange(currentRangeObj.start, 90);
+    cutoffDateStr = currentRangeObj.start;
   }
 
-  // Upper boundary enforcement: logs cannot be dated in the future
   const isInCurrentRange = (date: string) =>
     (!cutoffDateStr || date >= cutoffDateStr) && date <= todayStr;
 
-  // Single-pass canonical completion filter for current/prior range logs and gap stats
   const rangeLogs: SessionLog[] = [];
   const rangeDates = new Set<string>();
   const priorDates = new Set<string>();
+  let priorCompletedSessionsCount = 0;
   let totalGaps = 0;
   let validGapsCount = 0;
   let prevGapDateObj: Date | null = null;
 
   for (let i = 0; i < index.sortedLogsAscending.length; i++) {
     const l = index.sortedLogsAscending[i];
-    if (!isCompletedSession(l) || !l.date) continue;
+    if (!isCompletedSession(l) || !isValidCalendarDate(l.date) || l.date > todayStr) continue;
 
     const curDateObj = parseISO(l.date);
     if (isValid(curDateObj)) {
@@ -1215,12 +1836,12 @@ export function selectTimeRangeAnalytics(
       rangeLogs.push(l);
       rangeDates.add(l.date);
     }
-    if (cutoffDateStr && priorCutoffDateStr && l.date >= priorCutoffDateStr && l.date < cutoffDateStr) {
+    if (previousRangeObj && l.date >= previousRangeObj.start && l.date <= previousRangeObj.end) {
       priorDates.add(l.date);
+      priorCompletedSessionsCount++;
     }
   }
 
-  // Calculate range and prior volumes using indexed volumeByDate
   let rangeVolume = 0;
   rangeDates.forEach(d => {
     rangeVolume += (index.volumeByDate[d] || 0);
@@ -1231,22 +1852,17 @@ export function selectTimeRangeAnalytics(
     priorVolume += (index.volumeByDate[d] || 0);
   });
 
-  // Period over period volume change
-  let volumePeriodChangePct: number | null = null;
-  if (cutoffDateStr && priorVolume > 0) {
-    volumePeriodChangePct = Math.round(((rangeVolume - priorVolume) / priorVolume) * 100);
-  } else if (cutoffDateStr && priorVolume === 0 && rangeVolume > 0) {
-    volumePeriodChangePct = 100;
-  }
+  const volumeComparison = buildPeriodMetricComparison(rangeVolume, priorVolume, timeRange, {
+    priorCompletedSessions: priorCompletedSessionsCount,
+    mode: 'tonnage'
+  });
+  const volumePeriodChangePct = volumeComparison.changePct;
 
-  // Muscle group and exercise breakdown within the time range aggregated from indexed structures
-  const rangeMuscleVolume: Record<MuscleCategory, number> = {} as any;
-  const rangeMuscleSets: Record<MuscleCategory, number> = {} as any;
+  const rangeMuscleVolume = createEmptyMuscleCategoryRecord();
+  const rangeMuscleSets = createEmptyMuscleCategoryRecord();
   const rangeMuscleFrequency: Record<MuscleCategory, Set<string>> = {} as any;
 
   MUSCLE_CATEGORIES.forEach(cat => {
-    rangeMuscleVolume[cat] = 0;
-    rangeMuscleSets[cat] = 0;
     rangeMuscleFrequency[cat] = new Set();
   });
 
@@ -1263,13 +1879,12 @@ export function selectTimeRangeAnalytics(
     }
     if (log.date) activeDatesSet.add(log.date);
 
-    const woMeta = workoutMap.get(log.workoutId);
-    const wType = woMeta?.type || 'custom';
+    // Phase B6: Distinguish explicit 'custom' workout type from missing/unresolved workoutId
+    const woMeta = log.workoutId ? workoutMap.get(log.workoutId) : undefined;
+    const wType = woMeta ? (woMeta.type || 'custom') : 'unresolved';
     workoutTypeDistribution[wType] = (workoutTypeDistribution[wType] || 0) + 1;
   });
 
-  // Aggregate muscle & exercise stats purely from pre-indexed exercise entries
-  // entry.sessions is ordered newest -> oldest, enabling early break below cutoffDateStr
   index.exerciseIndex.forEach((entry, normId) => {
     let exRangeVol = 0;
     let exRangeSets = 0;
@@ -1278,7 +1893,7 @@ export function selectTimeRangeAnalytics(
 
     for (let i = 0; i < entry.sessions.length; i++) {
       const sess = entry.sessions[i];
-      if (!sess.date) continue;
+      if (!isValidCalendarDate(sess.date)) continue;
       if (sess.date > todayStr) continue;
       if (cutoffDateStr && sess.date < cutoffDateStr) break;
 
@@ -1304,8 +1919,8 @@ export function selectTimeRangeAnalytics(
   const firstLogDate = index.lifetimeStats.firstSessionDate;
   const rangeStartDate = cutoffDateStr
     ? parseISO(cutoffDateStr)
-    : (firstLogDate ? parseISO(firstLogDate) : subDays(validNow, 29));
-  
+    : (firstLogDate && isValidCalendarDate(firstLogDate) ? parseISO(firstLogDate) : subDays(validNow, 29));
+
   const validRangeStart = isValid(rangeStartDate) ? rangeStartDate : subDays(validNow, 29);
   const intervalStart = validRangeStart > validNow ? validNow : validRangeStart;
 
@@ -1340,20 +1955,90 @@ export function selectTimeRangeAnalytics(
   const mostFrequentExercises = Object.values(exerciseSessionCounts)
     .sort((a, b) => b.count - a.count || b.volume - a.volume);
 
-  // Active 1RM Trend
-  const active1RMTrend = active1RMExerciseId ? (index.e1rmHistoryByExercise.get(active1RMExerciseId) || []) : [];
+  // Active 1RM Trend strictly scoped to active range (Phase A2)
+  const active1RMTrend = active1RMExerciseId
+    ? selectExercise1RMProgression(index, active1RMExerciseId, currentRangeObj ?? timeRange, validNow)
+    : [];
 
-  // Days since last workout (computed strictly from last completed session date)
+  // Days since last workout (strictly non-future lastSessionDate)
   let daysSinceLast = 0;
-  if (index.lifetimeStats.lastSessionDate) {
+  if (index.lifetimeStats.lastSessionDate && isValidCalendarDate(index.lifetimeStats.lastSessionDate)) {
     const parsedLast = parseISO(index.lifetimeStats.lastSessionDate);
     if (isValid(parsedLast)) {
       daysSinceLast = Math.max(0, differenceInCalendarDays(validNow, parsedLast));
     }
   }
 
-  // Average training gap across completed workouts (computed in single ascending pass above)
+  // Lifetime average training gap across completed workouts
   const avgGapDays = validGapsCount > 0 ? Math.round((totalGaps / validGapsCount) * 10) / 10 : 0;
+
+  // Phase C10: Window-scoped cadence and spacing (unique active dates inside window, >= 2 required)
+  const sortedWindowActiveDates = Array.from(activeDatesSet).sort();
+  let windowGapSum = 0;
+  let windowGapPairs = 0;
+  for (let i = 1; i < sortedWindowActiveDates.length; i++) {
+    const prevD = parseISO(sortedWindowActiveDates[i - 1]);
+    const curD = parseISO(sortedWindowActiveDates[i]);
+    if (isValid(prevD) && isValid(curD)) {
+      windowGapSum += Math.max(0, differenceInCalendarDays(curD, prevD));
+      windowGapPairs++;
+    }
+  }
+  const avgGapDaysInWindow = windowGapPairs >= 1
+    ? Math.round((windowGapSum / windowGapPairs) * 10) / 10
+    : null;
+
+  const windowSpanDays = currentRangeObj
+    ? (timeRange === '7d' ? 7 : timeRange === '30d' ? 30 : 90)
+    : (firstLogDate && isValidCalendarDate(firstLogDate)
+        ? Math.max(1, differenceInCalendarDays(validNow, parseISO(firstLogDate)) + 1)
+        : 1);
+  const windowWeeks = Math.max(1 / 7, windowSpanDays / 7);
+  const completedSessionsPerWeek = Math.round((rangeLogs.length / windowWeeks) * 10) / 10;
+  const activeDaysPerWeek = Math.round((sortedWindowActiveDates.length / windowWeeks) * 10) / 10;
+
+  const sessionFreqComparison = buildPeriodMetricComparison(
+    rangeLogs.length,
+    priorCompletedSessionsCount,
+    timeRange,
+    { mode: 'generic' }
+  );
+
+  const windowCadence: WindowCadenceSummary = {
+    completedSessionsPerWeek,
+    activeDaysPerWeek,
+    avgGapDaysInWindow,
+    priorCompletedSessions: previousRangeObj ? priorCompletedSessionsCount : null,
+    frequencyDeltaSessions: previousRangeObj ? rangeLogs.length - priorCompletedSessionsCount : null,
+    frequencyComparisonStatus: sessionFreqComparison.status,
+    distinctActiveDatesCount: sortedWindowActiveDates.length
+  };
+
+  // Phase C8: Full equal-length period comparison for 7d/30d/90d
+  let periodComparison: PeriodComparisonSummary | null = null;
+  if (currentRangeObj && previousRangeObj) {
+    const currentSummary = aggregatePeriodRangeSummary(index, currentRangeObj.start, currentRangeObj.end);
+    const previousSummary = aggregatePeriodRangeSummary(index, previousRangeObj.start, previousRangeObj.end);
+    periodComparison = {
+      currentRange: currentRangeObj,
+      previousRange: previousRangeObj,
+      current: currentSummary,
+      previous: previousSummary,
+      volume: buildPeriodMetricComparison(currentSummary.volume, previousSummary.volume, timeRange, {
+        priorCompletedSessions: previousSummary.completedSessions,
+        mode: 'tonnage'
+      }),
+      completedSets: buildPeriodMetricComparison(currentSummary.completedSets, previousSummary.completedSets, timeRange, { mode: 'generic' }),
+      completedSessions: buildPeriodMetricComparison(currentSummary.completedSessions, previousSummary.completedSessions, timeRange, { mode: 'generic' }),
+      activeDays: buildPeriodMetricComparison(currentSummary.activeDays, previousSummary.activeDays, timeRange, { mode: 'generic' }),
+      muscleWSE: buildPeriodMetricComparison(
+        currentSummary.muscleBalance.totalAttributedWSE,
+        previousSummary.muscleBalance.totalAttributedWSE,
+        timeRange,
+        { mode: 'generic' }
+      )
+    };
+  }
 
   const calStreak = computeCalendarTrainingStreak(index.sortedLogsDescending, validNow);
 
@@ -1368,6 +2053,12 @@ export function selectTimeRangeAnalytics(
     rangeVolume,
     priorVolume,
     volumePeriodChangePct,
+    volumeComparison,
+    periodComparison,
+    windowCadence,
+    currentRange: currentRangeObj,
+    previousRange: previousRangeObj,
+    referenceTodayStr: todayStr,
     activeDaysCount: activeDatesSet.size,
     scheduledCoreWorkouts: adherence.scheduledCoreWorkouts,
     completedScheduledCore: adherence.completedScheduled,
@@ -1397,6 +2088,552 @@ export function selectTimeRangeAnalytics(
     daysSinceLast,
     avgGapDays
   };
+}
+
+/**
+ * Phase C2–C7, C12: Canonical Monday–Sunday weekly analytics trends selector over FitnessIndex.
+ * Evaluates date-range boundaries consistently, fills zero-activity weeks, excludes future dates,
+ * and marks partial boundary/in-progress weeks distinct from full comparable weeks.
+ */
+export function selectWeeklyAnalyticsTrends(
+  index: FitnessIndex,
+  timeRange: AnalyticsTimeRange,
+  now: Date | string = new Date()
+): WeeklyAnalyticsTrendsResult {
+  const validNow = resolveLocalCalendarDate(now);
+  const todayStr = format(validNow, 'yyyy-MM-dd');
+
+  let rangeStart: string | null = null;
+  if (timeRange === '7d') {
+    rangeStart = getRollingDateRange(validNow, 7).start;
+  } else if (timeRange === '30d') {
+    rangeStart = getRollingDateRange(validNow, 30).start;
+  } else if (timeRange === '90d') {
+    rangeStart = getRollingDateRange(validNow, 90).start;
+  } else {
+    rangeStart = index.lifetimeStats.firstSessionDate;
+  }
+
+  if (!rangeStart || !isValidCalendarDate(rangeStart) || rangeStart > todayStr) {
+    return {
+      timeRange,
+      rangeStart: null,
+      rangeEnd: todayStr,
+      weeks: [],
+      completeWeeksCount: 0,
+      partialWeeksCount: 0
+    };
+  }
+
+  const startParsed = parseISO(rangeStart);
+  const firstMonday = startOfWeek(startParsed, { weekStartsOn: 1 });
+  const lastMonday = startOfWeek(validNow, { weekStartsOn: 1 });
+
+  const weeks: WeeklyTrendBucket[] = [];
+  let cursorMonday = firstMonday;
+  let guard = 0;
+
+  while (cursorMonday <= lastMonday && guard < 1000) {
+    guard++;
+    const weekStartDate = format(cursorMonday, 'yyyy-MM-dd');
+    const cursorSunday = endOfWeek(cursorMonday, { weekStartsOn: 1 });
+    const weekEndDate = format(cursorSunday, 'yyyy-MM-dd');
+
+    let status: WeeklyBucketStatus = 'complete';
+    if (weekStartDate > todayStr) {
+      status = 'future';
+    } else if (weekStartDate < rangeStart || weekEndDate > todayStr) {
+      status = 'partial';
+    }
+
+    const effStartStr = weekStartDate > rangeStart ? weekStartDate : rangeStart;
+    const effEndStr = weekEndDate < todayStr ? weekEndDate : todayStr;
+
+    let volume = 0;
+    let completedSets = 0;
+    let completedSessions = 0;
+    let activeDays = 0;
+    const volumeByCategory = createEmptyMuscleCategoryRecord();
+    const setsByCategory = createEmptyMuscleCategoryRecord();
+    const wseByMuscle = {} as Record<MuscleGroup, number>;
+    ALL_MUSCLE_GROUPS.forEach(m => {
+      wseByMuscle[m] = 0;
+    });
+    let curatedSets = 0;
+    let inferredSets = 0;
+    let unclassifiedSets = 0;
+    let totalEligibleSets = 0;
+
+    if (effStartStr <= effEndStr) {
+      const days = eachDayOfInterval({
+        start: parseISO(effStartStr),
+        end: parseISO(effEndStr)
+      });
+
+      for (const day of days) {
+        const dStr = format(day, 'yyyy-MM-dd');
+        volume += index.volumeByDate[dStr] || 0;
+        completedSets += index.completedSetsByDate[dStr] || 0;
+        const sessCount = index.completedSessionCountByDate[dStr] || 0;
+        completedSessions += sessCount;
+        if (sessCount > 0) activeDays += 1;
+
+        const dayCatVol = index.volumeByMuscleCategoryByDate[dStr];
+        if (dayCatVol) {
+          MUSCLE_CATEGORIES.forEach(cat => {
+            volumeByCategory[cat] += dayCatVol[cat] || 0;
+          });
+        }
+
+        const dayCatSets = index.setsByMuscleCategoryByDate[dStr];
+        if (dayCatSets) {
+          MUSCLE_CATEGORIES.forEach(cat => {
+            setsByCategory[cat] += dayCatSets[cat] || 0;
+          });
+        }
+
+        const dayWse = index.muscleStimulusByDate[dStr];
+        if (dayWse) {
+          ALL_MUSCLE_GROUPS.forEach(m => {
+            wseByMuscle[m] += dayWse[m] || 0;
+          });
+        }
+
+        const dayCov = index.muscleAttributionCoverageByDate[dStr];
+        if (dayCov) {
+          curatedSets += dayCov.curatedSets || 0;
+          inferredSets += dayCov.inferredSets || 0;
+          unclassifiedSets += dayCov.unclassifiedSets || 0;
+          totalEligibleSets += dayCov.totalEligibleSets || 0;
+        }
+      }
+    }
+
+    let totalWSE = 0;
+    ALL_MUSCLE_GROUPS.forEach(m => {
+      wseByMuscle[m] = Math.round(wseByMuscle[m] * 100) / 100;
+      totalWSE += wseByMuscle[m];
+    });
+    totalWSE = Math.round(totalWSE * 100) / 100;
+
+    const coveragePercent = totalEligibleSets > 0
+      ? Math.round(((curatedSets + inferredSets) / totalEligibleSets) * 1000) / 10
+      : null;
+
+    // C12: Primary-category tonnage grouping preserving underlying categories
+    const nonZeroCategories = MUSCLE_CATEGORIES
+      .filter(cat => (volumeByCategory[cat] || 0) > 0)
+      .map(cat => ({ category: cat, volume: Math.round((volumeByCategory[cat] || 0) * 100) / 100 }))
+      .sort((a, b) => b.volume - a.volume || a.category.localeCompare(b.category));
+
+    const categoryDistributionGroups: WeeklyCategoryGroupItem[] = [];
+    if (nonZeroCategories.length <= 5) {
+      nonZeroCategories.forEach(item => {
+        categoryDistributionGroups.push({
+          category: item.category,
+          label: item.category,
+          volume: item.volume,
+          underlyingCategories: [item.category]
+        });
+      });
+    } else {
+      nonZeroCategories.slice(0, 4).forEach(item => {
+        categoryDistributionGroups.push({
+          category: item.category,
+          label: item.category,
+          volume: item.volume,
+          underlyingCategories: [item.category]
+        });
+      });
+      const tail = nonZeroCategories.slice(4);
+      const otherSum = Math.round(tail.reduce((s, item) => s + item.volume, 0) * 100) / 100;
+      categoryDistributionGroups.push({
+        category: 'Other',
+        label: 'Other',
+        volume: otherSum,
+        underlyingCategories: tail.map(t => t.category)
+      });
+    }
+
+    const prevWeek = weeks.length > 0 ? weeks[weeks.length - 1] : null;
+    const bothComplete = status === 'complete' && prevWeek?.status === 'complete';
+    const roundedVol = Math.round(volume * 100) / 100;
+
+    const volumeWoWPct =
+      bothComplete && prevWeek!.volume > 0
+        ? Math.round(((roundedVol - prevWeek!.volume) / prevWeek!.volume) * 100)
+        : null;
+    const volumeWoWDelta = bothComplete ? Math.round((roundedVol - prevWeek!.volume) * 100) / 100 : null;
+    const setsWoWDelta = bothComplete ? completedSets - prevWeek!.completedSets : null;
+    const sessionsWoWDelta = bothComplete ? completedSessions - prevWeek!.completedSessions : null;
+
+    weeks.push({
+      weekStartDate,
+      weekEndDate,
+      label: format(cursorMonday, 'MMM dd'),
+      status,
+      volume: roundedVol,
+      completedSets,
+      completedSessions,
+      activeDays,
+      volumeByCategory,
+      setsByCategory,
+      categoryDistributionGroups,
+      wseByMuscle,
+      totalWSE,
+      attributionCoverage: {
+        curatedSets,
+        inferredSets,
+        unclassifiedSets,
+        totalEligibleSets,
+        coveragePercent
+      },
+      volumeWoWPct,
+      volumeWoWDelta,
+      setsWoWDelta,
+      sessionsWoWDelta
+    });
+
+    cursorMonday = addWeeks(cursorMonday, 1);
+  }
+
+  return {
+    timeRange,
+    rangeStart,
+    rangeEnd: todayStr,
+    weeks,
+    completeWeeksCount: weeks.filter(w => w.status === 'complete').length,
+    partialWeeksCount: weeks.filter(w => w.status === 'partial').length
+  };
+}
+
+/**
+ * Phase D3: Aggregates explicit primary movement-pattern sets within [startDate, endDate].
+ * Preserves unclassified sets in coverage denominators and keeps upper-body push/pull and horizontal/vertical
+ * comparisons cleanly separated from lower-body, core, and rotation work.
+ */
+export function selectMovementPatternBalance(
+  index: FitnessIndex,
+  startDate: string,
+  endDate: string
+): MovementPatternBalanceResult {
+  const setsByPattern = createEmptyMovementPatternRecord();
+  const validStart = isValidCalendarDate(startDate) ? startDate : '';
+  const validEnd = isValidCalendarDate(endDate) ? endDate : '';
+
+  if (validStart && validEnd && validStart <= validEnd) {
+    Object.entries(index.movementPatternSetsByDate || {}).forEach(([dateStr, dayPatterns]) => {
+      if (dateStr >= validStart && dateStr <= validEnd && dayPatterns) {
+        ALL_MOVEMENT_PATTERN_CATEGORIES.forEach(p => {
+          setsByPattern[p] += dayPatterns[p] || 0;
+        });
+      }
+    });
+  }
+
+  let classifiedSets = 0;
+  MOVEMENT_PATTERNS.forEach(p => {
+    classifiedSets += setsByPattern[p] || 0;
+  });
+  const unclassifiedSets = setsByPattern.unclassified || 0;
+  const totalEligibleSets = classifiedSets + unclassifiedSets;
+  const coveragePercent = totalEligibleSets > 0
+    ? Math.round((classifiedSets / totalEligibleSets) * 1000) / 10
+    : null;
+
+  const patterns: MovementPatternCountItem[] = ALL_MOVEMENT_PATTERN_CATEGORIES
+    .map(pattern => ({
+      pattern,
+      label: MOVEMENT_PATTERN_LABELS[pattern],
+      sets: setsByPattern[pattern] || 0,
+      shareOfClassifiedPct:
+        pattern !== 'unclassified' && classifiedSets > 0
+          ? Math.round(((setsByPattern[pattern] || 0) / classifiedSets) * 1000) / 10
+          : null
+    }))
+    .filter(item => item.sets > 0 || item.pattern === 'unclassified')
+    .sort((a, b) => {
+      if (a.pattern === 'unclassified') return 1;
+      if (b.pattern === 'unclassified') return -1;
+      return b.sets - a.sets || a.label.localeCompare(b.label);
+    });
+
+  const pushSets = (setsByPattern.horizontal_push || 0) + (setsByPattern.vertical_push || 0);
+  const pullSets = (setsByPattern.horizontal_pull || 0) + (setsByPattern.vertical_pull || 0);
+  const horizontalSets = (setsByPattern.horizontal_push || 0) + (setsByPattern.horizontal_pull || 0);
+  const verticalSets = (setsByPattern.vertical_push || 0) + (setsByPattern.vertical_pull || 0);
+
+  return {
+    patterns,
+    setsByPattern,
+    totalEligibleSets,
+    classifiedSets,
+    unclassifiedSets,
+    coveragePercent,
+    pushPullSummary: {
+      pushSets,
+      pullSets,
+      available: pushSets + pullSets > 0,
+      note: 'Upper-body classified sets only (horizontal + vertical push vs pull).'
+    },
+    horizontalVerticalSummary: {
+      horizontalSets,
+      verticalSets,
+      available: horizontalSets + verticalSets > 0,
+      note: 'Upper-body classified sets only (horizontal vs vertical planes).'
+    }
+  };
+}
+
+export function isValidWeeklySetTarget(
+  target: WeeklySetTargetRange | null | undefined
+): target is WeeklySetTargetRange {
+  if (!target || typeof target !== 'object') return false;
+  return (
+    Number.isInteger(target.min) &&
+    Number.isInteger(target.max) &&
+    target.min >= 0 &&
+    target.max >= target.min &&
+    target.max <= 100
+  );
+}
+
+/**
+ * Phase D4: Evaluates weekly primary-category completed sets strictly against user-defined min/max targets.
+ * Partial weeks remain 'in_progress' and are never flagged as below target.
+ */
+export function evaluateWeeklySetTargets(
+  weeklyTrends: WeeklyAnalyticsTrendsResult,
+  weeklySetTargets: Partial<Record<MuscleCategory, WeeklySetTargetRange>> | undefined | null
+): WeeklyCategoryTargetEvaluation[] {
+  if (!weeklyTrends.weeks.length || !weeklySetTargets) return [];
+  const results: WeeklyCategoryTargetEvaluation[] = [];
+
+  for (const cat of MUSCLE_CATEGORIES) {
+    const rawTarget = weeklySetTargets[cat];
+    const validTarget = isValidWeeklySetTarget(rawTarget) ? rawTarget : null;
+
+    for (const week of weeklyTrends.weeks) {
+      const sets = week.setsByCategory[cat] || 0;
+      if (!validTarget) {
+        results.push({
+          category: cat,
+          weekStartDate: week.weekStartDate,
+          weekStatus: week.status,
+          sets,
+          target: null,
+          status: 'no_target',
+          label: 'No target set'
+        });
+        continue;
+      }
+
+      if (week.status !== 'complete') {
+        results.push({
+          category: cat,
+          weekStartDate: week.weekStartDate,
+          weekStatus: week.status,
+          sets,
+          target: validTarget,
+          status: 'in_progress',
+          label: 'Week in progress'
+        });
+        continue;
+      }
+
+      if (sets < validTarget.min) {
+        results.push({
+          category: cat,
+          weekStartDate: week.weekStartDate,
+          weekStatus: week.status,
+          sets,
+          target: validTarget,
+          status: 'below',
+          label: 'Below entered target'
+        });
+      } else if (sets > validTarget.max) {
+        results.push({
+          category: cat,
+          weekStartDate: week.weekStartDate,
+          weekStatus: week.status,
+          sets,
+          target: validTarget,
+          status: 'above',
+          label: 'Above entered target'
+        });
+      } else {
+        results.push({
+          category: cat,
+          weekStartDate: week.weekStartDate,
+          weekStatus: week.status,
+          sets,
+          target: validTarget,
+          status: 'within',
+          label: 'Within entered target'
+        });
+      }
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Phase D1: Selects canonical rep-range personal records (1-5, 6-10, 11-15, 16-20)
+ * for external-load exercises sorted by most recent achievement.
+ */
+export function selectRepBandPRs(index: FitnessIndex): ExerciseRepBandPRSummary[] {
+  const summaries: ExerciseRepBandPRSummary[] = [];
+
+  index.repBandPRsMap.forEach((bands, exId) => {
+    const meta = index.exerciseMetaById.get(exId);
+    if (!meta || meta.resolvedLoadMode !== 'external') return;
+    const records = Object.values(bands).filter((r): r is RepBandPRRecord => Boolean(r));
+    if (records.length === 0) return;
+    let latestDate = '';
+    for (const r of records) {
+      if (r.date > latestDate) latestDate = r.date;
+    }
+    summaries.push({
+      exerciseDefinitionId: exId,
+      exerciseName: meta.name,
+      category: meta.category,
+      bands,
+      latestDate
+    });
+  });
+
+  return summaries.sort(
+    (a, b) => b.latestDate.localeCompare(a.latestDate) || a.exerciseName.localeCompare(b.exerciseName)
+  );
+}
+
+/**
+ * Phase D2: Selects progression summaries for bodyweight, added_load, and assistance movements
+ * without computing fake standard barbell tonnage or e1RM.
+ */
+export function selectNonExternalExerciseProgressions(
+  index: FitnessIndex,
+  rangeWindow?: DateRange | AnalyticsTimeRange,
+  now: Date | string = new Date()
+): NonExternalExerciseProgressionSummary[] {
+  const todayStr = index.referenceTodayStr && isValidCalendarDate(index.referenceTodayStr)
+    ? index.referenceTodayStr
+    : format(resolveLocalCalendarDate(now), 'yyyy-MM-dd');
+
+  let startBound: string | null = null;
+  let endBound = todayStr;
+
+  if (typeof rangeWindow === 'string') {
+    if (rangeWindow === '7d') {
+      const r = getRollingDateRange(todayStr, 7);
+      startBound = r.start;
+      endBound = r.end;
+    } else if (rangeWindow === '30d') {
+      const r = getRollingDateRange(todayStr, 30);
+      startBound = r.start;
+      endBound = r.end;
+    } else if (rangeWindow === '90d') {
+      const r = getRollingDateRange(todayStr, 90);
+      startBound = r.start;
+      endBound = r.end;
+    }
+  } else if (rangeWindow && typeof rangeWindow === 'object') {
+    if (isValidCalendarDate(rangeWindow.start)) startBound = rangeWindow.start;
+    if (isValidCalendarDate(rangeWindow.end)) {
+      endBound = rangeWindow.end < todayStr ? rangeWindow.end : todayStr;
+    }
+  }
+
+  const results: NonExternalExerciseProgressionSummary[] = [];
+
+  index.nonExternalProgressionByExercise.forEach((rawPoints, exId) => {
+    const meta = index.exerciseMetaById.get(exId);
+    if (!meta || meta.resolvedLoadMode === 'external') return;
+    const points = rawPoints.filter(p => {
+      if (!isValidCalendarDate(p.date) || p.date > endBound) return false;
+      if (startBound && p.date < startBound) return false;
+      return true;
+    });
+    if (points.length === 0) return;
+
+    const latest = points[points.length - 1];
+    const prev = points.length >= 2 ? points[points.length - 2] : null;
+    let progressDeltaLabel: string | null = null;
+    let improved: boolean | null = null;
+
+    if (prev) {
+      if (meta.resolvedLoadMode === 'assistance') {
+        // Less assistance is improvement ONLY at matched or higher reps; more reps at same assistance is improvement
+        if (
+          latest.minAssistanceWeight !== null &&
+          prev.minAssistanceWeight !== null &&
+          latest.minAssistanceWeight < prev.minAssistanceWeight &&
+          latest.repsAtMinAssistance >= prev.repsAtMinAssistance
+        ) {
+          const reducedBy = Math.round((prev.minAssistanceWeight - latest.minAssistanceWeight) * 10) / 10;
+          progressDeltaLabel = `-${reducedBy}kg assistance at ${latest.repsAtMinAssistance} reps`;
+          improved = true;
+        } else if (
+          latest.minAssistanceWeight !== null &&
+          prev.minAssistanceWeight !== null &&
+          latest.minAssistanceWeight === prev.minAssistanceWeight &&
+          latest.bestSetReps > prev.bestSetReps
+        ) {
+          progressDeltaLabel = `+${latest.bestSetReps - prev.bestSetReps} reps at ${latest.minAssistanceWeight}kg assistance`;
+          improved = true;
+        } else if (latest.minAssistanceWeight === null && prev.minAssistanceWeight === null && latest.bestSetReps !== prev.bestSetReps) {
+          const diff = latest.bestSetReps - prev.bestSetReps;
+          progressDeltaLabel = `${diff > 0 ? '+' : ''}${diff} best reps`;
+          improved = diff > 0;
+        } else {
+          progressDeltaLabel = `${latest.bestSetReps} reps best (${latest.completedSetsCount} sets)`;
+          improved = null;
+        }
+      } else if (meta.resolvedLoadMode === 'added_load') {
+        if (latest.bestAddedLoad !== null && prev.bestAddedLoad !== null && latest.bestAddedLoad !== prev.bestAddedLoad) {
+          const diff = Math.round((latest.bestAddedLoad - prev.bestAddedLoad) * 10) / 10;
+          progressDeltaLabel = `${diff > 0 ? '+' : ''}${diff}kg added load`;
+          improved = diff > 0;
+        } else if (latest.bestAddedLoad !== null && prev.bestAddedLoad === null) {
+          progressDeltaLabel = `+${latest.bestAddedLoad}kg added load recorded`;
+          improved = true;
+        } else if (latest.bestSetReps !== prev.bestSetReps) {
+          const diff = latest.bestSetReps - prev.bestSetReps;
+          progressDeltaLabel = `${diff > 0 ? '+' : ''}${diff} best reps`;
+          improved = diff > 0;
+        }
+      } else {
+        // bodyweight
+        if (latest.bestSetReps !== prev.bestSetReps) {
+          const diff = latest.bestSetReps - prev.bestSetReps;
+          progressDeltaLabel = `${diff > 0 ? '+' : ''}${diff} best reps`;
+          improved = diff > 0;
+        } else if (latest.totalReps !== prev.totalReps) {
+          const diff = latest.totalReps - prev.totalReps;
+          progressDeltaLabel = `${diff > 0 ? '+' : ''}${diff} total reps`;
+          improved = diff > 0;
+        }
+      }
+    }
+
+    results.push({
+      exerciseDefinitionId: exId,
+      exerciseName: meta.name,
+      loadMode: meta.resolvedLoadMode,
+      category: meta.category,
+      points,
+      latestDetail: latest.detail,
+      progressDeltaLabel,
+      improved
+    });
+  });
+
+  return results.sort((a, b) => {
+    const aLast = a.points[a.points.length - 1]?.date || '';
+    const bLast = b.points[b.points.length - 1]?.date || '';
+    return bLast.localeCompare(aLast) || a.exerciseName.localeCompare(b.exerciseName);
+  });
 }
 
 export interface MonthlyHeatmapSummary {

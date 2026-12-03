@@ -10,13 +10,18 @@ import {
   calculateE1RM,
   calculateSetsVolume,
   dk,
-  getCompletedSets,
   getRollingDateRange,
   isCompletedSession,
   parseStrictReps,
   parseStrictWeight,
 } from './fitnessCalculations';
-import { MuscleCategory, ResolvedExerciseMeta } from './exerciseResolver';
+import {
+  MuscleCategory,
+  ResolvedExerciseMeta,
+  ExerciseLoadCapability,
+  ExerciseLoadClassification,
+  classifyExerciseCapability,
+} from './exerciseResolver';
 import {
   E1RMPRRecord,
   ExerciseIndexEntry,
@@ -26,14 +31,8 @@ import {
 } from './fitnessDerivedSelectors';
 import { PREvent } from './trainingIntelligence';
 
-export type ExerciseLoadCapability = 'weighted' | 'bodyweight_assisted';
-
-export interface ExerciseLoadClassification {
-  capability: ExerciseLoadCapability;
-  isBodyweight: boolean;
-  isAssisted: boolean;
-  hasMeaningfulAddedLoad: boolean;
-}
+export type { ExerciseLoadCapability, ExerciseLoadClassification };
+export { classifyExerciseCapability };
 
 export interface HistoryMetricConfig {
   value: HistoryExerciseMetric;
@@ -278,12 +277,7 @@ export function compileMonthlySummaries({
     const typeKey = workout?.type || 'unresolved';
     summary.workoutsByType[typeKey] = (summary.workoutsByType[typeKey] || 0) + 1;
 
-    const doneSetsForLog = getCompletedSets(log);
-    const fallbackLogVolume = calculateSetsVolume(doneSetsForLog);
-    fallbackVolumeByMonth.set(
-      monthKey,
-      (fallbackVolumeByMonth.get(monthKey) || 0) + fallbackLogVolume
-    );
+    let fallbackLogVolume = 0;
 
     Object.entries(log.sets || {}).forEach(([exId, sets]) => {
       const doneSets = (sets as SetLog[]).filter((s) => s.done);
@@ -292,21 +286,31 @@ export function compileMonthlySummaries({
       const meta = exerciseMetaById.get(exId);
       const normId = meta?.id || exId;
       const exerciseName = meta?.name || 'Deleted or Custom Exercise';
+      const loadMode = meta?.resolvedLoadMode ?? 'external';
 
-      let logMaxWeight = 0;
-      for (const s of doneSets) {
-        const w = parseStrictWeight(s.weight, 0.0001, 5000);
-        if (w !== null && w > logMaxWeight) {
-          logMaxWeight = w;
+      fallbackLogVolume += calculateSetsVolume(doneSets, loadMode);
+
+      if (loadMode === 'external') {
+        let logMaxWeight = 0;
+        for (const s of doneSets) {
+          const w = parseStrictWeight(s.weight, 0.0001, 5000);
+          if (w !== null && w > logMaxWeight) {
+            logMaxWeight = w;
+          }
         }
-      }
 
-      if (logMaxWeight > 0) {
-        if (!summary.peakLifts[normId] || logMaxWeight > summary.peakLifts[normId].weight) {
-          summary.peakLifts[normId] = { exerciseName, weight: logMaxWeight };
+        if (logMaxWeight > 0) {
+          if (!summary.peakLifts[normId] || logMaxWeight > summary.peakLifts[normId].weight) {
+            summary.peakLifts[normId] = { exerciseName, weight: logMaxWeight };
+          }
         }
       }
     });
+
+    fallbackVolumeByMonth.set(
+      monthKey,
+      (fallbackVolumeByMonth.get(monthKey) || 0) + fallbackLogVolume
+    );
   });
 
   Object.values(summaries).forEach((summary) => {
@@ -476,76 +480,7 @@ export function getSessionPREvents(
   return merged;
 }
 
-const EXTERNAL_LOAD_EQUIPMENT_RE = /\b(barbell|dumbbell|dumbbells|db|cable|kettlebell|smith|ez[- ]?bar|trap[- ]?bar|plate)\b/i;
-const BODYWEIGHT_EQUIPMENT_RE = /\b(bodyweight|body[- ]?weight|calisthenic|calisthenics|none|pull[- ]?up bar|dip bar|dip station)\b/i;
-const BODYWEIGHT_NAME_RE =
-  /\b(pull[- ]?ups?|chin[- ]?ups?|push[- ]?ups?|muscle[- ]?ups?|dips?|hanging leg raises?|leg raises?|toes[- ]?to[- ]?bar|planks?|side planks?|crunches?|sit[- ]?ups?|russian twists?|ab wheels?|inverted rows?|pistol squats?|nordic curls?|hollow holds?|l[- ]?sits?|dead hangs?)\b/i;
-const ASSISTED_RE = /\bassisted\b/i;
-
-/**
- * Conservatively classifies an exercise's loading model using metadata (equipment, tags, name).
- * Never treats missing logged weights on externally loaded lifts as bodyweight, and never treats
- * assisted counterweights or weighted pull-up belt loads as standard barbell/full-system resistance.
- */
-export function classifyExerciseCapability(
-  meta: Pick<ResolvedExerciseMeta, 'name' | 'equipment' | 'tags'>,
-  entry?: ExerciseIndexEntry | null,
-  todayStr?: string
-): ExerciseLoadClassification {
-  const name = meta.name || '';
-  const equipment = meta.equipment || '';
-  const tags = meta.tags || [];
-  const cutoffToday = todayStr ? resolveTodayCutoff(todayStr) : null;
-
-  const isAssisted =
-    ASSISTED_RE.test(name) ||
-    ASSISTED_RE.test(equipment) ||
-    tags.some((t) => ASSISTED_RE.test(t));
-
-  let isBodyweight = false;
-  if (isAssisted) {
-    isBodyweight = false;
-  } else if (
-    BODYWEIGHT_EQUIPMENT_RE.test(equipment) ||
-    tags.some((t) => /^(bodyweight|calisthenics)$/i.test(t.trim()))
-  ) {
-    isBodyweight = true;
-  } else if (
-    !EXTERNAL_LOAD_EQUIPMENT_RE.test(equipment) &&
-    !/\bmachine\b/i.test(equipment) &&
-    !EXTERNAL_LOAD_EQUIPMENT_RE.test(name) &&
-    !/\bmachine\b/i.test(name) &&
-    BODYWEIGHT_NAME_RE.test(name)
-  ) {
-    isBodyweight = true;
-  }
-
-  const capability: ExerciseLoadCapability =
-    isAssisted || isBodyweight ? 'bodyweight_assisted' : 'weighted';
-
-  let hasMeaningfulAddedLoad = false;
-  if (capability === 'bodyweight_assisted' && !isAssisted && entry) {
-    for (const s of entry.sessions) {
-      if (s.doneSetsCount <= 0) continue;
-      if (cutoffToday && s.date && s.date > cutoffToday) continue;
-      for (const set of s.sets) {
-        if (!set.done) continue;
-        if (parseStrictWeight(set.weight, 0.0001, 5000) !== null) {
-          hasMeaningfulAddedLoad = true;
-          break;
-        }
-      }
-      if (hasMeaningfulAddedLoad) break;
-    }
-  }
-
-  return {
-    capability,
-    isBodyweight,
-    isAssisted,
-    hasMeaningfulAddedLoad,
-  };
-}
+// Capability classification is owned and re-exported from ./exerciseResolver
 
 export function getAvailableMetricsForExercise(
   classification: ExerciseLoadClassification

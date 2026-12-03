@@ -277,11 +277,11 @@ A local-first app may still need loading, error, empty, offline, sync, and pendi
 Charts exist to explain training history and trends, not decorate the dashboard.
 
 - Reuse `CHART_THEME`, `CHART_GRID_PROPS`, `CHART_AXIS_PROPS`, and existing `ChartTooltip` patterns.
-- Give series colors stable meanings within a chart (`indigo` for Estimated 1RM & exercise strength progression, `emerald` for muscle targeting bars and volume heatmap intensity, `WORKOUT_COLORS` for routine distribution, neutral `zinc` with optional `orange` latest-point marker for body weight trend without implying weight gain/loss is good or bad).
-- Use direct labels, legends, units, `aria-label` descriptions, and date ranges when they materially help interpretation.
+- Give series colors stable meanings within a chart (`indigo` for Estimated 1RM & exercise strength progression, `emerald` for muscle targeting bars, weekly training trend bars, and volume heatmap intensity, `WORKOUT_COLORS` with neutral `zinc` fallback for `Session Type Distribution`, neutral `zinc` with optional `orange` latest-point marker for body weight trend without implying weight gain/loss is good or bad).
+- Use direct labels, legends, units, `aria-label` descriptions, explicit window scopes, and non-color distinctions (such as dimming partial/in-progress Mon–Sun weeks alongside explicit `'Partial / In-progress week'` labels and distinguishing primary-category tonnage from 15-muscle weighted WSE) when they materially help interpretation.
 - Keep gridlines and axes visually subordinate to the data.
 - Avoid 3D charts, unnecessary gradients, heavy borders, excessive gridlines, and animation that delays interpretation. Exception: the primary Estimated 1RM Progression chart in `AnalyticsView` uses a subtle indigo-to-transparent Recharts SVG gradient fill (scoped via React `useId()`) beneath `CHART_THEME.indigo` to visually anchor strength-trend analysis without shadows or glow.
-- Use a clear empty state when data is unavailable; do not imply zero when the correct state is unknown or not applicable.
+- Use a clear empty state or explicit insufficient-baseline message (`Building baseline`, `Need 2+ active days in window`) when data is unavailable; do not imply zero when the correct state is unknown or not applicable.
 - Ensure charts remain interpretable without color alone and test tooltips/legends on touch devices.
 - Do not duplicate or recalculate domain metrics inside chart components. Consume canonical derived values.
 

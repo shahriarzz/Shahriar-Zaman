@@ -1,5 +1,14 @@
-import { ExerciseDefinition, Workout, WorkoutExercise, Exercise } from '../types/fitness';
+import {
+  ExerciseDefinition,
+  ExerciseLoadMode,
+  MovementPattern,
+  SetLog,
+  Workout,
+  WorkoutExercise,
+  Exercise
+} from '../types/fitness';
 import { generateId } from './generateId';
+import { parseStrictWeight } from './fitnessCalculations';
 
 const STANDARD_MUSCLE_CATEGORIES = [
   'Chest',
@@ -18,6 +27,249 @@ export const MUSCLE_CATEGORIES = [
 ] as const;
 
 export type MuscleCategory = typeof MUSCLE_CATEGORIES[number];
+
+export const EXERCISE_LOAD_MODES: readonly ExerciseLoadMode[] = [
+  'external',
+  'bodyweight',
+  'added_load',
+  'assistance'
+] as const;
+
+export const EXERCISE_LOAD_MODE_LABELS: Record<ExerciseLoadMode, string> = {
+  external: 'External Load (kg)',
+  bodyweight: 'Bodyweight Only',
+  added_load: 'Bodyweight + Added Load',
+  assistance: 'Assisted / Counterweight'
+};
+
+export const MOVEMENT_PATTERNS: readonly MovementPattern[] = [
+  'horizontal_push',
+  'vertical_push',
+  'horizontal_pull',
+  'vertical_pull',
+  'squat',
+  'hinge',
+  'lunge',
+  'carry',
+  'core_stability',
+  'rotation'
+] as const;
+
+export type MovementPatternCategory = MovementPattern | 'unclassified';
+
+export const MOVEMENT_PATTERN_LABELS: Record<MovementPatternCategory, string> = {
+  horizontal_push: 'Horizontal Push',
+  vertical_push: 'Vertical Push',
+  horizontal_pull: 'Horizontal Pull',
+  vertical_pull: 'Vertical Pull',
+  squat: 'Squat',
+  hinge: 'Hinge',
+  lunge: 'Lunge',
+  carry: 'Carry',
+  core_stability: 'Core Stability',
+  rotation: 'Rotation',
+  unclassified: 'Unclassified'
+};
+
+const VALID_LOAD_MODE_SET = new Set<string>(EXERCISE_LOAD_MODES);
+const VALID_MOVEMENT_PATTERN_SET = new Set<string>(MOVEMENT_PATTERNS);
+
+export function isValidExerciseLoadMode(val: unknown): val is ExerciseLoadMode {
+  return typeof val === 'string' && VALID_LOAD_MODE_SET.has(val.trim());
+}
+
+export function isValidMovementPattern(val: unknown): val is MovementPattern {
+  return typeof val === 'string' && VALID_MOVEMENT_PATTERN_SET.has(val.trim());
+}
+
+export type ExerciseLoadCapability = 'weighted' | 'bodyweight_assisted';
+
+export interface ExerciseLoadClassification {
+  loadMode: ExerciseLoadMode;
+  capability: ExerciseLoadCapability;
+  isBodyweight: boolean;
+  isAssisted: boolean;
+  hasMeaningfulAddedLoad: boolean;
+  isExplicitMode: boolean;
+}
+
+const EXTERNAL_LOAD_EQUIPMENT_RE = /\b(barbell|dumbbell|dumbbells|db|cable|kettlebell|smith|ez[- ]?bar|trap[- ]?bar|plate)\b/i;
+const BODYWEIGHT_EQUIPMENT_RE = /\b(bodyweight|body[- ]?weight|calisthenic|calisthenics|none|pull[- ]?up bar|dip bar|dip station)\b/i;
+const BODYWEIGHT_NAME_RE =
+  /\b(pull[- ]?ups?|chin[- ]?ups?|push[- ]?ups?|muscle[- ]?ups?|dips?|hanging leg raises?|leg raises?|toes[- ]?to[- ]?bar|planks?|side planks?|crunches?|sit[- ]?ups?|russian twists?|ab wheels?|inverted rows?|pistol squats?|nordic curls?|hollow holds?|l[- ]?sits?|dead hangs?)\b/i;
+const ASSISTED_RE = /\bassisted\b/i;
+
+export interface ExerciseSessionLikeForCapability {
+  date?: string;
+  doneSetsCount: number;
+  sets: SetLog[];
+}
+
+function hasCompletedPositiveWeight(
+  entry?: { sessions: ExerciseSessionLikeForCapability[] } | null,
+  todayStr?: string
+): boolean {
+  if (!entry || !Array.isArray(entry.sessions)) return false;
+  const cutoffToday = todayStr && /^\d{4}-\d{2}-\d{2}$/.test(todayStr) ? todayStr : null;
+  for (const s of entry.sessions) {
+    if (s.doneSetsCount <= 0) continue;
+    if (cutoffToday && s.date && s.date > cutoffToday) continue;
+    for (const set of s.sets) {
+      if (!set.done) continue;
+      if (parseStrictWeight(set.weight, 0.0001, 5000) !== null) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Canonical exercise load-mode classifier.
+ * Honors explicit ExerciseDefinition.loadMode when set, and preserves conservative legacy fallback
+ * when loadMode is undefined (never reclassifies unclassified weighted lifts as bodyweight).
+ */
+export function classifyExerciseCapability(
+  meta: Pick<ResolvedExerciseMeta, 'name' | 'equipment' | 'tags'> & { loadMode?: ExerciseLoadMode },
+  entry?: { sessions: ExerciseSessionLikeForCapability[] } | null,
+  todayStr?: string
+): ExerciseLoadClassification {
+  if (isValidExerciseLoadMode(meta.loadMode)) {
+    const mode = meta.loadMode;
+    if (mode === 'external') {
+      return {
+        loadMode: 'external',
+        capability: 'weighted',
+        isBodyweight: false,
+        isAssisted: false,
+        hasMeaningfulAddedLoad: false,
+        isExplicitMode: true
+      };
+    }
+    if (mode === 'bodyweight') {
+      return {
+        loadMode: 'bodyweight',
+        capability: 'bodyweight_assisted',
+        isBodyweight: true,
+        isAssisted: false,
+        hasMeaningfulAddedLoad: false,
+        isExplicitMode: true
+      };
+    }
+    if (mode === 'assistance') {
+      return {
+        loadMode: 'assistance',
+        capability: 'bodyweight_assisted',
+        isBodyweight: false,
+        isAssisted: true,
+        hasMeaningfulAddedLoad: false,
+        isExplicitMode: true
+      };
+    }
+    // added_load: meaningful added load still requires completed non-future added weight > 0 when entry supplied
+    return {
+      loadMode: 'added_load',
+      capability: 'bodyweight_assisted',
+      isBodyweight: true,
+      isAssisted: false,
+      hasMeaningfulAddedLoad: entry ? hasCompletedPositiveWeight(entry, todayStr) : true,
+      isExplicitMode: true
+    };
+  }
+
+  const name = meta.name || '';
+  const equipment = meta.equipment || '';
+  const tags = meta.tags || [];
+
+  const isAssisted =
+    ASSISTED_RE.test(name) ||
+    ASSISTED_RE.test(equipment) ||
+    tags.some((t) => ASSISTED_RE.test(t));
+
+  let isBodyweight = false;
+  if (isAssisted) {
+    isBodyweight = false;
+  } else if (
+    BODYWEIGHT_EQUIPMENT_RE.test(equipment) ||
+    tags.some((t) => /^(bodyweight|calisthenics)$/i.test(t.trim()))
+  ) {
+    isBodyweight = true;
+  } else if (
+    !EXTERNAL_LOAD_EQUIPMENT_RE.test(equipment) &&
+    !/\bmachine\b/i.test(equipment) &&
+    !EXTERNAL_LOAD_EQUIPMENT_RE.test(name) &&
+    !/\bmachine\b/i.test(name) &&
+    BODYWEIGHT_NAME_RE.test(name)
+  ) {
+    isBodyweight = true;
+  }
+
+  const capability: ExerciseLoadCapability =
+    isAssisted || isBodyweight ? 'bodyweight_assisted' : 'weighted';
+
+  const hasMeaningfulAddedLoad =
+    capability === 'bodyweight_assisted' && !isAssisted
+      ? hasCompletedPositiveWeight(entry, todayStr)
+      : false;
+
+  const loadMode: ExerciseLoadMode = isAssisted
+    ? 'assistance'
+    : isBodyweight
+      ? (hasMeaningfulAddedLoad ? 'added_load' : 'bodyweight')
+      : 'external';
+
+  return {
+    loadMode,
+    capability,
+    isBodyweight,
+    isAssisted,
+    hasMeaningfulAddedLoad,
+    isExplicitMode: false
+  };
+}
+
+export function resolveExerciseLoadMode(
+  def?: Pick<ExerciseDefinition, 'name' | 'equipment' | 'tags' | 'loadMode'> | null
+): ExerciseLoadMode {
+  if (!def) return 'external';
+  if (isValidExerciseLoadMode(def.loadMode)) {
+    return def.loadMode;
+  }
+  const cls = classifyExerciseCapability({
+    name: def.name || '',
+    equipment: def.equipment || '',
+    tags: def.tags || [],
+    loadMode: def.loadMode
+  });
+  // Preserve weighted-pullup style added_load detection when explicit name starts with weighted + bodyweight name
+  if (cls.isBodyweight && /\bweighted\b/i.test(def.name || '')) {
+    return 'added_load';
+  }
+  return cls.loadMode;
+}
+
+/**
+ * Resolves an exercise's primary movement pattern.
+ * Only honors explicit `def.movementPattern` or exact canonical pattern strings in `def.tags`.
+ * Unclassified exercises remain `'unclassified'`; never guesses from broad muscle names or loose substrings.
+ */
+export function resolveMovementPattern(
+  def?: Pick<ExerciseDefinition, 'movementPattern' | 'tags'> | null
+): MovementPatternCategory {
+  if (!def) return 'unclassified';
+  if (isValidMovementPattern(def.movementPattern)) {
+    return def.movementPattern.trim() as MovementPattern;
+  }
+  if (Array.isArray(def.tags)) {
+    for (const tag of def.tags) {
+      const normalized = typeof tag === 'string' ? tag.trim().toLowerCase() : '';
+      if (isValidMovementPattern(normalized)) {
+        return normalized;
+      }
+    }
+  }
+  return 'unclassified';
+}
 
 /**
  * Deliberate non-overlapping muscle category mapping based on target string.
@@ -50,6 +302,10 @@ export interface ResolvedExerciseMeta {
   tags: string[];
   equipment: string;
   instructions: string;
+  loadMode?: ExerciseLoadMode;
+  movementPattern?: MovementPattern;
+  resolvedLoadMode: ExerciseLoadMode;
+  resolvedMovementPattern: MovementPatternCategory;
   isUnknown?: boolean;
 }
 
@@ -76,6 +332,8 @@ export const EMPTY_RESOLVED_EXERCISE: ResolvedExerciseMeta = {
   tags: [],
   equipment: '',
   instructions: '',
+  resolvedLoadMode: 'external',
+  resolvedMovementPattern: 'unclassified',
   isUnknown: true
 };
 
@@ -94,6 +352,8 @@ export function resolveExercise(
   const def = targetId ? map.get(targetId) : undefined;
 
   if (def) {
+    const validLoadMode = isValidExerciseLoadMode(def.loadMode) ? def.loadMode : undefined;
+    const validPattern = isValidMovementPattern(def.movementPattern) ? def.movementPattern : undefined;
     return {
       id: def.id,
       name: def.name || 'Unnamed Exercise',
@@ -102,6 +362,10 @@ export function resolveExercise(
       tags: def.tags || [],
       equipment: def.equipment || '',
       instructions: def.instructions || '',
+      ...(validLoadMode ? { loadMode: validLoadMode } : {}),
+      ...(validPattern ? { movementPattern: validPattern } : {}),
+      resolvedLoadMode: resolveExerciseLoadMode(def),
+      resolvedMovementPattern: resolveMovementPattern(def),
       isUnknown: false
     };
   }
@@ -135,6 +399,8 @@ export function resolveWorkoutExercise(
     target: meta.target,
     equipment: meta.equipment,
     instructions: meta.instructions,
+    ...(meta.loadMode ? { loadMode: meta.loadMode } : {}),
+    ...(meta.movementPattern ? { movementPattern: meta.movementPattern } : {}),
     sets: typeof we.sets === 'number' && we.sets > 0 ? we.sets : 3,
     reps: we.reps || '10–12',
     rest: we.rest || '90s',

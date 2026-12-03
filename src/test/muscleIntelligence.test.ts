@@ -10,6 +10,7 @@ import {
   resolveExerciseMuscleProfile,
   selectMuscleBalanceForRange,
   selectMuscleRecovery,
+  selectMuscleWorkloadContext,
 } from '../utils/muscleIntelligence';
 import { buildFitnessIndex } from '../utils/fitnessDerivedSelectors';
 import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
@@ -777,6 +778,58 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
       expect(balance.allGroups).toHaveLength(15);
       // groups is exactly the top 6 slice of allGroups
       expect(balance.groups).toEqual(balance.allGroups.slice(0, 6));
+    });
+  });
+
+  describe('12. 7D / 14D / 28D Raw WSE Workload Context Contract (D5)', () => {
+    it('computes equal-length 7D/14D/28D raw completed WSE totals and guards prior-zero baseline', () => {
+      // referenceDate = 2026-04-28
+      // 7D current: 2026-04-22..2026-04-28, prior: 2026-04-15..2026-04-21
+      // 14D current: 2026-04-15..2026-04-28, prior: 2026-04-01..2026-04-14
+      const logs: SessionLog[] = [
+        {
+          id: 'l-cur-7d',
+          workoutId: 'w',
+          date: '2026-04-26',
+          complete: true,
+          durationMinutes: 40,
+          sets: {
+            e5: [
+              { id: 's1', weight: '20', reps: '12', done: true }, // Triceps: 1.0 WSE each
+              { id: 's2', weight: '20', reps: '12', done: true },
+              { id: 's3', weight: '20', reps: '12', done: true },
+            ],
+          },
+        },
+        {
+          id: 'l-prior-7d',
+          workoutId: 'w',
+          date: '2026-04-18',
+          complete: true,
+          durationMinutes: 40,
+          sets: {
+            e5: [
+              { id: 's4', weight: '20', reps: '12', done: true },
+              { id: 's5', weight: '20', reps: '12', done: true },
+            ],
+          },
+        },
+      ];
+
+      const index = buildFitnessIndex(logs, defsMap, '2026-04-28');
+      const ctx = selectMuscleWorkloadContext(index, '2026-04-28');
+
+      // 7D: current 3.0 WSE vs prior 2.0 WSE => +50% valid change
+      expect(ctx.window7d.current.totalAttributedWSE).toBe(3);
+      expect(ctx.window7d.previous.totalAttributedWSE).toBe(2);
+      expect(ctx.window7d.comparisonStatus).toBe('valid');
+      expect(ctx.window7d.changePct).toBe(50);
+
+      // 14D: current (Apr 15..28) has 5.0 WSE, prior (Apr 01..14) has 0 => new_activity (changePct null, no +100% invention)
+      expect(ctx.window14d.current.totalAttributedWSE).toBe(5);
+      expect(ctx.window14d.previous.totalAttributedWSE).toBe(0);
+      expect(ctx.window14d.comparisonStatus).toBe('new_activity');
+      expect(ctx.window14d.changePct).toBeNull();
     });
   });
 });

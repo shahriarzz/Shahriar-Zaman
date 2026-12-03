@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { ChevronLeft, Save, Layers, Minus, Plus, Trash2 } from 'lucide-react';
-import { Exercise, Workout } from '../../types/fitness';
+import { Exercise, Workout, ExerciseLoadMode, MovementPattern } from '../../types/fitness';
 import {
   Card,
   Button,
@@ -9,6 +9,8 @@ import {
   Badge,
   Banner,
   ToggleChip,
+  DropdownSelect,
+  DropdownSelectOption,
   Stack,
   Grid,
   SegmentedControl,
@@ -21,6 +23,24 @@ import {
 } from '../ui';
 import { cn } from '../../lib/utils';
 import { haptics } from '../../utils/haptics';
+import {
+  EXERCISE_LOAD_MODES,
+  EXERCISE_LOAD_MODE_LABELS,
+  MOVEMENT_PATTERNS,
+  MOVEMENT_PATTERN_LABELS,
+  isValidExerciseLoadMode,
+  isValidMovementPattern
+} from '../../utils/exerciseResolver';
+
+const LOAD_MODE_OPTIONS: DropdownSelectOption<string>[] = [
+  { value: '', label: 'Auto / Legacy fallback' },
+  ...EXERCISE_LOAD_MODES.map(m => ({ value: m, label: EXERCISE_LOAD_MODE_LABELS[m] }))
+];
+
+const MOVEMENT_PATTERN_OPTIONS: DropdownSelectOption<string>[] = [
+  { value: '', label: 'Unclassified' },
+  ...MOVEMENT_PATTERNS.map(p => ({ value: p, label: MOVEMENT_PATTERN_LABELS[p] }))
+];
 
 export interface ExerciseEditorProps {
   exercise: Exercise;
@@ -42,6 +62,12 @@ export const ExerciseEditor: React.FC<ExerciseEditorProps> = ({
   const [nameTouched, setNameTouched] = useState(false);
   const [target, setTarget] = useState(exercise.target || '');
   const [equipment, setEquipment] = useState(exercise.equipment || '');
+  const [loadMode, setLoadMode] = useState<string>(
+    isValidExerciseLoadMode(exercise.loadMode) ? exercise.loadMode : ''
+  );
+  const [movementPattern, setMovementPattern] = useState<string>(
+    isValidMovementPattern(exercise.movementPattern) ? exercise.movementPattern : ''
+  );
   const [instructions, setInstructions] = useState(exercise.instructions || '');
   const [tags, setTags] = useState<string[]>(exercise.tags || []);
 
@@ -58,10 +84,14 @@ export const ExerciseEditor: React.FC<ExerciseEditorProps> = ({
   const isDirty = useMemo(() => {
     const origTags = (exercise.tags || []).slice().sort().join(',');
     const curTags = tags.slice().sort().join(',');
+    const origLoadMode = isValidExerciseLoadMode(exercise.loadMode) ? exercise.loadMode : '';
+    const origPattern = isValidMovementPattern(exercise.movementPattern) ? exercise.movementPattern : '';
     return (
       name !== (exercise.name || '') ||
       target !== (exercise.target || '') ||
       equipment !== (exercise.equipment || '') ||
+      loadMode !== origLoadMode ||
+      movementPattern !== origPattern ||
       instructions !== (exercise.instructions || '') ||
       curTags !== origTags ||
       sets !== (exercise.sets || 3) ||
@@ -69,7 +99,7 @@ export const ExerciseEditor: React.FC<ExerciseEditorProps> = ({
       rest !== (exercise.rest || '90s') ||
       note !== (exercise.note || '')
     );
-  }, [name, target, equipment, instructions, tags, sets, reps, rest, note, exercise]);
+  }, [name, target, equipment, loadMode, movementPattern, instructions, tags, sets, reps, rest, note, exercise]);
 
   const toggleTag = (t: string) => {
     haptics.selection();
@@ -93,6 +123,15 @@ export const ExerciseEditor: React.FC<ExerciseEditorProps> = ({
       rest: rest.trim() || '90s',
       note: note.trim()
     };
+
+    delete updated.loadMode;
+    delete updated.movementPattern;
+    if (isValidExerciseLoadMode(loadMode)) {
+      updated.loadMode = loadMode as ExerciseLoadMode;
+    }
+    if (isValidMovementPattern(movementPattern)) {
+      updated.movementPattern = movementPattern as MovementPattern;
+    }
 
     showToast({
       message: workout
@@ -192,6 +231,34 @@ export const ExerciseEditor: React.FC<ExerciseEditorProps> = ({
             />
 
             <div className="space-y-1.5">
+              <label className={cn(TYPOGRAPHY.label, "block")}>Load Classification</label>
+              <DropdownSelect
+                options={LOAD_MODE_OPTIONS}
+                value={loadMode}
+                onChange={(val) => {
+                  haptics.selection();
+                  setLoadMode(val);
+                }}
+                ariaLabel="Load Classification"
+                disabled={Boolean(workout)}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className={cn(TYPOGRAPHY.label, "block")}>Movement Pattern</label>
+              <DropdownSelect
+                options={MOVEMENT_PATTERN_OPTIONS}
+                value={movementPattern}
+                onChange={(val) => {
+                  haptics.selection();
+                  setMovementPattern(val);
+                }}
+                ariaLabel="Movement Pattern"
+                disabled={Boolean(workout)}
+              />
+            </div>
+
+            <div className="space-y-1.5 md:col-span-2">
               <label className={cn(TYPOGRAPHY.label, "block")}>Tags & Attributes</label>
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {['priority', 'daily', 'compound', 'isolation', 'machine', 'free-weight'].map(t => {

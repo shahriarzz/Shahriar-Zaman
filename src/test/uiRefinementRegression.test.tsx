@@ -594,12 +594,77 @@ describe('Targeted UI Refinement Regression Suite', () => {
       expect(container.textContent).toContain('No muscle targeting data');
     });
 
-    it('renders Routine distribution pie with WORKOUT_COLORS mapping, accessible label, and empty state', () => {
+    it('renders Session type distribution pie with WORKOUT_COLORS mapping, accessible label, and empty state', () => {
       const mockFitness = createMockFitnessContext();
       vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue({
         trainingStreak: { currentStreak: 2, longestStreak: 4 },
         adherenceInsight: { percent: 90, completedScheduled: 9, evaluatedScheduledWorkouts: 10, pendingScheduledWorkouts: 0 },
-        performanceScore: { score: 84, status: 'Strong' },
+        performanceScore: {
+          score: 84,
+          status: 'Strong',
+          confidence: 'medium',
+          availableComponentsCount: 4,
+          availableWeightSum: 0.85,
+          unavailableReason: null,
+          primaryFactors: ['Consistent set completion rate'],
+          components: {
+            adherence: {
+              score: 90,
+              weight: 0.25,
+              baseWeight: 0.25,
+              available: true,
+              sampleCount: 10,
+              minimumSampleCount: 4,
+              availabilityReason: 'Evaluated 10 scheduled workouts.',
+              windowType: 'current_window',
+              windowDescription: 'Rolling 28D scheduled protocol workouts'
+            },
+            completion: {
+              score: 95,
+              weight: 0.15,
+              baseWeight: 0.15,
+              available: true,
+              sampleCount: 25,
+              minimumSampleCount: 10,
+              availabilityReason: '25 eligible sets completed.',
+              windowType: 'current_window',
+              windowDescription: 'Eligible set rows in Rolling 28D'
+            },
+            strengthProgression: {
+              score: 80,
+              weight: 0.30,
+              baseWeight: 0.30,
+              available: true,
+              sampleCount: 4,
+              minimumSampleCount: 3,
+              availabilityReason: '4 comparable lifts.',
+              windowType: 'previous_window',
+              windowDescription: 'Rolling 28D vs prior 28D'
+            },
+            performanceVsPrevious: {
+              score: 85,
+              weight: 0.15,
+              baseWeight: 0.15,
+              available: true,
+              sampleCount: 4,
+              minimumSampleCount: 3,
+              availabilityReason: '4 recent lift baselines.',
+              windowType: 'current_window',
+              windowDescription: 'Latest session vs prior session'
+            },
+            volumeConsistency: {
+              score: null,
+              weight: 0.15,
+              baseWeight: 0.15,
+              available: false,
+              sampleCount: 2,
+              minimumSampleCount: 3,
+              availabilityReason: '2/3 elapsed Mon-Sun weeks.',
+              windowType: 'current_window',
+              windowDescription: 'Elapsed Mon-Sun calendar weeks'
+            }
+          },
+        },
         currentDate: new Date('2026-10-26T12:00:00Z'),
         todayStr: '2026-10-26',
         index: buildFitnessIndex({}),
@@ -623,8 +688,19 @@ describe('Targeted UI Refinement Regression Suite', () => {
         );
       });
 
-      const pieWrapper = container.querySelector('[role="img"][aria-label*="Routine distribution pie chart"]');
+      const pieWrapper = container.querySelector('[role="img"][aria-label*="Session type distribution pie chart"]');
       expect(pieWrapper).toBeTruthy();
+
+      // Verify Performance Score provenance disclosure toggles cleanly
+      const scoreBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Score Details')
+      ) as HTMLButtonElement | undefined;
+      expect(scoreBtn).toBeDefined();
+      act(() => {
+        scoreBtn!.click();
+      });
+      expect(container.textContent).toContain('Hide Score Details');
+      expect(container.textContent).toContain('Samples: 10/4');
 
       const sectors = Array.from(container.querySelectorAll('.recharts-pie-sector path'));
       expect(sectors).toHaveLength(3);
@@ -934,7 +1010,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
       expect(container.textContent).toContain('Need 2+ sessions');
       expect(container.textContent).toContain('01 · Training Activity & Consistency');
       expect(container.textContent).toContain('Daily Training Volume');
-      expect(container.textContent).toContain('Daily completed training volume by date (kg).');
+      expect(container.textContent).toContain('Daily completed external-load tonnage by date (kg).');
 
       // Training Cadence now lives under 04 · Training Patterns & Insights (after section 03)
       const analyticsText = container.textContent || '';

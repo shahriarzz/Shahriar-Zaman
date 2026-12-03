@@ -26,17 +26,33 @@ export type WorkoutType =
 
 ---
 
-### 1.2 `ExerciseDefinition`
-Defines an exercise in the user's library:
+### 1.2 `ExerciseDefinition`, `ExerciseLoadMode`, & `MovementPattern`
+Defines an exercise in the user's library (`loadMode` and `movementPattern` remain optional so persisted Firestore documents never write `undefined` fields and `CURRENT_SCHEMA_VERSION = 2` remains backward-compatible):
 ```typescript
+export type ExerciseLoadMode = 'external' | 'bodyweight' | 'added_load' | 'assistance';
+
+export type MovementPattern =
+  | 'horizontal_push'
+  | 'vertical_push'
+  | 'horizontal_pull'
+  | 'vertical_pull'
+  | 'squat'
+  | 'hinge'
+  | 'lunge'
+  | 'carry'
+  | 'core_stability'
+  | 'rotation';
+
 export interface ExerciseDefinition {
-  id: string;               // Unique exercise identifier (e.g. 'ex-1', UUID, or canonical slug)
-  name: string;             // Display name (e.g. 'Barbell Bench Press')
-  target: string;           // Target muscle or group (e.g. 'Chest', 'Triceps', 'General')
-  equipment?: string;       // Equipment type (e.g. 'Barbell', 'Dumbbell', 'Cable', 'Bodyweight')
-  instructions?: string;    // Technique notes or setup cues
-  tags?: string[];          // Categorization tags (e.g. ['compound', 'push'])
-  updatedAt?: number;       // Epoch milliseconds timestamp (e.g. 1776000000000)
+  id: string;                         // Unique exercise identifier (e.g. 'ex-1', UUID, or canonical slug)
+  name: string;                       // Display name (e.g. 'Barbell Bench Press')
+  target: string;                     // Target muscle or group (e.g. 'Chest', 'Triceps', 'General')
+  equipment?: string;                 // Equipment type (e.g. 'Barbell', 'Dumbbell', 'Cable', 'Bodyweight')
+  instructions?: string;              // Technique notes or setup cues
+  tags?: string[];                    // Categorization tags (e.g. ['compound', 'push'])
+  loadMode?: ExerciseLoadMode;        // Optional explicit load classification (inferred via resolver when omitted)
+  movementPattern?: MovementPattern;  // Optional biomechanical movement pattern ('unclassified' when omitted)
+  updatedAt?: number;                 // Epoch milliseconds timestamp (e.g. 1776000000000)
 }
 ```
 
@@ -214,6 +230,13 @@ Defined in `src/utils/muscleIntelligence.ts`:
 ```typescript
 export interface FitnessIndex {
   // Existing canonical index fields ...
+  eligibleSetRowsByDate: Record<string, number>;
+  completedSessionCountByDate: Record<string, number>;
+  volumeByMuscleCategoryByDate: Record<string, Record<MuscleCategory, number>>;
+  setsByMuscleCategoryByDate: Record<string, Record<MuscleCategory, number>>;
+  movementPatternSetsByDate: Record<string, Record<MovementPatternCategory, number>>;
+  repBandPRsMap: Map<string, Partial<Record<RepBandKey, RepBandPRRecord>>>;
+  nonExternalProgressionByExercise: Map<string, NonExternalProgressionPoint[]>;
   muscleStimulusByDate: Record<string, Record<MuscleGroup, number>>;
   muscleAttributionCoverageByDate: Record<string, AttributionCoverageCounts>;
   lifetimeLastTrainedDateByMuscle: Record<MuscleGroup, string | null>;
@@ -229,7 +252,7 @@ export interface AttributionCoverageCounts {
 
 #### D. Derived PR Attribution (`PREvent`)
 Defined in `src/utils/trainingIntelligence.ts`:
-- `calculatePREvents(index, todayStr)` stamps each generated `PREvent` with `logId?: string` identifying the exact session log where the milestone occurred.
+- `calculatePREvents(index, todayStr)` evaluates external-load exercises only and stamps each generated `PREvent` with `logId?: string` identifying the exact session log where the milestone occurred.
 - `partitionSessionPREvents()` matches PRs to sessions strictly by `logId` when present; legacy unkeyed events fall back to matching `date` only when that date contains a single eligible completed session.
 
 ---
@@ -238,6 +261,7 @@ Defined in `src/utils/trainingIntelligence.ts`:
 Transient in-memory view state preserved across primary tab transitions without changing persisted schemas:
 - `HistoryNavigationTarget`: `{ date?: string; logId?: string; exerciseDefinitionId?: string; searchQuery?: string; view?: 'sessions' | 'exercises' }`
 - `HistoryTabState`: Preserves `activeView` (`'sessions' | 'exercises'`), independent `search` and `exerciseSearch`, `expandedDate`, `selectedExKey`, `activeMonthTab`, `showMonthlyReports`, `showAllSessions`, `selectedExerciseId`, `chartRange` (`'30d' | '90d' | 'all'`), `chartMetric`, `muscleFilter`, `workoutTypeFilter`, `frequencyFilter` (`'all' | '4plus' | '1to3' | '0'`), and `exerciseSort` (`'recent' | 'frequent' | 'az'`).
+- `AnalyticsTabState`: Preserves `timeRange`, `muscleMetric`, `selected1RMExerciseId`, `currentHeatmapMonth`, optional `weeklyTrendMetric` (`'volume' | 'category' | 'sets' | 'sessions'`), and optional user-entered `weeklySetTargets` (`Partial<Record<MuscleCategory, { min: number; max: number }>>`, zero pre-populated default targets).
 
 
 ---
@@ -259,7 +283,7 @@ All inputs passing through JSON imports, network responses, and data mutations a
 | **Session Duration** | `number` | Finite number `>= 0` (integer minutes) | `sanitizeSessionLog()` | `Math.floor(durationMin)`. Negative or non-finite defaults to `0`. |
 | **Session Date** | `string` | Regex `/^\d{4}-\d{2}-\d{2}$/`, valid calendar date via `isValid(parseISO())` | `sanitizeSessionLog()` | Invalid date becomes empty string `''` (never silently defaults to today). |
 | **Strict Booleans (`complete`, `done`, `isCore`)** | `boolean` | Strictly boolean `=== true` | `parseStrictBoolean()` | Non-boolean truthy values (`"false"`, `"0"`, `"yes"`, `1`) evaluate strictly to `false`; `complete` also forces `false` if `id`, `workoutId`, or `date` is invalid. |
-| **Exercise Definition** | `ExerciseDefinition` | `id`, `name`, `target`, `equipment`, `instructions` | `sanitizeExerciseDefinition()` | `name` defaults to `'Exercise'`, `target` defaults to `'General'`. |
+| **Exercise Definition** | `ExerciseDefinition` | `id`, `name`, `target`, `equipment`, `instructions`, optional `loadMode`, optional `movementPattern` | `sanitizeExerciseDefinition()` | `name` defaults to `'Exercise'`, `target` defaults to `'General'`. Invalid `loadMode`/`movementPattern` strings are omitted (never written as `undefined`). Non-`'external'` load modes contribute `0` to standard barbell tonnage (`calculateSetVolume`) and external-load e1RM PR tracking. |
 | **Updated Timestamp** | `number` | Finite number `>= 0` | All sanitizers | Coerced to `0` (except omitted `WeightLogEntry.updatedAt`, which remains `undefined` to preserve legacy `AppState.updatedAt` fallback). |
 
 ### 2.2 Boundary A: Import & Migration Validation (`src/utils/fitnessMigration.ts`)

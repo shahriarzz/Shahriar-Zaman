@@ -266,14 +266,14 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
     const comparisonStartStr = format(subDays(currentDate, 55), 'yyyy-MM-dd');
 
     let sumCompleted = 0;
-    let sumPlanned = 0;
-    Object.entries(index.plannedSetsByDate).forEach(([d, p]) => {
+    let sumEligible = 0;
+    Object.entries(index.eligibleSetRowsByDate || {}).forEach(([d, eligible]) => {
       if (d >= currentStartStr && d <= currentEndStr) {
-        sumPlanned += (typeof p === 'number' ? p : Number(p) || 0);
+        sumEligible += (typeof eligible === 'number' ? eligible : Number(eligible) || 0);
         sumCompleted += (index.completedSetsByDate[d] || 0);
       }
     });
-    const completionRate = sumPlanned > 0 ? sumCompleted / sumPlanned : undefined;
+    const completionRate = sumEligible > 0 ? sumCompleted / sumEligible : undefined;
 
     return calculatePerformanceScore({
       adherence: adherenceInsight,

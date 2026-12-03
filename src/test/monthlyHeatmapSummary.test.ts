@@ -1,3 +1,6 @@
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { describe, it, expect } from 'vitest';
 import {
   buildFitnessIndex,
@@ -8,6 +11,7 @@ import {
 import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
 import { INITIAL_EXERCISE_DEFINITIONS, INITIAL_WORKOUTS } from '../types/initialData';
 import { SessionLog, Workout } from '../types/fitness';
+import { useCalendarGrid, UseCalendarGridResult } from '../hooks/useCalendarGrid';
 
 const defsMap = createExerciseDefinitionMap(INITIAL_EXERCISE_DEFINITIONS);
 const { coreWorkoutByCycleDayMap } = buildValidatedCoreWorkoutMap(INITIAL_WORKOUTS);
@@ -298,5 +302,79 @@ describe('selectMonthlyHeatmapSummary Direct Unit Suite', () => {
       evaluatedScheduledWorkouts: 4,
       adherencePct: 25,
     });
+  });
+
+  it('useCalendarGrid classifies completed, incomplete, and future logs on mixed/distinct dates and returns exact 4 keys', () => {
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+    const refToday = '2026-10-15';
+    const logs: SessionLog[] = [
+      makeCompletedLog('c-oct10', '2026-10-10', 'push-a', '100', '5'),
+      {
+        id: 'inc-oct10',
+        date: '2026-10-10',
+        workoutId: 'pull-a',
+        complete: false,
+        durationMinutes: 15,
+        sets: { e7: [{ id: 'si1', weight: '60', reps: '8', done: true }] },
+      },
+      {
+        id: 'inc-oct11',
+        date: '2026-10-11',
+        workoutId: 'hybrid-a',
+        complete: false,
+        durationMinutes: 10,
+        sets: { e14: [{ id: 'si2', weight: '40', reps: '10', done: true }] },
+      },
+      makeCompletedLog('fut-oct20', '2026-10-20', 'push-b', '200', '5'),
+    ];
+    const index = buildFitnessIndex(logs, defsMap, refToday);
+    let captured: UseCalendarGridResult | null = null;
+
+    function Harness() {
+      captured = useCalendarGrid({
+        monthDate: new Date('2026-10-01T12:00:00Z'),
+        index,
+        workoutMap,
+        weekStartsOn: 1,
+        referenceToday: refToday,
+      });
+      return null;
+    }
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(React.createElement(Harness, null));
+    });
+
+    expect(captured).not.toBeNull();
+    expect(Object.keys(captured!).sort()).toEqual(['dayDetailMap', 'days', 'logsByDateMap', 'monthStart']);
+
+    const oct10 = captured!.dayDetailMap['2026-10-10'];
+    expect(oct10.isComplete).toBe(true);
+    expect(oct10.completedCount).toBe(1);
+    expect(oct10.incompleteCount).toBe(1);
+    expect(oct10.futureCount).toBe(0);
+    expect(oct10.completedWorkoutNames).toEqual(['Push Day A']);
+    expect(oct10.incompleteWorkoutNames).toEqual(['Pull Day A']);
+    expect(oct10.volume).toBe(500);
+
+    const oct11 = captured!.dayDetailMap['2026-10-11'];
+    expect(oct11.isComplete).toBe(false);
+    expect(oct11.hasIncompleteLogs).toBe(true);
+    expect(oct11.incompleteWorkoutNames).toEqual(['Hybrid Day A']);
+    expect(oct11.volume).toBe(0);
+
+    const oct20 = captured!.dayDetailMap['2026-10-20'];
+    expect(oct20.hasFutureLogs).toBe(true);
+    expect(oct20.futureCount).toBe(1);
+    expect(oct20.completedCount).toBe(0);
+    expect(oct20.volume).toBe(0);
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
   });
 });

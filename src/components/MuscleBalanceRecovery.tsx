@@ -4,6 +4,7 @@ import { useFitnessDerivedData } from '../hooks/useFitnessDerivedData';
 import {
   selectMuscleBalanceForRange,
   selectMuscleRecovery,
+  selectMuscleWorkloadContext,
   MuscleGroupBalance
 } from '../utils/muscleIntelligence';
 import { haptics } from '../utils/haptics';
@@ -45,6 +46,11 @@ export const MuscleBalanceRecovery: React.FC<MuscleBalanceRecoveryProps> = ({
   // Compute 14-day Recovery Context from mandatory referenceDate
   const recoveryResult = useMemo(() => {
     return selectMuscleRecovery(index, referenceDate);
+  }, [index, referenceDate]);
+
+  // Compute separate 7d/14d/28d raw completed WSE workload context (D5)
+  const workloadContext = useMemo(() => {
+    return selectMuscleWorkloadContext(index, referenceDate);
   }, [index, referenceDate]);
 
   const { allGroups, totalAttributedWSE, coverage } = balanceResult;
@@ -135,6 +141,9 @@ export const MuscleBalanceRecovery: React.FC<MuscleBalanceRecoveryProps> = ({
                   <span aria-hidden="true" className="text-zinc-600">·</span>
                   <span>Unclassified: <strong className="text-zinc-400 font-mono">{coverage.unclassifiedSets}</strong></span>
                 </div>
+                <p className={cn(TYPOGRAPHY.helperText, "leading-relaxed")}>
+                  WSE role weights: Primary <strong className="text-zinc-200 font-mono">1.00 WSE</strong> · Secondary strong <strong className="text-zinc-200 font-mono">0.50 WSE</strong> · Secondary moderate <strong className="text-zinc-200 font-mono">0.25 WSE</strong>. Each completed set contributes its role weight to mapped muscles.
+                </p>
                 <p className={cn(TYPOGRAPHY.helperText, "leading-relaxed")}>
                   Attribution coverage measures how many eligible sets could be mapped to muscles; it does not measure the accuracy of the underlying biomechanical mapping.
                 </p>
@@ -266,9 +275,33 @@ export const MuscleBalanceRecovery: React.FC<MuscleBalanceRecoveryProps> = ({
           </div>
 
           {/* Model Disclaimer Notice */}
-          <p className={cn(TYPOGRAPHY.bodySecondary, "mb-4 leading-relaxed")}>
-            Recency-weighted residual workload estimate (independent of {timeRangeLabel} filter) · Not measured physiological recovery.
+          <p className={cn(TYPOGRAPHY.bodySecondary, "mb-3 leading-relaxed")}>
+            Recency-weighted residual workload estimate (independent of {timeRangeLabel} filter) · Not measured physiological recovery or readiness.
           </p>
+
+          {/* Compact Raw WSE Workload Context Strip (7D / 14D / 28D) */}
+          <div className={cn("grid grid-cols-3 gap-2 p-2.5 mb-4 border", SURFACE.recessed, BORDER.subtle, RADIUS.button)}>
+            {[workloadContext.window7d, workloadContext.window14d, workloadContext.window28d].map((win) => {
+              const vsText = win.comparisonStatus === 'valid' && win.changePct !== null
+                ? `${win.changePct > 0 ? '+' : ''}${win.changePct}% vs prior`
+                : win.comparisonStatus === 'new_activity'
+                ? 'New WSE'
+                : win.comparisonStatus === 'no_prior_wse'
+                ? 'No prior WSE'
+                : 'No WSE';
+              return (
+                <div key={`wse-ctx-${win.days}d`} className="min-w-0">
+                  <div className={cn(TYPOGRAPHY.micro, "text-zinc-400")}>{win.days}D Raw WSE</div>
+                  <div className="text-xs font-mono font-bold text-zinc-200 tabular-nums mt-0.5">
+                    {win.current.totalAttributedWSE.toFixed(1)}
+                  </div>
+                  <div className={cn(TYPOGRAPHY.helperText, "truncate mt-0.5 tabular-nums")}>
+                    {vsText}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
 
           {/* Recovery Item List or Empty State */}
           {!hasAnyResidual ? (

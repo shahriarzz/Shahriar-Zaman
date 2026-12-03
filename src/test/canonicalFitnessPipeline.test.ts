@@ -1480,5 +1480,51 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
       expect(chronological[0].date).toBe('2026-06-01');
       expect(history[0].date).toBe('2026-08-30');
     });
+
+    it('P6 (A6 & D1): excludes non-external loadModes from barbell tonnage/e1RM/PR maps while indexing external repBandPRs', () => {
+      const defs: ExerciseDefinition[] = [
+        { id: 'ex_bench', name: 'Bench Press', target: 'Chest', equipment: 'Barbell', loadMode: 'external' },
+        { id: 'ex_dip', name: 'Weighted Dips', target: 'Chest', equipment: 'Bodyweight', loadMode: 'added_load' },
+        { id: 'ex_assist', name: 'Assisted Pull-Up', target: 'Lats', equipment: 'Machine', loadMode: 'assistance' },
+      ];
+      const defsMap = createExerciseDefinitionMap(defs);
+      const logs: SessionLog[] = [
+        {
+          id: 'log-mixed-modes',
+          workoutId: 'w1',
+          date: '2026-08-20',
+          complete: true,
+          durationMinutes: 45,
+          sets: {
+            ex_bench: [
+              { id: 's1', weight: '100', reps: '5', done: true },   // band 1-5: 500kg
+              { id: 's2', weight: '80', reps: '10', done: true },   // band 6-10: 800kg
+              { id: 's3', weight: '60', reps: '15', done: true },   // band 11-15: 900kg
+              { id: 's4', weight: '50', reps: '18', done: true },   // band 16-20: 900kg
+              { id: 's5', weight: '40', reps: '25', done: true },   // > 20 reps excluded from rep bands (1000kg tonnage)
+            ],
+            ex_dip: [{ id: 's6', weight: '20', reps: '10', done: true }],
+            ex_assist: [{ id: 's7', weight: '30', reps: '10', done: true }],
+          },
+        },
+      ];
+
+      const index = buildFitnessIndex(logs, defsMap, '2026-08-25');
+      // Only bench contributes to external barbell tonnage
+      expect(index.lifetimeStats.totalVolume).toBe(500 + 800 + 900 + 900 + 1000);
+      expect(index.volumeByExercise.get('ex_dip')).toBe(0);
+      expect(index.volumeByExercise.get('ex_assist')).toBe(0);
+      expect(index.weightPRsMap.has('ex_dip')).toBe(false);
+      expect(index.weightPRsMap.has('ex_assist')).toBe(false);
+      expect(index.e1RMPRsMap.has('ex_dip')).toBe(false);
+      expect(index.e1RMPRsMap.has('ex_assist')).toBe(false);
+
+      // Rep-band PRs map tracks 1-5, 6-10, 11-15, 16-20 for external exercise only
+      const benchBands = index.repBandPRsMap.get('ex_bench')!;
+      expect(benchBands['1-5']?.weight).toBe(100);
+      expect(benchBands['6-10']?.weight).toBe(80);
+      expect(benchBands['11-15']?.weight).toBe(60);
+      expect(benchBands['16-20']?.weight).toBe(50);
+    });
   });
 });

@@ -555,16 +555,39 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
 
     await expect(page.getByText('01 · Training Activity & Consistency')).toBeVisible();
     await expect(page.getByText('Daily Training Volume')).toBeVisible();
-    await expect(page.getByText('04 · Training Patterns & Insights')).toBeVisible();
+
+    // Toggle Score Details provenance disclosure and verify accessible expansion
+    const scoreDetailsBtn = page.getByRole('button', { name: /Score Details/i });
+    await expect(scoreDetailsBtn).toBeVisible();
+    await scoreDetailsBtn.click();
+    await expect(page.getByRole('button', { name: /Hide Score Details/i })).toBeVisible();
+    await expect(page.getByText(/Samples:/i).first()).toBeVisible();
+    await page.getByRole('button', { name: /Hide Score Details/i }).click();
+
     await assertZeroAxeViolations(page, 'AnalyticsView (Top)');
 
     await scrollElementBelowStickyNav(page, 'h2,h3', 'Monthly Intensity Heatmap');
     await assertZeroAxeViolations(page, 'AnalyticsView (Heatmap)');
 
+    // Switch Weekly Training Trends metric selector cleanly (DeferredViewSection mounts on scroll)
+    await scrollElementBelowStickyNav(page, 'h2', 'Weekly Training Trends');
+    await expect(page.getByRole('heading', { name: 'Weekly Training Trends' })).toBeVisible();
+    await page.getByRole('button', { name: 'By Muscle', exact: true }).click();
+    await page.getByRole('button', { name: 'Volume', exact: true }).first().click();
+
     await scrollElementBelowStickyNav(page, 'p', '02 · Training Distribution & Anatomical Load');
     await expect(page.getByRole('heading', { name: 'Muscle Group Targeting' })).toBeVisible();
+    await scrollElementBelowStickyNav(page, 'h2', 'Movement Pattern Balance');
+    await expect(page.getByRole('heading', { name: 'Movement Pattern Balance' })).toBeVisible();
+    await scrollElementBelowStickyNav(page, 'h2', 'Muscle Balance & Recovery');
     await scrollElementBelowStickyNav(page, 'h3', 'Workload & Recency');
     await assertZeroAxeViolations(page, 'AnalyticsView (Muscle Balance & Recovery)');
+
+    await scrollElementBelowStickyNav(page, 'p', '04 · Training Patterns & Insights');
+    await expect(page.getByText('04 · Training Patterns & Insights')).toBeVisible();
+    await scrollElementBelowStickyNav(page, 'h2', 'Session Type Distribution');
+    await expect(page.getByRole('heading', { name: 'Session Type Distribution' })).toBeVisible();
+    await assertZeroAxeViolations(page, 'AnalyticsView (Patterns & Insights)');
 
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.getByRole('button', { name: 'Previous Month' }).click();

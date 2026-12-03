@@ -294,5 +294,51 @@ describe('P0 & P1 Pipeline Consistency Regressions', () => {
       expect(indexDay10.lifetimeStats.calendarTrainingStreak).toBe(0);
       expect(indexDay10.lifetimeStats.longestCalendarStreak).toBe(3);
     });
+
+    it('keeps eligibleSetRowsByDate and per-date muscle category maps strictly aligned with completed non-future sessions', () => {
+      const mixedLogs: SessionLog[] = [
+        {
+          id: 'c-1',
+          workoutId: 'w1',
+          date: '2026-09-28',
+          complete: true,
+          durationMinutes: 45,
+          sets: {
+            bench: [
+              { id: 's1', weight: '100', reps: '10', done: true },
+              { id: 's2', weight: '100', reps: '10', done: false },
+            ],
+          },
+        },
+        {
+          id: 'inc-1',
+          workoutId: 'w1',
+          date: '2026-09-28',
+          complete: false,
+          durationMinutes: 20,
+          sets: {
+            squat: [{ id: 's3', weight: '140', reps: '5', done: true }],
+          },
+        },
+        {
+          id: 'fut-1',
+          workoutId: 'w1',
+          date: '2026-10-10',
+          complete: true,
+          durationMinutes: 45,
+          sets: {
+            bench: [{ id: 's4', weight: '120', reps: '5', done: true }],
+          },
+        },
+      ];
+
+      const index = buildFitnessIndex(mixedLogs, defsMap, new Date('2026-10-01T12:00:00Z'));
+      expect(index.plannedSetsByDate['2026-09-28']).toBe(3);
+      expect(index.eligibleSetRowsByDate['2026-09-28']).toBe(2); // excludes inc-1
+      expect(index.completedSetsByDate['2026-09-28']).toBe(1);
+      expect(index.eligibleSetRowsByDate['2026-10-10']).toBeUndefined(); // future excluded
+      expect(index.setsByMuscleCategoryByDate['2026-09-28']?.Chest).toBe(1);
+      expect(index.setsByMuscleCategoryByDate['2026-09-28']?.Legs).toBe(0);
+    });
   });
 });

@@ -168,13 +168,13 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
     expect(analytics.adherencePct).toBe(100);
   });
 
-  // Test 5: Zero-volume week remains present in Performance Score consistency (not deleted)
-  it('5. Zero-volume week remains present in Performance Score consistency', () => {
-    const testNow = new Date(2026, 7, 28, 12, 0, 0); // 2026-08-28
+  // Test 5: Zero-volume elapsed week remains present in Performance Score volume consistency (not deleted)
+  it('5. Zero-volume elapsed week remains present in Performance Score consistency', () => {
+    const testNow = new Date(2026, 7, 28, 12, 0, 0); // 2026-08-28 (Friday; elapsed Mon-Sun weeks are Aug 03-09, Aug 10-16, Aug 17-23)
 
     const logs: SessionLog[] = [
       createTestLog({ id: 'w1', workoutId: 'wo_push_a', date: '2026-08-05', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '10', done: true }, { id: '2', weight: '100', reps: '10', done: true }] } }),
-      // Week 2 has NO logs (0 kg)
+      // Elapsed week 2 (Aug 10-16) has NO logs (0 kg external tonnage)
       createTestLog({ id: 'w3', workoutId: 'wo_push_a', date: '2026-08-19', complete: true, sets: { bench: [{ id: '3', weight: '100', reps: '10', done: true }, { id: '4', weight: '100', reps: '10', done: true }] } }),
       createTestLog({ id: 'w4', workoutId: 'wo_push_a', date: '2026-08-26', complete: true, sets: { bench: [{ id: '5', weight: '100', reps: '10', done: true }, { id: '6', weight: '100', reps: '10', done: true }] } })
     ];
@@ -195,41 +195,106 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
     });
 
     expect(perf.components.volumeConsistency.available).toBe(true);
-    // Because of the zero-volume week, volumeScore is penalized (50) and zero-volume week is detected in factors
+    expect(perf.components.volumeConsistency.sampleCount).toBe(3);
     expect(perf.components.volumeConsistency.score).toBe(50);
-    expect(perf.primaryFactors).toContain('Inconsistent weekly volume (zero-volume week detected)');
+    // Composite remains null because < 4 available components / < 0.85 base weight
+    expect(perf.score).toBeNull();
+    expect(perf.status).toBe('Unavailable');
+    expect(perf.confidence).toBe('low');
   });
 
-  // Test 6: Four weeks with one zero week -> consistency decreases appropriately compared to all-active weeks
-  it('6. Four weeks with one zero week decreases volume consistency appropriately', () => {
-    const testNow = new Date(2026, 7, 28, 12, 0, 0);
+  // Test 6: Four weeks with one zero week -> composite & consistency decrease compared to all-active weeks
+  it('6. Four weeks with one zero week decreases volume consistency and composite score appropriately', () => {
+    const testNow = new Date(2026, 8, 1, 12, 0, 0); // 2026-09-01 (Tuesday -> 4 complete Mon-Sun weeks in Aug: Aug 03-09, 10-16, 17-23, 24-30)
+    const richDefsMap = new Map<string, ExerciseDefinition>([
+      ...Array.from(defsMap.entries()),
+      ['row', { id: 'row', name: 'Barbell Row', target: 'Back', equipment: 'Barbell', loadMode: 'external' }]
+    ]);
 
-    // Dataset A: Consistent 4 weeks (10,000 kg each week)
+    const prevBaselineLog = createTestLog({
+      id: 'prev_jul_20',
+      workoutId: 'wo_push_a',
+      date: '2026-07-20',
+      complete: true,
+      sets: {
+        bench: [{ id: 'p1', weight: '95', reps: '10', done: true }],
+        squat: [{ id: 'p2', weight: '115', reps: '10', done: true }],
+        row: [{ id: 'p3', weight: '75', reps: '10', done: true }]
+      }
+    });
+
+    const makeFullSets = (prefix: string) => ({
+      bench: [
+        { id: `${prefix}_b1`, weight: '100', reps: '10', done: true },
+        { id: `${prefix}_b2`, weight: '100', reps: '10', done: true }
+      ],
+      squat: [
+        { id: `${prefix}_s1`, weight: '120', reps: '10', done: true }
+      ],
+      row: [
+        { id: `${prefix}_r1`, weight: '80', reps: '10', done: true }
+      ]
+    });
+
     const logsConsistent: SessionLog[] = [
-      createTestLog({ id: 'a1', workoutId: 'wo_push_a', date: '2026-08-05', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '10', done: true }] } }),
-      createTestLog({ id: 'a2', workoutId: 'wo_push_a', date: '2026-08-12', complete: true, sets: { bench: [{ id: '2', weight: '100', reps: '10', done: true }] } }),
-      createTestLog({ id: 'a3', workoutId: 'wo_push_a', date: '2026-08-19', complete: true, sets: { bench: [{ id: '3', weight: '100', reps: '10', done: true }] } }),
-      createTestLog({ id: 'a4', workoutId: 'wo_push_a', date: '2026-08-26', complete: true, sets: { bench: [{ id: '4', weight: '100', reps: '10', done: true }] } })
+      prevBaselineLog,
+      createTestLog({ id: 'a1', workoutId: 'wo_push_a', date: '2026-08-05', complete: true, sets: makeFullSets('a1') }),
+      createTestLog({ id: 'a2', workoutId: 'wo_pull_a', date: '2026-08-12', complete: true, sets: makeFullSets('a2') }),
+      createTestLog({ id: 'a3', workoutId: 'wo_hybrid_a', date: '2026-08-19', complete: true, sets: makeFullSets('a3') }),
+      createTestLog({ id: 'a4', workoutId: 'wo_push_b', date: '2026-08-26', complete: true, sets: makeFullSets('a4') })
     ];
 
-    // Dataset B: 4 weeks with one zero week (Week 2 missed)
     const logsWithZeroWeek: SessionLog[] = [
-      createTestLog({ id: 'b1', workoutId: 'wo_push_a', date: '2026-08-05', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '10', done: true }] } }),
-      createTestLog({ id: 'b3', workoutId: 'wo_push_a', date: '2026-08-19', complete: true, sets: { bench: [{ id: '3', weight: '100', reps: '10', done: true }] } }),
-      createTestLog({ id: 'b4', workoutId: 'wo_push_a', date: '2026-08-26', complete: true, sets: { bench: [{ id: '4', weight: '100', reps: '10', done: true }] } })
+      prevBaselineLog,
+      createTestLog({ id: 'b1', workoutId: 'wo_push_a', date: '2026-08-05', complete: true, sets: makeFullSets('b1') }),
+      // Aug 10-16 missed (zero external volume week)
+      createTestLog({ id: 'b3', workoutId: 'wo_hybrid_a', date: '2026-08-19', complete: true, sets: makeFullSets('b3') }),
+      createTestLog({ id: 'b4', workoutId: 'wo_push_b', date: '2026-08-26', complete: true, sets: makeFullSets('b4') })
     ];
 
-    const indexConsistent = buildFitnessIndex(logsConsistent, defsMap);
-    const indexWithZero = buildFitnessIndex(logsWithZeroWeek, defsMap);
+    const evalWindow = {
+      currentRange: { start: '2026-08-05', end: '2026-09-01' },
+      previousRange: { start: '2026-07-08', end: '2026-08-04' }
+    };
+
+    const indexConsistent = buildFitnessIndex(logsConsistent, richDefsMap, testNow);
+    const indexWithZero = buildFitnessIndex(logsWithZeroWeek, richDefsMap, testNow);
 
     const adherenceConsistent = calculateAdherence({ index: indexConsistent, coreWorkoutByCycleDayMap, cycleStart: '2026-08-01', now: testNow });
     const adherenceWithZero = calculateAdherence({ index: indexWithZero, coreWorkoutByCycleDayMap, cycleStart: '2026-08-01', now: testNow });
 
-    const perfConsistent = calculatePerformanceScore({ adherence: adherenceConsistent, completionRate: 1.0, index: indexConsistent, now: testNow });
-    const perfWithZero = calculatePerformanceScore({ adherence: adherenceWithZero, completionRate: 1.0, index: indexWithZero, now: testNow });
+    const strengthConsistent = {
+      percentChange: 5,
+      confidence: 'high' as const,
+      comparableExercises: 3,
+      currentValue: 133.3,
+      previousValue: 126.7,
+      exerciseBreakdown: []
+    };
 
+    const perfConsistent = calculatePerformanceScore({
+      adherence: adherenceConsistent,
+      completionRate: 1.0,
+      strengthTrend: strengthConsistent,
+      index: indexConsistent,
+      now: testNow,
+      evaluationWindow: evalWindow
+    });
+    const perfWithZero = calculatePerformanceScore({
+      adherence: adherenceWithZero,
+      completionRate: 1.0,
+      strengthTrend: strengthConsistent,
+      index: indexWithZero,
+      now: testNow,
+      evaluationWindow: evalWindow
+    });
+
+    expect(perfConsistent.score).not.toBeNull();
+    expect(perfWithZero.score).not.toBeNull();
+    expect(perfConsistent.confidence).not.toBe('low');
     expect(perfConsistent.components.volumeConsistency.score).toBe(90);
     expect(perfWithZero.components.volumeConsistency.score).toBe(50);
+    expect(perfWithZero.primaryFactors).toContain('Inconsistent weekly volume regularity (zero-volume elapsed week detected)');
     expect(perfWithZero.score!).toBeLessThan(perfConsistent.score!);
   });
 
@@ -274,8 +339,8 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
     expect(computeConsecutiveDaysStreak(index.sortedLogsDescending, testNow)).toBe(1);
   });
 
-  // Test 8: Insufficient calendar history returns volumeConsistency unavailable
-  it('8. Insufficient calendar history returns volumeConsistency unavailable', () => {
+  // Test 8: Insufficient calendar history returns volumeConsistency unavailable and null composite
+  it('8. Insufficient calendar history returns volumeConsistency unavailable and composite Unavailable', () => {
     const testNow = new Date(2026, 7, 1, 12, 0, 0);
     const logs: SessionLog[] = [
       createTestLog({ id: 'l1', workoutId: 'wo_push_a', date: '2026-08-01', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '5', done: true }] } })
@@ -298,10 +363,13 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
 
     expect(perf.components.volumeConsistency.available).toBe(false);
     expect(perf.components.volumeConsistency.score).toBeNull();
+    expect(perf.score).toBeNull();
+    expect(perf.status).toBe('Unavailable');
+    expect(perf.unavailableReason).toBeTruthy();
   });
 
-  // Test 9: Performance Score components use declared evaluation windows
-  it('9. Performance Score components declare and use consistent evaluation windows', () => {
+  // Test 9: Performance Score components declare evaluation windows and minimum sample metadata
+  it('9. Performance Score components declare evaluation windows and minimum sample provenance', () => {
     const testNow = new Date(2026, 7, 28, 12, 0, 0);
     const logs: SessionLog[] = [
       createTestLog({ id: 'l1', workoutId: 'wo_push_a', date: '2026-08-20', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '5', done: true }] } })
@@ -325,25 +393,27 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
     expect(perf.evaluationWindow.currentRange.start).toBe('2026-08-01');
     expect(perf.evaluationWindow.currentRange.end).toBe('2026-08-28');
 
-    // Every component states its window type and description
     expect(perf.components.adherence.windowType).toBe('current_window');
-    expect(perf.components.completion.windowType).toBe('current_window');
+    expect(perf.components.adherence.minimumSampleCount).toBe(4);
+    expect(perf.components.completion.minimumSampleCount).toBe(10);
     expect(perf.components.strengthProgression.windowType).toBe('previous_window');
-    expect(perf.components.performanceVsPrevious.windowType).toBe('current_window');
-    expect(perf.components.volumeConsistency.windowType).toBe('current_window');
+    expect(perf.components.strengthProgression.minimumSampleCount).toBe(3);
+    expect(perf.components.performanceVsPrevious.minimumSampleCount).toBe(3);
+    expect(perf.components.volumeConsistency.minimumSampleCount).toBe(3);
   });
 
-  // Test 10: Deload / taper handling preserves consistency when non-zero volume drops with high adherence
-  it('10. Deload / taper secondary interpretation preserves acceptable consistency when non-zero volume drops with high adherence', () => {
-    const testNow = new Date(2026, 7, 28, 12, 0, 0);
+  // Test 10: No deload override + bodyweight-only week exclusion + partial week exclusion
+  it('10. Evaluates objective volume regularity without deload override and excludes partial or bodyweight-only weeks', () => {
+    const testNow = new Date(2026, 8, 1, 12, 0, 0); // 2026-09-01: 4 elapsed Mon-Sun weeks in Aug (Aug 03-09, 10-16, 17-23, 24-30), partial Sep 01 excluded
     const logs: SessionLog[] = [
       createTestLog({ id: 'w1', workoutId: 'wo_push_a', date: '2026-08-05', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '10', done: true }] } }),
-      createTestLog({ id: 'w2', workoutId: 'wo_pull_a', date: '2026-08-12', complete: true, sets: { pullup: [{ id: '2', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'w2', workoutId: 'wo_pull_a', date: '2026-08-12', complete: true, sets: { bench: [{ id: '2', weight: '100', reps: '10', done: true }] } }),
       createTestLog({ id: 'w3', workoutId: 'wo_hybrid_a', date: '2026-08-19', complete: true, sets: { squat: [{ id: '3', weight: '100', reps: '10', done: true }] } }),
+      // Drop to 35% of baseline week without any hardcoded deload override
       createTestLog({ id: 'w4', workoutId: 'wo_push_b', date: '2026-08-26', complete: true, sets: { bench: [{ id: '4', weight: '35', reps: '10', done: true }] } })
     ];
 
-    const index = buildFitnessIndex(logs, defsMap);
+    const index = buildFitnessIndex(logs, defsMap, testNow);
     const adherence = calculateAdherence({ index, coreWorkoutByCycleDayMap, cycleStart: '2026-08-01', now: testNow });
 
     const perf = calculatePerformanceScore({
@@ -353,6 +423,21 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
       now: testNow
     });
 
-    expect(perf.components.volumeConsistency.score).toBe(75);
+    // minV/maxV = 350/1000 = 0.35 < 0.5 -> objective score is 60 (no deload bump to 75)
+    expect(perf.components.volumeConsistency.score).toBe(60);
+
+    // Bodyweight-only completed week should be excluded from tonnage regularity rather than treated as 0kg
+    const bwWeekLogs: SessionLog[] = [
+      createTestLog({ id: 'bw1', workoutId: 'wo_push_a', date: '2026-08-05', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'bw2', workoutId: 'wo_pull_a', date: '2026-08-12', complete: true, sets: { pullup: [{ id: '2', weight: '', reps: '12', done: true }] } }),
+      createTestLog({ id: 'bw3', workoutId: 'wo_hybrid_a', date: '2026-08-19', complete: true, sets: { squat: [{ id: '3', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'bw4', workoutId: 'wo_push_b', date: '2026-08-26', complete: true, sets: { bench: [{ id: '4', weight: '100', reps: '10', done: true }] } })
+    ];
+    const bwIndex = buildFitnessIndex(bwWeekLogs, defsMap, testNow);
+    const bwAdherence = calculateAdherence({ index: bwIndex, coreWorkoutByCycleDayMap, cycleStart: '2026-08-01', now: testNow });
+    const bwPerf = calculatePerformanceScore({ adherence: bwAdherence, completionRate: 1.0, index: bwIndex, now: testNow });
+    expect(bwPerf.components.volumeConsistency.available).toBe(true);
+    expect(bwPerf.components.volumeConsistency.sampleCount).toBe(3); // excludes bw2 week cleanly
+    expect(bwPerf.components.volumeConsistency.score).toBe(90);
   });
 });

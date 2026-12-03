@@ -788,6 +788,26 @@ export function selectMuscleBalanceForRange(
  * All daily stimulus is summed per muscle before applying decay. Future dates are excluded.
  * Preserves full internal precision for residualStimulus, maxResidualStimulus, and sorting.
  */
+function resolveReferenceDateStrict(referenceDateInput: Date | string): { validRef: Date; refDateStr: string } {
+  if (!referenceDateInput) {
+    throw new TypeError('selectMuscleRecovery requires an explicit referenceDate (Date instance or YYYY-MM-DD string)');
+  }
+
+  if (typeof referenceDateInput === 'string') {
+    const validated = validateDateString(referenceDateInput, 'referenceDate');
+    return { validRef: validated.parsed, refDateStr: validated.formatted };
+  }
+
+  if (referenceDateInput instanceof Date) {
+    if (!isValid(referenceDateInput) || isNaN(referenceDateInput.getTime())) {
+      throw new RangeError('Invalid Date object provided to selectMuscleRecovery.');
+    }
+    return { validRef: referenceDateInput, refDateStr: format(referenceDateInput, 'yyyy-MM-dd') };
+  }
+
+  throw new TypeError(`Unexpected referenceDate type: ${typeof referenceDateInput}. Expected Date or string.`);
+}
+
 export function selectMuscleRecovery(
   index: {
     muscleStimulusByDate: Record<string, Record<MuscleGroup, number>>;
@@ -795,26 +815,7 @@ export function selectMuscleRecovery(
   },
   referenceDateInput: Date | string
 ): MuscleRecoveryResult {
-  if (!referenceDateInput) {
-    throw new TypeError('selectMuscleRecovery requires an explicit referenceDate (Date instance or YYYY-MM-DD string)');
-  }
-
-  let validRef: Date;
-  let refDateStr: string;
-
-  if (typeof referenceDateInput === 'string') {
-    const validated = validateDateString(referenceDateInput, 'referenceDate');
-    validRef = validated.parsed;
-    refDateStr = validated.formatted;
-  } else if (referenceDateInput instanceof Date) {
-    if (!isValid(referenceDateInput) || isNaN(referenceDateInput.getTime())) {
-      throw new RangeError('Invalid Date object provided to selectMuscleRecovery.');
-    }
-    validRef = referenceDateInput;
-    refDateStr = format(validRef, 'yyyy-MM-dd');
-  } else {
-    throw new TypeError(`Unexpected referenceDate type: ${typeof referenceDateInput}. Expected Date or string.`);
-  }
+  const { validRef, refDateStr } = resolveReferenceDateStrict(referenceDateInput);
 
   const windowStartDate = format(subDays(validRef, 13), 'yyyy-MM-dd');
 
@@ -897,5 +898,95 @@ export function selectMuscleRecovery(
     windowStartDate,
     windowEndDate: refDateStr,
     maxResidualStimulus: maxResidual,
+  };
+}
+
+export type WorkloadContextComparisonStatus =
+  | 'valid'
+  | 'new_activity'
+  | 'no_prior_wse'
+  | 'no_wse_recorded';
+
+export interface MuscleWorkloadWindowSummary {
+  days: 7 | 14 | 28;
+  currentRange: { start: string; end: string };
+  previousRange: { start: string; end: string };
+  current: MuscleBalanceResult;
+  previous: MuscleBalanceResult;
+  comparisonStatus: WorkloadContextComparisonStatus;
+  changePct: number | null;
+  deltaWSE: number;
+}
+
+export interface MuscleWorkloadContextResult {
+  referenceDate: string;
+  window7d: MuscleWorkloadWindowSummary;
+  window14d: MuscleWorkloadWindowSummary;
+  window28d: MuscleWorkloadWindowSummary;
+  residual14d: MuscleRecoveryResult;
+}
+
+function buildWorkloadWindowSummary(
+  index: {
+    muscleStimulusByDate: Record<string, Record<MuscleGroup, number>>;
+    muscleAttributionCoverageByDate: Record<string, AttributionCoverageCounts>;
+  },
+  validRef: Date,
+  refDateStr: string,
+  days: 7 | 14 | 28
+): MuscleWorkloadWindowSummary {
+  const curStart = format(subDays(validRef, days - 1), 'yyyy-MM-dd');
+  const prevEnd = format(subDays(validRef, days), 'yyyy-MM-dd');
+  const prevStart = format(subDays(validRef, (2 * days) - 1), 'yyyy-MM-dd');
+
+  const current = selectMuscleBalanceForRange(index, curStart, refDateStr);
+  const previous = selectMuscleBalanceForRange(index, prevStart, prevEnd);
+
+  const curTotal = current.totalAttributedWSE;
+  const prevTotal = previous.totalAttributedWSE;
+  const deltaWSE = Math.round((curTotal - prevTotal) * 100) / 100;
+
+  let comparisonStatus: WorkloadContextComparisonStatus = 'no_wse_recorded';
+  let changePct: number | null = null;
+
+  if (prevTotal > 0) {
+    comparisonStatus = 'valid';
+    changePct = Math.round(((curTotal - prevTotal) / prevTotal) * 100);
+  } else if (curTotal > 0) {
+    comparisonStatus = previous.coverage.totalEligibleSets > 0 ? 'no_prior_wse' : 'new_activity';
+  }
+
+  return {
+    days,
+    currentRange: { start: curStart, end: refDateStr },
+    previousRange: { start: prevStart, end: prevEnd },
+    current,
+    previous,
+    comparisonStatus,
+    changePct,
+    deltaWSE,
+  };
+}
+
+/**
+ * Phase D5: Exposes separate raw completed WSE summaries (7d, 14d, 28d) with prior equal-length
+ * comparisons and attribution coverage alongside the canonical 14-day residual WSE model.
+ * Keeps raw WSE and residual WSE strictly distinct without fabricating readiness or recovery scores.
+ */
+export function selectMuscleWorkloadContext(
+  index: {
+    muscleStimulusByDate: Record<string, Record<MuscleGroup, number>>;
+    muscleAttributionCoverageByDate: Record<string, AttributionCoverageCounts>;
+    lifetimeLastTrainedDateByMuscle: Record<MuscleGroup, string | null>;
+  },
+  referenceDateInput: Date | string
+): MuscleWorkloadContextResult {
+  const { validRef, refDateStr } = resolveReferenceDateStrict(referenceDateInput);
+  return {
+    referenceDate: refDateStr,
+    window7d: buildWorkloadWindowSummary(index, validRef, refDateStr, 7),
+    window14d: buildWorkloadWindowSummary(index, validRef, refDateStr, 14),
+    window28d: buildWorkloadWindowSummary(index, validRef, refDateStr, 28),
+    residual14d: selectMuscleRecovery(index, validRef),
   };
 }

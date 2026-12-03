@@ -107,7 +107,9 @@ export const ProgramEditor: React.FC<ProgramEditorProps> = ({ onBackToManage }) 
         target: updatedExercise.target || 'General',
         equipment: updatedExercise.equipment || '',
         instructions: updatedExercise.instructions || '',
-        tags: updatedExercise.tags || []
+        tags: updatedExercise.tags || [],
+        ...(updatedExercise.loadMode ? { loadMode: updatedExercise.loadMode } : {}),
+        ...(updatedExercise.movementPattern ? { movementPattern: updatedExercise.movementPattern } : {})
       });
     }
 

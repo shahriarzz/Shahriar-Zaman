@@ -136,7 +136,7 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
   });
 
   // 2. Pending-Today Performance Score & Adherence evaluation
-  it('does not penalize adherence or performance score for pending workouts scheduled today', () => {
+  it('does not penalize adherence for pending workouts scheduled today and returns Unavailable when baseline is insufficient', () => {
     // Today is cycleStart: Day 1 is scheduled TODAY, but not yet worked out
     const cycleStart = '2026-08-05';
     const testNow = new Date(2026, 7, 5, 9, 0, 0); // 2026-08-05 morning, no logs yet
@@ -156,7 +156,7 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
     expect(adherence.evaluatedScheduledWorkouts).toBe(0); // 0 past scheduled days
     expect(adherence.missedPastCoreDays).toBe(0);
 
-    // Performance score should not drop to 0 or Critical
+    // Performance score must return Unavailable (not synthetic 70+) when insufficient samples exist
     const perf = calculatePerformanceScore({
       adherence,
       completionRate: 1.0,
@@ -165,8 +165,10 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
       now: testNow
     });
 
-    expect(perf.score).toBeGreaterThanOrEqual(70);
-    expect(perf.status).not.toBe('Critical');
+    expect(perf.score).toBeNull();
+    expect(perf.status).toBe('Unavailable');
+    expect(perf.confidence).toBe('low');
+    expect(perf.unavailableReason).toBeTruthy();
   });
 
   // 3. Historical schedule independence
@@ -261,8 +263,15 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
     expect(emptyTrend.previousValue).toBeNull();
   });
 
-  // 5. Canonical PR events consolidation
-  it('deduplicates weight and e1RM PR established on the same set into a single canonical PR event', () => {
+  // 5. Canonical PR events consolidation & non-external suppression
+  it('deduplicates weight and e1RM PR established on the same set into a single canonical PR event and ignores non-external lifts', () => {
+    const mixedDefs = createExerciseDefinitionMap([
+      ...definitions,
+      { id: 'pullup', name: 'Pull-Ups', target: 'Lats', equipment: 'Bodyweight', loadMode: 'bodyweight' },
+      { id: 'dip_added', name: 'Weighted Dips', target: 'Chest', equipment: 'Bodyweight', loadMode: 'added_load' },
+      { id: 'assist_pullup', name: 'Assisted Pull-Up', target: 'Lats', equipment: 'Machine', loadMode: 'assistance' }
+    ]);
+
     const logs: SessionLog[] = [
       createTestLog({
         id: 'log1',
@@ -272,15 +281,18 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
         sets: {
           bench: [
             { id: 'set_pr', weight: '120', reps: '8', done: true } // Sets both weight PR and e1RM PR
-          ]
+          ],
+          pullup: [{ id: 's_bw', weight: '20', reps: '12', done: true }],
+          dip_added: [{ id: 's_add', weight: '25', reps: '8', done: true }],
+          assist_pullup: [{ id: 's_ast', weight: '30', reps: '10', done: true }]
         }
       })
     ];
 
-    const index = buildFitnessIndex(logs, defsMap);
-    const prEvents = calculatePREvents(index);
+    const index = buildFitnessIndex(logs, mixedDefs, '2026-08-06');
+    const prEvents = calculatePREvents(index, '2026-08-06');
 
-    // Exactly one event for this set, despite triggering both weight PR and e1RM PR
+    // Exactly one event for bench, and zero PR events for bodyweight / added_load / assistance exercises
     expect(prEvents.length).toBe(1);
     expect(prEvents[0].exerciseDefinitionId).toBe('bench');
     expect(prEvents[0].date).toBe('2026-08-05');
@@ -290,16 +302,16 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
     expect(prEvents[0].isE1RMPR).toBe(true);
   });
 
-  // 6. Deload / high-completion volume consistency protection
-  it('neutralizes volume consistency when completion rate is high to protect deload / taper phases', () => {
-    const testNow = new Date(2026, 7, 28, 12, 0, 0);
+  // 6. Composite eligibility gate rejects sparse/incomplete evidence and never assigns 'low' confidence to numeric score
+  it('requires >= 4 components and >= 0.85 base weight for numeric composite score and never emits low confidence with numeric score', () => {
+    const testNow = new Date(2026, 8, 1, 12, 0, 0); // 2026-09-01
 
     const adherenceMock = {
       rate: 1.0,
       percent: 100,
-      completedScheduled: 4,
-      scheduledCoreWorkouts: 4,
-      evaluatedScheduledWorkouts: 4,
+      completedScheduled: 6,
+      scheduledCoreWorkouts: 6,
+      evaluatedScheduledWorkouts: 6,
       pendingScheduledWorkouts: 0,
       missedPastCoreDays: 0,
       scheduledRestDays: 0,
@@ -307,29 +319,54 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
       isTodayPending: false
     };
 
-    const emptyIndex = buildFitnessIndex([], defsMap);
-
-    // High completion rate (1.0) with consistency
-    const perf = calculatePerformanceScore({
+    // Only adherence + completion + 2 other non-strength components -> sum <= 0.70 < 0.85 => score must remain null
+    const logsNoStrength: SessionLog[] = [
+      createTestLog({ id: 'w1', workoutId: 'wo_push', date: '2026-08-05', complete: true, sets: { bench: [{ id: 's1', weight: '100', reps: '8', done: true }, { id: 's2', weight: '100', reps: '8', done: true }, { id: 's3', weight: '100', reps: '8', done: true }] } }),
+      createTestLog({ id: 'w2', workoutId: 'wo_push', date: '2026-08-12', complete: true, sets: { bench: [{ id: 's4', weight: '100', reps: '8', done: true }, { id: 's5', weight: '100', reps: '8', done: true }, { id: 's6', weight: '100', reps: '8', done: true }] } }),
+      createTestLog({ id: 'w3', workoutId: 'wo_push', date: '2026-08-19', complete: true, sets: { squat: [{ id: 's7', weight: '120', reps: '8', done: true }, { id: 's8', weight: '120', reps: '8', done: true }, { id: 's9', weight: '120', reps: '8', done: true }] } }),
+      createTestLog({ id: 'w4', workoutId: 'wo_push', date: '2026-08-26', complete: true, sets: { deadlift: [{ id: 's10', weight: '140', reps: '5', done: true }] } })
+    ];
+    const indexNoStrength = buildFitnessIndex(logsNoStrength, defsMap, testNow);
+    const unavailablePerf = calculatePerformanceScore({
       adherence: adherenceMock,
       completionRate: 1.0,
       strengthTrend: {
         percentChange: 0,
-        confidence: 'medium',
-        comparableExercises: 2,
-        currentValue: 100,
-        previousValue: 100,
-        medianCurrentE1RM: 100,
-        medianPreviousE1RM: 100,
+        confidence: 'low',
+        comparableExercises: 1,
+        currentValue: 120,
+        previousValue: 120,
         exerciseBreakdown: []
       },
-      index: emptyIndex,
+      index: indexNoStrength,
       now: testNow
     });
 
-    // Score remains strong despite volume fluctuations due to high completion rate
-    expect(perf.score).toBeGreaterThanOrEqual(80);
-    expect(perf.status === 'Strong' || perf.status === 'Excellent').toBe(true);
+    expect(unavailablePerf.score).toBeNull();
+    expect(unavailablePerf.status).toBe('Unavailable');
+    expect(unavailablePerf.confidence).toBe('low');
+
+    // When strengthProgression meets >= 3 comparable exercises (sum >= 0.85), score computes cleanly with medium/high confidence
+    const strongPerf = calculatePerformanceScore({
+      adherence: adherenceMock,
+      completionRate: 1.0,
+      strengthTrend: {
+        percentChange: 4,
+        confidence: 'high',
+        comparableExercises: 3,
+        currentValue: 130,
+        previousValue: 125,
+        exerciseBreakdown: []
+      },
+      index: indexNoStrength,
+      now: testNow
+    });
+
+    expect(strongPerf.score).not.toBeNull();
+    expect(strongPerf.confidence).not.toBe('low');
+    expect(strongPerf.availableComponentsCount).toBeGreaterThanOrEqual(4);
+    expect(strongPerf.availableWeightSum).toBeGreaterThanOrEqual(0.85);
+    expect(['Good', 'Strong', 'Excellent']).toContain(strongPerf.status);
   });
 
   // 7. Training streak & frequency
@@ -539,7 +576,9 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
       })
     ];
 
-    const index = buildFitnessIndex(logs, defsMap);
+    // Exercise 1 is counted (sampleCount=1), exercise 2 (>28d) and exercise 3 (>90d gap) are excluded;
+    // with only 1 qualifying pair (<3 minimum), score remains null until >=3 pairs exist.
+    const indexInsufficient = buildFitnessIndex(logs, defsMap);
     const adherenceMock = {
       rate: 1.0,
       percent: 100,
@@ -553,15 +592,38 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
       isTodayPending: false
     };
 
-    const perf = calculatePerformanceScore({
+    const perfInsufficient = calculatePerformanceScore({
       adherence: adherenceMock,
-      index,
+      index: indexInsufficient,
+      now: testNow
+    });
+    expect(perfInsufficient.components.performanceVsPrevious.sampleCount).toBe(1);
+    expect(perfInsufficient.components.performanceVsPrevious.available).toBe(false);
+    expect(perfInsufficient.components.performanceVsPrevious.score).toBeNull();
+
+    // Add 2 more valid weighted exercises (+5% within 28d and <=90d gap) -> reaches minPrevPairSamples = 3, still excluding squat & deadlift
+    const richDefsMap = createExerciseDefinitionMap([
+      ...definitions,
+      { id: 'ohp', name: 'Overhead Press', target: 'Shoulders', equipment: 'Barbell' },
+      { id: 'row', name: 'Barbell Row', target: 'Back', equipment: 'Barbell' }
+    ]);
+    const logsWithThreeValid = [
+      ...logs,
+      createTestLog({ id: 'ohp_prev', workoutId: 'wo_push', date: '2026-08-08', complete: true, sets: { ohp: [{ id: 'o1', weight: '60', reps: '5', done: true }] } }),
+      createTestLog({ id: 'ohp_latest', workoutId: 'wo_push', date: '2026-08-18', complete: true, sets: { ohp: [{ id: 'o2', weight: '65', reps: '5', done: true }] } }),
+      createTestLog({ id: 'row_prev', workoutId: 'wo_pull', date: '2026-08-08', complete: true, sets: { row: [{ id: 'r1', weight: '80', reps: '5', done: true }] } }),
+      createTestLog({ id: 'row_latest', workoutId: 'wo_pull', date: '2026-08-18', complete: true, sets: { row: [{ id: 'r2', weight: '85', reps: '5', done: true }] } })
+    ];
+    const indexFull = buildFitnessIndex(logsWithThreeValid, richDefsMap);
+    const perfFull = calculatePerformanceScore({
+      adherence: adherenceMock,
+      index: indexFull,
       now: testNow
     });
 
-    // Exercise 1 is evaluated (+5% e1RM), exercise 2 is ignored (outside 28d), exercise 3 is ignored (gap > 90d)
-    expect(perf.components.performanceVsPrevious).toBeDefined();
-    expect(perf.components.performanceVsPrevious?.score).toBeGreaterThan(70);
+    expect(perfFull.components.performanceVsPrevious.sampleCount).toBe(3);
+    expect(perfFull.components.performanceVsPrevious.available).toBe(true);
+    expect(perfFull.components.performanceVsPrevious.score).toBeGreaterThan(70);
   });
 
   // 12. Regression test: median helper correctness

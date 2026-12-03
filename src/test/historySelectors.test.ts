@@ -47,8 +47,8 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
             equipment: 'Barbell',
             tags: [],
             instructions: '',
-            isMissing: false,
-            isResolved: true,
+            resolvedLoadMode: 'external' as const,
+            resolvedMovementPattern: 'horizontal_push' as const,
           },
         ],
       ]);
@@ -436,6 +436,43 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
         'totalReps',
         'maxAddedLoad',
       ]);
+    });
+
+    it('honors explicit ExerciseDefinition.loadMode over legacy name heuristics', () => {
+      const explicitExternal = classifyExerciseCapability({
+        name: 'Custom Push-Up Machine',
+        equipment: 'Bodyweight',
+        tags: [],
+        loadMode: 'external',
+      });
+      expect(explicitExternal.loadMode).toBe('external');
+      expect(explicitExternal.capability).toBe('weighted');
+      expect(explicitExternal.isExplicitMode).toBe(true);
+
+      const explicitAssistance = classifyExerciseCapability({
+        name: 'Custom Lever Dip',
+        equipment: 'Machine',
+        tags: [],
+        loadMode: 'assistance',
+      });
+      expect(explicitAssistance.loadMode).toBe('assistance');
+      expect(explicitAssistance.isAssisted).toBe(true);
+      expect(explicitAssistance.isExplicitMode).toBe(true);
+
+      const explicitAdded = classifyExerciseCapability(
+        {
+          name: 'Custom Ring Dip',
+          equipment: 'Bodyweight',
+          tags: [],
+          loadMode: 'added_load',
+        },
+        {
+          sessions: [{ date: '2026-10-10', doneSetsCount: 1, sets: [{ id: 's1', weight: '15', reps: '8', done: true }] }],
+        },
+        '2026-10-15'
+      );
+      expect(explicitAdded.loadMode).toBe('added_load');
+      expect(explicitAdded.hasMeaningfulAddedLoad).toBe(true);
     });
   });
 

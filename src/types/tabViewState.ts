@@ -1,3 +1,5 @@
+import type { MuscleCategory } from '../utils/exerciseResolver';
+
 export type HistoryViewMode = 'sessions' | 'exercises';
 export type HistoryChartRange = '30d' | '90d' | 'all';
 export type HistoryExerciseMetric =
@@ -38,11 +40,20 @@ export interface HistoryTabState {
   exerciseSort?: HistoryExerciseSort;
 }
 
+export type WeeklyTrendMetric = 'volume' | 'category' | 'sets' | 'sessions';
+
+export interface WeeklySetTargetRange {
+  min: number;
+  max: number;
+}
+
 export interface AnalyticsTabState {
   timeRange: '7d' | '30d' | '90d' | 'all';
   muscleMetric: 'volume' | 'sets' | 'frequency';
   selected1RMExerciseId: string | null;
   currentHeatmapMonth: Date;
+  weeklySetTargets?: Partial<Record<MuscleCategory, WeeklySetTargetRange>>;
+  weeklyTrendMetric?: WeeklyTrendMetric;
 }
 
 export interface SavedTabState {

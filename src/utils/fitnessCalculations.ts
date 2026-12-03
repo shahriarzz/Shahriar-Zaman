@@ -3,7 +3,9 @@ import {
   SessionLog, 
   SetLog, 
   Workout, 
-  ExerciseDefinition, 
+  ExerciseDefinition,
+  ExerciseLoadMode,
+  MovementPattern,
   WorkoutExercise, 
   CardioFinisher, 
   WorkoutType,
@@ -98,13 +100,27 @@ export interface DateRange {
 }
 
 /**
+ * Resolves a local calendar Date safely from Date | string without timezone drift.
+ */
+export function resolveLocalCalendarDate(input: Date | string = new Date()): Date {
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (isValidCalendarDate(trimmed)) {
+      return parseISO(trimmed);
+    }
+    return new Date();
+  }
+  return input instanceof Date && isValid(input) ? input : new Date();
+}
+
+/**
  * Returns a rolling date range [today - (days - 1), today]
  */
 export function getRollingDateRange(now: Date | string = new Date(), days: number): DateRange {
-  const nowDate = typeof now === 'string' ? parseISO(now) : now;
-  const validNow = isValid(nowDate) ? nowDate : new Date();
+  const validNow = resolveLocalCalendarDate(now);
+  const safeDays = Number.isFinite(days) ? Math.max(1, Math.floor(days)) : 1;
   const endStr = dk(validNow);
-  const startStr = dk(subDays(validNow, Math.max(1, days) - 1));
+  const startStr = dk(subDays(validNow, safeDays - 1));
   return { start: startStr, end: endStr };
 }
 
@@ -112,10 +128,12 @@ export function getRollingDateRange(now: Date | string = new Date(), days: numbe
  * Returns the preceding date range of identical length prior to currentRangeStart
  */
 export function getPreviousDateRange(currentRangeStart: string, days: number): DateRange {
-  const startDate = parseISO(currentRangeStart);
-  const validStart = isValid(startDate) ? startDate : new Date();
+  const validStart = isValidCalendarDate(currentRangeStart)
+    ? parseISO(currentRangeStart.trim())
+    : new Date();
+  const safeDays = Number.isFinite(days) ? Math.max(1, Math.floor(days)) : 1;
   const prevEnd = subDays(validStart, 1);
-  const prevStart = subDays(validStart, Math.max(1, days));
+  const prevStart = subDays(validStart, safeDays);
   return { start: dk(prevStart), end: dk(prevEnd) };
 }
 
@@ -226,15 +244,9 @@ export function sanitizeSessionLog(rawLog: RawSessionLogInput): SessionLog {
   const rawId = String(rawLog?.id || '').trim();
   const rawWorkoutId = String(rawLog?.workoutId || '').trim();
 
-  // Validate date format strictly: YYYY-MM-DD
+  // Validate date format and real calendar validity strictly: YYYY-MM-DD
   const rawDateStr = typeof rawLog?.date === 'string' ? rawLog.date.trim() : '';
-  let validDate = '';
-  if (/^\d{4}-\d{2}-\d{2}$/.test(rawDateStr)) {
-    const parsed = parseISO(rawDateStr);
-    if (isValid(parsed)) {
-      validDate = rawDateStr;
-    }
-  }
+  const validDate = isValidCalendarDate(rawDateStr) ? rawDateStr : '';
 
   const sanitizedSets: Record<string, SetLog[]> = {};
 
@@ -286,11 +298,41 @@ export function sanitizeSessionLog(rawLog: RawSessionLogInput): SessionLog {
   };
 }
 
+const VALID_LOAD_MODES: Set<ExerciseLoadMode> = new Set([
+  'external',
+  'bodyweight',
+  'added_load',
+  'assistance'
+]);
+
+const VALID_MOVEMENT_PATTERNS: Set<MovementPattern> = new Set([
+  'horizontal_push',
+  'vertical_push',
+  'horizontal_pull',
+  'vertical_pull',
+  'squat',
+  'hinge',
+  'lunge',
+  'carry',
+  'core_stability',
+  'rotation'
+]);
+
 /**
  * Sanitizes and validates an ExerciseDefinition ensuring non-null types and defaults.
+ * Preserves recognized optional loadMode / movementPattern enums while dropping invalid values cleanly.
  */
 export function sanitizeExerciseDefinition(raw: any, fallbackId: string = ''): ExerciseDefinition {
   const id = String(raw?.id || fallbackId || '').trim();
+  const rawLoadMode = typeof raw?.loadMode === 'string' ? raw.loadMode.trim() : '';
+  const loadMode = VALID_LOAD_MODES.has(rawLoadMode as ExerciseLoadMode)
+    ? (rawLoadMode as ExerciseLoadMode)
+    : undefined;
+  const rawPattern = typeof raw?.movementPattern === 'string' ? raw.movementPattern.trim() : '';
+  const movementPattern = VALID_MOVEMENT_PATTERNS.has(rawPattern as MovementPattern)
+    ? (rawPattern as MovementPattern)
+    : undefined;
+
   return {
     id,
     name: String(raw?.name || '').trim() || 'Exercise',
@@ -298,6 +340,8 @@ export function sanitizeExerciseDefinition(raw: any, fallbackId: string = ''): E
     equipment: String(raw?.equipment || '').trim(),
     instructions: String(raw?.instructions || '').trim(),
     tags: Array.isArray(raw?.tags) ? raw.tags.map(String) : [],
+    ...(loadMode ? { loadMode } : {}),
+    ...(movementPattern ? { movementPattern } : {}),
     updatedAt: sanitizeTimestamp(raw?.updatedAt, 0)
   };
 }
@@ -401,12 +445,16 @@ export function getCompletedSets(setsOrLog: SetLog[] | SessionLog | null | undef
 }
 
 /**
- * Calculates volume (weight × reps in kg) for a single set.
- * Invariant: only done === true sets count.
+ * Calculates standard external-load tonnage (weight × reps in kg) for a single set.
+ * Invariant: only done === true sets with loadMode === 'external' contribute to external tonnage.
+ * Bodyweight, added_load, and assistance movements return 0 for standard external tonnage.
  * Strict protection: weight and reps must be strictly positive (> 0).
  */
-export function calculateSetVolume(set: Partial<SetLog> | null | undefined): number {
-  if (!set || !set.done) return 0;
+export function calculateSetVolume(
+  set: Partial<SetLog> | null | undefined,
+  loadMode: ExerciseLoadMode = 'external'
+): number {
+  if (!set || !set.done || loadMode !== 'external') return 0;
   const w = parseStrictWeight(set.weight, 0.0001, 5000);
   const r = parseStrictReps(set.reps, 1, 1000);
   if (w === null || r === null) return 0;
@@ -415,12 +463,15 @@ export function calculateSetVolume(set: Partial<SetLog> | null | undefined): num
 }
 
 /**
- * Calculates total volume across an array of sets.
- * Invariant: only done === true sets count.
+ * Calculates total standard external-load volume across an array of sets.
+ * Invariant: only done === true sets with loadMode === 'external' count.
  */
-export function calculateSetsVolume(sets: (Partial<SetLog> | null | undefined)[] | null | undefined): number {
-  if (!Array.isArray(sets) || sets.length === 0) return 0;
-  return sets.reduce((total, s) => total + calculateSetVolume(s), 0);
+export function calculateSetsVolume(
+  sets: (Partial<SetLog> | null | undefined)[] | null | undefined,
+  loadMode: ExerciseLoadMode = 'external'
+): number {
+  if (!Array.isArray(sets) || sets.length === 0 || loadMode !== 'external') return 0;
+  return sets.reduce((total, s) => total + calculateSetVolume(s, loadMode), 0);
 }
 
 /**

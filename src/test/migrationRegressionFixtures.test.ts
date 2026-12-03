@@ -315,8 +315,10 @@ describe('Migration Regression Fixtures Suite (All Supported Legacy Formats)', (
     const defsMap = createExerciseDefinitionMap(data.exerciseDefinitions);
     const index = buildFitnessIndex(data.logs, defsMap);
     const dist = selectMuscleDistribution(index);
-    expect(dist.volume.Back).toBe(120); // 20 * 6 = 120
+    expect(dist.sets.Back).toBe(1);
+    expect(dist.volume.Back).toBe(0); // Added-load bodyweight movement excluded from external tonnage
     expect(dist.volume.Biceps).toBe(192); // 16 * 12 = 192
+    expect(index.nonExternalProgressionByExercise.get('ex_weighted_pullup')?.[0]?.bestAddedLoad).toBe(20);
   });
 
   it('Fixture C: Correctly maps legacy property aliases (weightKg, completed, duration, bodyWeightLogs)', () => {

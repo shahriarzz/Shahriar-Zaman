@@ -1,5 +1,19 @@
 export type WorkoutType = 'push' | 'pull' | 'hybrid' | 'rest' | 'date' | 'upper' | 'lower' | 'custom';
 
+export type ExerciseLoadMode = 'external' | 'bodyweight' | 'added_load' | 'assistance';
+
+export type MovementPattern =
+  | 'horizontal_push'
+  | 'vertical_push'
+  | 'horizontal_pull'
+  | 'vertical_pull'
+  | 'squat'
+  | 'hinge'
+  | 'lunge'
+  | 'carry'
+  | 'core_stability'
+  | 'rotation';
+
 export interface ExerciseDefinition {
   id: string;
   name: string;
@@ -7,6 +21,8 @@ export interface ExerciseDefinition {
   equipment?: string;
   instructions?: string;
   tags?: string[];
+  loadMode?: ExerciseLoadMode;
+  movementPattern?: MovementPattern;
   updatedAt?: number;
 }
 

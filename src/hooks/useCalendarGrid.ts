@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import {
+  format,
   startOfMonth,
   endOfMonth,
   startOfWeek,
@@ -8,10 +9,26 @@ import {
 } from 'date-fns';
 import { SessionLog, Workout } from '../types/fitness';
 import { FitnessIndex } from '../utils/fitnessDerivedSelectors';
+import {
+  isCompletedSession,
+  isValidCalendarDate,
+  resolveLocalCalendarDate
+} from '../utils/fitnessCalculations';
 
 export interface DayDetail {
   workoutNames: string[];
   workoutIds: string[];
+  completedLogs: SessionLog[];
+  incompleteLogs: SessionLog[];
+  futureLogs: SessionLog[];
+  completedWorkoutNames: string[];
+  incompleteWorkoutNames: string[];
+  futureWorkoutNames: string[];
+  completedCount: number;
+  incompleteCount: number;
+  futureCount: number;
+  hasIncompleteLogs: boolean;
+  hasFutureLogs: boolean;
   volume: number;
   doneSets: number;
   totalSets: number;
@@ -24,6 +41,7 @@ export interface UseCalendarGridOptions {
   index: FitnessIndex;
   workoutMap: Map<string, Workout>;
   weekStartsOn?: 0 | 1;
+  referenceToday?: Date | string;
 }
 
 export interface UseCalendarGridResult {
@@ -37,8 +55,19 @@ export function useCalendarGrid({
   monthDate,
   index,
   workoutMap,
-  weekStartsOn = 0
+  weekStartsOn = 0,
+  referenceToday
 }: UseCalendarGridOptions): UseCalendarGridResult {
+  const effectiveTodayStr = useMemo(() => {
+    if (referenceToday !== undefined) {
+      return format(resolveLocalCalendarDate(referenceToday), 'yyyy-MM-dd');
+    }
+    if (index.referenceTodayStr && isValidCalendarDate(index.referenceTodayStr)) {
+      return index.referenceTodayStr;
+    }
+    return format(resolveLocalCalendarDate(new Date()), 'yyyy-MM-dd');
+  }, [referenceToday, index.referenceTodayStr]);
+
   // 1. Compute calendar grid interval and days
   const { monthStart, days } = useMemo(() => {
     const mStart = startOfMonth(monthDate);
@@ -58,12 +87,38 @@ export function useCalendarGrid({
     const volMap: Record<string, number> = index.volumeByDate || {};
     const detailMap: Record<string, DayDetail> = {};
 
-    // Populate dateMap and detailMap from index.logsByDate
     index.logsByDate.forEach((logsForDate, dateStr) => {
       if (!logsForDate || logsForDate.length === 0) return;
-      // Derive day status from all logs: completed session exists -> prioritize completed session
-      const completedLog = logsForDate.find(l => l && l.complete === true);
-      const primaryLog = completedLog || logsForDate[0];
+
+      const isFutureDate = !isValidCalendarDate(dateStr) || dateStr > effectiveTodayStr;
+      const completedLogs: SessionLog[] = [];
+      const incompleteLogs: SessionLog[] = [];
+      const futureLogs: SessionLog[] = [];
+      const completedWorkoutNames: string[] = [];
+      const incompleteWorkoutNames: string[] = [];
+      const futureWorkoutNames: string[] = [];
+      const workoutNames: string[] = [];
+      const workoutIds: string[] = [];
+
+      logsForDate.forEach(l => {
+        const wo = workoutMap.get(l.workoutId);
+        const name = wo?.name || 'Session';
+        workoutNames.push(name);
+        workoutIds.push(l.workoutId);
+
+        if (isFutureDate) {
+          futureLogs.push(l);
+          futureWorkoutNames.push(name);
+        } else if (isCompletedSession(l)) {
+          completedLogs.push(l);
+          completedWorkoutNames.push(name);
+        } else {
+          incompleteLogs.push(l);
+          incompleteWorkoutNames.push(name);
+        }
+      });
+
+      const primaryLog = completedLogs[0] || incompleteLogs[0] || futureLogs[0] || logsForDate[0];
       dateMap.set(dateStr, primaryLog);
       if (primaryLog.id) {
         dateMap.set(primaryLog.id, primaryLog);
@@ -72,23 +127,25 @@ export function useCalendarGrid({
         }
       }
 
-      const workoutNames: string[] = [];
-      const workoutIds: string[] = [];
-      const hasCompleted = logsForDate.some(l => l && l.complete === true);
-
-      logsForDate.forEach(l => {
-        const wo = workoutMap.get(l.workoutId);
-        workoutNames.push(wo?.name || 'Session');
-        workoutIds.push(l.workoutId);
-      });
-
-      const dayVol = volMap[dateStr] || 0;
-      const doneSets = index.completedSetsByDate[dateStr] || 0;
+      const hasCompleted = completedLogs.length > 0;
+      const dayVol = hasCompleted ? (volMap[dateStr] || 0) : 0;
+      const doneSets = hasCompleted ? (index.completedSetsByDate[dateStr] || 0) : 0;
       const totalSets = index.plannedSetsByDate[dateStr] || 0;
 
       detailMap[dateStr] = {
         workoutNames,
         workoutIds,
+        completedLogs,
+        incompleteLogs,
+        futureLogs,
+        completedWorkoutNames,
+        incompleteWorkoutNames,
+        futureWorkoutNames,
+        completedCount: completedLogs.length,
+        incompleteCount: incompleteLogs.length,
+        futureCount: futureLogs.length,
+        hasIncompleteLogs: incompleteLogs.length > 0,
+        hasFutureLogs: futureLogs.length > 0,
         volume: dayVol,
         doneSets,
         totalSets,
@@ -101,7 +158,7 @@ export function useCalendarGrid({
       logsByDateMap: dateMap,
       dayDetailMap: detailMap
     };
-  }, [index, workoutMap]);
+  }, [index, workoutMap, effectiveTodayStr]);
 
   return {
     monthStart,
