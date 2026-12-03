@@ -178,7 +178,11 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
     expect(listboxId).toBeTruthy();
     const listbox = document.getElementById(listboxId!);
     expect(listbox).toBeTruthy();
-    const options = Array.from(listbox!.querySelectorAll('[role="option"]')) as HTMLButtonElement[];
+    expect(document.activeElement).toBe(listbox);
+    const options = Array.from(listbox!.querySelectorAll('[role="option"]')) as HTMLElement[];
+    options.forEach((opt) => {
+      expect(opt.tagName).not.toBe('BUTTON');
+    });
     const match = options.find((opt) => opt.textContent?.trim() === optionLabel);
     expect(match).toBeTruthy();
     act(() => {
@@ -376,7 +380,7 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
     expect(jumpedExBtn?.getAttribute('aria-expanded')).toBe('true');
   });
 
-  it('supports full keyboard navigation, outside click, and focus restoration on DropdownSelect filters', () => {
+  it('supports focused listbox aria-activedescendant keyboard navigation, Tab close without focus trap, outside click, and focus restoration on DropdownSelect filters', () => {
     renderHistory();
 
     const exercisesTab = Array.from(container.querySelectorAll('button')).find(
@@ -389,34 +393,74 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
     const trigger = getFilterTrigger('Filter by 90-day frequency');
     act(() => {
       trigger.focus();
-      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     });
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
     const listboxId = trigger.getAttribute('aria-controls')!;
     const listbox = document.getElementById(listboxId)!;
     expect(listbox.getAttribute('role')).toBe('listbox');
+    expect(listbox.getAttribute('tabindex')).toBe('0');
+    expect(document.activeElement).toBe(listbox);
 
-    // Escape closes menu without changing selection and restores focus to trigger
+    const options = Array.from(listbox.querySelectorAll('[role="option"]')) as HTMLElement[];
+    expect(options).toHaveLength(4);
+    options.forEach((opt) => {
+      expect(opt.tagName).toBe('DIV');
+      expect(opt.getAttribute('tabindex')).toBeNull();
+    });
+    expect(listbox.getAttribute('aria-activedescendant')).toBe(options[0].id);
+    expect(options[0].getAttribute('aria-selected')).toBe('true');
+
+    // Escape from focused listbox closes menu without changing selection and restores focus to trigger
     act(() => {
-      listbox.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     });
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(trigger.textContent).toContain('All Frequencies (90d)');
     expect(document.activeElement).toBe(trigger);
 
-    // Re-open with ArrowDown, move down twice to "1–3 sessions", select with Enter
+    // Re-open with ArrowDown, navigate with ArrowDown / End / Home / ArrowUp while focus stays on listbox and aria-activedescendant updates
     act(() => {
-      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     });
     const reopenedListbox = document.getElementById(trigger.getAttribute('aria-controls')!)!;
+    const reopenedOptions = Array.from(reopenedListbox.querySelectorAll('[role="option"]')) as HTMLElement[];
+    expect(document.activeElement).toBe(reopenedListbox);
+    expect(reopenedListbox.getAttribute('aria-activedescendant')).toBe(reopenedOptions[0].id);
+
     act(() => {
-      reopenedListbox.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
-      reopenedListbox.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
-      reopenedListbox.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    });
+    expect(document.activeElement).toBe(reopenedListbox);
+    expect(reopenedListbox.getAttribute('aria-activedescendant')).toBe(reopenedOptions[3].id);
+
+    act(() => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    });
+    expect(document.activeElement).toBe(reopenedListbox);
+    expect(reopenedListbox.getAttribute('aria-activedescendant')).toBe(reopenedOptions[2].id);
+
+    // Enter selects highlighted option ("1–3 sessions") and restores focus to trigger
+    act(() => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(trigger.textContent).toContain('1–3 sessions');
     expect(document.activeElement).toBe(trigger);
+
+    // Tab closes an open listbox without calling preventDefault or trapping focus back on trigger
+    act(() => {
+      trigger.click();
+    });
+    const tabListbox = document.getElementById(trigger.getAttribute('aria-controls')!)!;
+    expect(document.activeElement).toBe(tabListbox);
+    const tabEvent = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    act(() => {
+      document.activeElement!.dispatchEvent(tabEvent);
+    });
+    expect(tabEvent.defaultPrevented).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).not.toBe(trigger);
 
     // Outside click dismisses an open dropdown cleanly
     const muscleTrigger = getFilterTrigger('Filter by muscle group');
@@ -429,6 +473,102 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
       document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     expect(muscleTrigger.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('clamps DropdownSelect menu height cleanly to available short-viewport space above and below without forcing a 120px minimum', () => {
+    const origInnerHeight = window.innerHeight;
+    renderHistory();
+
+    const exercisesTab = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Exercises'
+    ) as HTMLButtonElement;
+    act(() => {
+      exercisesTab.click();
+    });
+
+    const trigger = getFilterTrigger('Filter by muscle group');
+    const rectSpy = vi.spyOn(trigger, 'getBoundingClientRect');
+
+    try {
+      // Case 1: Near bottom of a short 160px viewport where neither side reaches 120px; upward has more room (100 - 12 = 88px vs 160 - 144 - 12 = 4px)
+      Object.defineProperty(window, 'innerHeight', { value: 160, configurable: true, writable: true });
+      rectSpy.mockReturnValue({
+        top: 100,
+        bottom: 144,
+        left: 16,
+        right: 300,
+        width: 284,
+        height: 44,
+        x: 16,
+        y: 100,
+        toJSON: () => ({}),
+      } as DOMRect);
+
+      act(() => {
+        trigger.click();
+      });
+      const upwardListbox = document.getElementById(trigger.getAttribute('aria-controls')!)!;
+      expect(upwardListbox.className).toContain('bottom-full');
+      expect(upwardListbox.className).toContain('overflow-y-auto');
+      const upwardMaxHeight = parseFloat(upwardListbox.style.maxHeight);
+      expect(upwardMaxHeight).toBe(88);
+      expect(upwardMaxHeight).toBeLessThan(120);
+
+      act(() => {
+        document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+
+      // Case 2: Near top of a short 160px viewport where downward has more room (160 - 64 - 12 = 84px vs 20 - 12 = 8px)
+      rectSpy.mockReturnValue({
+        top: 20,
+        bottom: 64,
+        left: 16,
+        right: 300,
+        width: 284,
+        height: 44,
+        x: 16,
+        y: 20,
+        toJSON: () => ({}),
+      } as DOMRect);
+
+      act(() => {
+        trigger.click();
+      });
+      const downwardListbox = document.getElementById(trigger.getAttribute('aria-controls')!)!;
+      expect(downwardListbox.className).toContain('top-full');
+      expect(downwardListbox.className).toContain('overflow-y-auto');
+      const downwardMaxHeight = parseFloat(downwardListbox.style.maxHeight);
+      expect(downwardMaxHeight).toBe(84);
+      expect(downwardMaxHeight).toBeLessThan(120);
+
+      act(() => {
+        document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+
+      // Case 3: Trigger near bottom of a taller 400px viewport opens upward capped cleanly at 240px
+      Object.defineProperty(window, 'innerHeight', { value: 400, configurable: true, writable: true });
+      rectSpy.mockReturnValue({
+        top: 320,
+        bottom: 364,
+        left: 16,
+        right: 300,
+        width: 284,
+        height: 44,
+        x: 16,
+        y: 320,
+        toJSON: () => ({}),
+      } as DOMRect);
+
+      act(() => {
+        trigger.click();
+      });
+      const cappedUpwardListbox = document.getElementById(trigger.getAttribute('aria-controls')!)!;
+      expect(cappedUpwardListbox.className).toContain('bottom-full');
+      expect(parseFloat(cappedUpwardListbox.style.maxHeight)).toBe(240);
+    } finally {
+      Object.defineProperty(window, 'innerHeight', { value: origInnerHeight, configurable: true, writable: true });
+      rectSpy.mockRestore();
+    }
   });
 
   it('sorts rendered Exercises DOM rows cleanly across Recently Trained, Most Trained, and A–Z clicks', () => {

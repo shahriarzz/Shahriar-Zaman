@@ -39,6 +39,8 @@ interface MenuPlacementState {
 }
 
 const DEFAULT_MENU_MAX_HEIGHT = 240;
+// 4px trigger gap (mt-1 / mb-1) + 8px viewport clearance = 12px margin from trigger edge
+const VIEWPORT_MARGIN_PX = 12;
 
 export function DropdownSelect<T extends string = string>({
   id,
@@ -59,7 +61,8 @@ export function DropdownSelect<T extends string = string>({
 
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const listboxRef = useRef<HTMLDivElement>(null);
+  const optionRefs = useRef<Array<HTMLDivElement | null>>([]);
   const wasOpenRef = useRef(false);
   const highlightedIndexRef = useRef<number>(-1);
 
@@ -73,6 +76,9 @@ export function DropdownSelect<T extends string = string>({
   const updateHighlightedIndex = React.useCallback((nextIdx: number) => {
     highlightedIndexRef.current = nextIdx;
     setHighlightedIndex(nextIdx);
+    if (nextIdx >= 0) {
+      optionRefs.current[nextIdx]?.scrollIntoView?.({ block: 'nearest' });
+    }
   }, []);
 
   const selectedIndex = options.findIndex((opt) => opt.value === value);
@@ -120,11 +126,11 @@ export function DropdownSelect<T extends string = string>({
       return;
     }
 
-    const spaceBelow = Math.max(0, viewportHeight - rect.bottom - 12);
-    const spaceAbove = Math.max(0, rect.top - 12);
-    const openUpward = spaceBelow < 180 && spaceAbove > spaceBelow;
+    const spaceBelow = Math.max(0, viewportHeight - rect.bottom - VIEWPORT_MARGIN_PX);
+    const spaceAbove = Math.max(0, rect.top - VIEWPORT_MARGIN_PX);
+    const openUpward = spaceBelow < DEFAULT_MENU_MAX_HEIGHT && spaceAbove > spaceBelow;
     const availableSpace = openUpward ? spaceAbove : spaceBelow;
-    const clampedMaxHeight = Math.max(120, Math.min(DEFAULT_MENU_MAX_HEIGHT, availableSpace));
+    const clampedMaxHeight = Math.min(DEFAULT_MENU_MAX_HEIGHT, availableSpace);
 
     setMenuState({
       placement: openUpward ? 'top' : 'bottom',
@@ -163,9 +169,7 @@ export function DropdownSelect<T extends string = string>({
       if (targetIdx !== highlightedIndexRef.current || targetIdx !== highlightedIndex) {
         updateHighlightedIndex(targetIdx);
       }
-      if (targetIdx >= 0) {
-        optionRefs.current[targetIdx]?.focus();
-      }
+      listboxRef.current?.focus();
     }
   }, [isOpen, highlightedIndex, options, getInitialHighlightIndex, updateHighlightedIndex]);
 
@@ -213,23 +217,23 @@ export function DropdownSelect<T extends string = string>({
     const nextIdx = findEnabledIndex(base, step);
     if (nextIdx >= 0) {
       updateHighlightedIndex(nextIdx);
-      optionRefs.current[nextIdx]?.focus();
     }
   };
 
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (disabled) return;
+  const handleTriggerKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (disabled || isOpen) return;
 
-    if (!isOpen) {
-      if (event.key === 'ArrowDown') {
-        event.preventDefault();
-        openMenu('selected');
-      } else if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        openMenu('last');
-      }
-      return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      openMenu('selected');
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      openMenu('last');
     }
+  };
+
+  const handleListboxKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (disabled || !isOpen) return;
 
     switch (event.key) {
       case 'ArrowDown':
@@ -245,7 +249,6 @@ export function DropdownSelect<T extends string = string>({
         const firstIdx = findEnabledIndex(-1, 1);
         if (firstIdx >= 0) {
           updateHighlightedIndex(firstIdx);
-          optionRefs.current[firstIdx]?.focus();
         }
         break;
       }
@@ -254,7 +257,6 @@ export function DropdownSelect<T extends string = string>({
         const lastIdx = findEnabledIndex(0, -1);
         if (lastIdx >= 0) {
           updateHighlightedIndex(lastIdx);
-          optionRefs.current[lastIdx]?.focus();
         }
         break;
       }
@@ -289,7 +291,6 @@ export function DropdownSelect<T extends string = string>({
   return (
     <div
       ref={containerRef}
-      onKeyDown={handleKeyDown}
       className={cn('relative w-full', className)}
     >
       <button
@@ -302,6 +303,7 @@ export function DropdownSelect<T extends string = string>({
         aria-haspopup="listbox"
         aria-expanded={isOpen}
         aria-controls={isOpen ? listboxId : undefined}
+        onKeyDown={handleTriggerKeyDown}
         onClick={() => {
           if (disabled) return;
           if (isOpen) {
@@ -338,11 +340,14 @@ export function DropdownSelect<T extends string = string>({
 
       {isOpen && (
         <div
+          ref={listboxRef}
           id={listboxId}
           role="listbox"
+          tabIndex={0}
           aria-label={ariaLabel || 'Options'}
           aria-labelledby={ariaLabel ? undefined : ariaLabelledBy}
           aria-activedescendant={activeDescendantId}
+          onKeyDown={handleListboxKeyDown}
           style={{ maxHeight: `${menuState.maxHeight}px` }}
           className={cn(
             'absolute left-0 right-0 z-50 border p-1 overflow-y-auto custom-scrollbar space-y-0.5',
@@ -351,6 +356,7 @@ export function DropdownSelect<T extends string = string>({
             BORDER.strong,
             RADIUS.button,
             SHADOW.elevation,
+            FOCUS.visible,
             menuClassName
           )}
         >
@@ -360,21 +366,21 @@ export function DropdownSelect<T extends string = string>({
             const optionId = `${listboxId}-opt-${idx}`;
 
             return (
-              <button
+              <div
                 key={opt.value}
                 ref={(el) => {
                   optionRefs.current[idx] = el;
                 }}
                 id={optionId}
-                type="button"
                 role="option"
-                tabIndex={-1}
-                disabled={opt.disabled}
                 aria-selected={isSelected}
+                aria-disabled={opt.disabled || undefined}
                 onMouseEnter={() => {
                   if (!opt.disabled) updateHighlightedIndex(idx);
                 }}
-                onClick={() => selectOption(opt)}
+                onClick={() => {
+                  if (!opt.disabled) selectOption(opt);
+                }}
                 className={cn(
                   'w-full flex items-center justify-between gap-2 text-left font-mono text-xs cursor-pointer select-none',
                   SPACING.compact,
@@ -382,12 +388,12 @@ export function DropdownSelect<T extends string = string>({
                   'md:min-h-[36px] md:h-auto',
                   RADIUS.badge,
                   TRANSITION.colors,
-                  FOCUS.visible,
                   isSelected
                     ? 'bg-zinc-800 text-white font-bold'
                     : isHighlighted
                     ? cn('bg-zinc-800/60 text-white', INTERACTIVE.hover)
                     : cn('text-zinc-300', INTERACTIVE.hover),
+                  isHighlighted && 'ring-1 ring-inset ring-orange-500/50',
                   opt.disabled && INTERACTIVE.disabled
                 )}
               >
@@ -395,7 +401,7 @@ export function DropdownSelect<T extends string = string>({
                 {isSelected && (
                   <Check size={14} aria-hidden="true" className="shrink-0 text-orange-400" />
                 )}
-              </button>
+              </div>
             );
           })}
         </div>
