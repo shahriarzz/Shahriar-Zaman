@@ -33,6 +33,7 @@ import {
 import { cn } from '../../lib/utils';
 import { haptics } from '../../utils/haptics';
 import { formatCompactWeight } from '../../utils/fitnessHelpers';
+import { parseStrictWeight } from '../../utils/fitnessCalculations';
 import { MUSCLE_CATEGORIES } from '../../utils/exerciseResolver';
 import { Workout } from '../../types/fitness';
 import { FitnessIndex } from '../../utils/fitnessDerivedSelectors';
@@ -204,11 +205,14 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
       activeMetricConfig,
       chartPoints,
       allTimeHistoryRows,
+      weightPR,
+      e1RMPR,
       bestRepPerformance,
       bestAddedLoadPerformance,
     } = detailModel;
 
-    const latestDate = entry.sessions[0]?.date || '—';
+    const latestDate = allTimeHistoryRows[0]?.date || '—';
+    const completedSessionsCount = allTimeHistoryRows.length;
 
     return (
       <Stack spacing="lg">
@@ -250,7 +254,8 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
               )}
               <span aria-hidden="true">·</span>
               <span>
-                {entry.sessionCount} {entry.sessionCount === 1 ? 'completed session' : 'completed sessions'}
+                {completedSessionsCount}{' '}
+                {completedSessionsCount === 1 ? 'completed session' : 'completed sessions'}
               </span>
               <span aria-hidden="true">·</span>
               <span>Last trained {latestDate}</span>
@@ -273,29 +278,29 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
             <>
               <StatCard
                 label="Weight PR"
-                value={entry.weightPR ? entry.weightPR.weight : null}
+                value={weightPR ? weightPR.weight : null}
                 unit="kg"
-                accent={entry.weightPR ? 'orange' : 'zinc'}
+                accent={weightPR ? 'orange' : 'zinc'}
                 icon={Trophy}
-                isUnavailable={!entry.weightPR}
+                isUnavailable={!weightPR}
                 unavailableLabel="No Load Logged"
                 sublabel={
-                  entry.weightPR
-                    ? `× ${entry.weightPR.reps} reps · ${entry.weightPR.date}`
+                  weightPR
+                    ? `× ${weightPR.reps} reps · ${weightPR.date}`
                     : 'Log a weighted completed set'
                 }
               />
               <StatCard
                 label="Estimated 1RM PR"
-                value={entry.e1RMPR ? Math.round(entry.e1RMPR.maxEpley * 10) / 10 : null}
+                value={e1RMPR ? Math.round(e1RMPR.maxEpley * 10) / 10 : null}
                 unit="kg"
-                accent={entry.e1RMPR ? 'indigo' : 'zinc'}
+                accent={e1RMPR ? 'indigo' : 'zinc'}
                 icon={Sparkles}
-                isUnavailable={!entry.e1RMPR}
+                isUnavailable={!e1RMPR}
                 unavailableLabel="No e1RM Logged"
                 sublabel={
-                  entry.e1RMPR
-                    ? `${entry.e1RMPR.setDetail} · ${entry.e1RMPR.date}`
+                  e1RMPR
+                    ? `${e1RMPR.setDetail} · ${e1RMPR.date}`
                     : 'Requires positive weight & reps'
                 }
               />
@@ -328,7 +333,7 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
               ) : (
                 <StatCard
                   label="Completed Sessions"
-                  value={entry.sessionCount}
+                  value={completedSessionsCount}
                   accent="zinc"
                   icon={CalendarIcon}
                   sublabel={`Last trained · ${latestDate}`}
@@ -474,14 +479,14 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
 
                     <div className="flex flex-wrap gap-1.5">
                       {row.sets.map((s, sIdx) => {
-                        const weightNum = parseFloat(s.weight) || 0;
+                        const weightNum = parseStrictWeight(s.weight, 0.0001, 5000) ?? 0;
                         const label =
                           classification.capability === 'weighted'
                             ? weightNum > 0
-                              ? `${s.weight}kg×${s.reps || '0'}`
+                              ? `${weightNum}kg×${s.reps || '0'}`
                               : `${s.reps || '0'}r`
                             : weightNum > 0 && !classification.isAssisted
-                            ? `+${s.weight}kg×${s.reps || '0'}`
+                            ? `+${weightNum}kg×${s.reps || '0'}`
                             : `${s.reps || '0'}r`;
                         return (
                           <span
@@ -610,7 +615,11 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
               <option value="all" className="bg-zinc-950 text-white">
                 All Workout Types
               </option>
-              {listModel.availableWorkoutTypes.map((wt) => (
+              {(workoutTypeFilter !== 'all' &&
+              !listModel.availableWorkoutTypes.includes(workoutTypeFilter)
+                ? [...listModel.availableWorkoutTypes, workoutTypeFilter]
+                : listModel.availableWorkoutTypes
+              ).map((wt) => (
                 <option key={wt} value={wt} className="bg-zinc-950 text-white capitalize">
                   {formatWorkoutTypeLabel(wt)}
                 </option>

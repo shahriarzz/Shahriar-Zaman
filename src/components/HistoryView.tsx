@@ -69,9 +69,12 @@ import {
   HistoryExerciseSort,
 } from '../types/tabViewState';
 import { HistoryExercisesView } from './history/HistoryExercisesView';
+import { lazyWithRetry } from './lazyWithRetry';
 
-const HistoryProgressionChart = React.lazy(() =>
-  import('./HistoryProgressionChart').then((m) => ({ default: m.HistoryProgressionChart }))
+const { Component: HistoryProgressionChart } = lazyWithRetry(
+  () => import('./HistoryProgressionChart'),
+  (m) => m.HistoryProgressionChart,
+  { devModuleUrl: '/src/components/HistoryProgressionChart.tsx' }
 );
 
 interface HistoryViewProps {
@@ -94,7 +97,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   savedState,
   onSaveState,
 }) => {
-  const { deleteLog, addLog } = useFitness();
+  const { deleteLog, addLog, loading } = useFitness();
   const {
     sortedLogs,
     workoutMap,
@@ -144,8 +147,202 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const editVerifyCheckboxId = useId();
   const shouldReduceMotion = useReducedMotion();
 
-  // Save lightweight preferences outside the view so state survives tab switches
+  const consumedInitialTargetRef = useRef<string | null>(null);
+  const justAppliedTargetRef = useRef<boolean>(false);
+  const staleSavedExerciseIdRef = useRef<string | null>(savedState?.selectedExerciseId ?? null);
+  const pendingScrollSelectorRef = useRef<string | null>(null);
+
+  const escapeCssAttrValue = (val: string) =>
+    val.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+
+  const effectiveTarget: HistoryNavigationTarget | null =
+    initialTarget ?? (initialDate ? { date: initialDate } : null);
+
+  const targetSignature = effectiveTarget
+    ? [
+        effectiveTarget.date ?? '',
+        effectiveTarget.logId ?? '',
+        effectiveTarget.exerciseDefinitionId ?? '',
+        effectiveTarget.searchQuery ?? '',
+        effectiveTarget.view ?? '',
+      ].join('|')
+    : null;
+
+  const isTargetPendingConsumption = Boolean(
+    targetSignature && consumedInitialTargetRef.current !== targetSignature
+  );
+
+  // Sync incoming navigation target (Dashboard, Calendar, Deep Links) only once resolvable
   useEffect(() => {
+    if (!effectiveTarget || !targetSignature) {
+      consumedInitialTargetRef.current = null;
+      return;
+    }
+
+    if (consumedInitialTargetRef.current === targetSignature) {
+      return;
+    }
+
+    const isLoadingData = Boolean(loading);
+
+    // Exercise-only navigation (or explicit view: 'exercises') opens the Exercises view/detail
+    const isExerciseOnlyTarget =
+      Boolean(effectiveTarget.exerciseDefinitionId) &&
+      !effectiveTarget.date &&
+      !effectiveTarget.logId;
+
+    if (effectiveTarget.view === 'exercises' || isExerciseOnlyTarget) {
+      if (effectiveTarget.exerciseDefinitionId) {
+        const resolvedMeta = index.exerciseMetaById.get(effectiveTarget.exerciseDefinitionId);
+        const resolvedId = resolvedMeta?.id || effectiveTarget.exerciseDefinitionId;
+        const hasExerciseHistory = index.exerciseIndex.has(resolvedId);
+        if (isLoadingData || (!hasExerciseHistory && sortedLogs.length === 0)) {
+          return;
+        }
+        consumedInitialTargetRef.current = targetSignature;
+        justAppliedTargetRef.current = true;
+        staleSavedExerciseIdRef.current = null;
+        setActiveView('exercises');
+        setSelectedExerciseId(resolvedId);
+        setChartMetric(null);
+      } else {
+        if (isLoadingData) return;
+        consumedInitialTargetRef.current = targetSignature;
+        justAppliedTargetRef.current = true;
+        staleSavedExerciseIdRef.current = null;
+        setActiveView('exercises');
+        setSelectedExerciseId(null);
+      }
+      if (effectiveTarget.searchQuery !== undefined) {
+        setExerciseSearch(effectiveTarget.searchQuery);
+      }
+      onClearInitialDate?.();
+      return;
+    }
+
+    if (isLoadingData) {
+      return;
+    }
+
+    let matched: SessionLog | undefined;
+    let isAmbiguousDateOnly = false;
+
+    if (effectiveTarget.logId) {
+      // Exact logId match is mandatory; never fall back to first session on the same date
+      matched = sortedLogs.find((log) => log.id === effectiveTarget.logId);
+      if (!matched) {
+        return;
+      }
+    } else if (effectiveTarget.date) {
+      if (sortedLogs.length === 0) {
+        return;
+      }
+      const dateMatches = sortedLogs.filter((log) => log.date === effectiveTarget.date);
+      if (dateMatches.length === 0) {
+        return;
+      }
+      if (effectiveTarget.exerciseDefinitionId) {
+        const exerciseMatches = dateMatches.filter((log) =>
+          Object.keys(log.sets || {}).some(
+            (k) =>
+              k === effectiveTarget.exerciseDefinitionId ||
+              index.exerciseMetaById.get(k)?.id === effectiveTarget.exerciseDefinitionId
+          )
+        );
+        if (exerciseMatches.length === 1) {
+          matched = exerciseMatches[0];
+        } else if (dateMatches.length === 1) {
+          matched = dateMatches[0];
+        } else {
+          isAmbiguousDateOnly = true;
+        }
+      } else if (dateMatches.length === 1) {
+        matched = dateMatches[0];
+      } else {
+        isAmbiguousDateOnly = true;
+      }
+    }
+
+    consumedInitialTargetRef.current = targetSignature;
+    justAppliedTargetRef.current = true;
+    setActiveView('sessions');
+    setEditingLogId(null);
+    setEditSessionState(null);
+    setEditVerified(false);
+
+    if (matched) {
+      const resolvedSearch = effectiveTarget.searchQuery ?? matched.date ?? '';
+      setSearch(resolvedSearch);
+
+      const matchingSetKey = effectiveTarget.exerciseDefinitionId
+        ? Object.keys(matched.sets || {}).find(
+            (k) =>
+              k === effectiveTarget.exerciseDefinitionId ||
+              index.exerciseMetaById.get(k)?.id === effectiveTarget.exerciseDefinitionId
+          ) || null
+        : null;
+
+      setExpandedDate(matched.id);
+      setShowAllSessions(true);
+      setSelectedExKey(matchingSetKey ? `${matched.id}_${matchingSetKey}` : null);
+
+      const safeLogId = escapeCssAttrValue(matched.id);
+      if (matchingSetKey) {
+        const safeExKey = escapeCssAttrValue(`${matched.date}_${matchingSetKey}`);
+        pendingScrollSelectorRef.current = `[data-history-log-id="${safeLogId}"] [data-history-ex-key="${safeExKey}"]`;
+      } else {
+        pendingScrollSelectorRef.current = `[data-history-log-id="${safeLogId}"]`;
+      }
+    } else if (isAmbiguousDateOnly && effectiveTarget.date) {
+      setSearch(effectiveTarget.searchQuery ?? effectiveTarget.date);
+      setExpandedDate(null);
+      setSelectedExKey(null);
+      setShowAllSessions(true);
+      pendingScrollSelectorRef.current = null;
+    } else {
+      setSearch(effectiveTarget.searchQuery ?? '');
+      setExpandedDate(null);
+      setSelectedExKey(null);
+      pendingScrollSelectorRef.current = null;
+    }
+
+    onClearInitialDate?.();
+  }, [
+    effectiveTarget,
+    targetSignature,
+    loading,
+    sortedLogs,
+    index.exerciseMetaById,
+    index.exerciseIndex,
+    onClearInitialDate,
+  ]);
+
+  // Recover stale saved selectedExerciseId cleanly to the Exercise Browser once data settles
+  useEffect(() => {
+    if (Boolean(loading) || isTargetPendingConsumption) return;
+    if (selectedExerciseId && selectedExerciseId === staleSavedExerciseIdRef.current) {
+      const entry = index.exerciseIndex.get(selectedExerciseId);
+      const hasEligible = Boolean(
+        entry?.sessions.some(
+          (s) => s.doneSetsCount > 0 && (!effectiveTodayStr || !s.date || s.date <= effectiveTodayStr)
+        )
+      );
+      staleSavedExerciseIdRef.current = null;
+      if (!hasEligible) {
+        justAppliedTargetRef.current = true;
+        setSelectedExerciseId(null);
+        setChartMetric(null);
+      }
+    }
+  }, [loading, isTargetPendingConsumption, selectedExerciseId, index.exerciseIndex, effectiveTodayStr]);
+
+  // Save lightweight preferences outside the view so state survives tab switches
+  // Guarded so mount-time save never overwrites a pending or freshly applied navigation target
+  useEffect(() => {
+    if (isTargetPendingConsumption || justAppliedTargetRef.current) {
+      justAppliedTargetRef.current = false;
+      return;
+    }
     onSaveState?.({
       search,
       expandedDate,
@@ -164,6 +361,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       exerciseSort,
     });
   }, [
+    isTargetPendingConsumption,
     search,
     expandedDate,
     selectedExKey,
@@ -182,120 +380,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     onSaveState,
   ]);
 
-  const consumedInitialTargetRef = useRef<string | null>(null);
-  const pendingScrollSelectorRef = useRef<string | null>(null);
-
-  const effectiveTarget: HistoryNavigationTarget | null =
-    initialTarget ?? (initialDate ? { date: initialDate } : null);
-
-  // Sync incoming navigation target (Dashboard, Calendar, Deep Links) once on arrival
-  useEffect(() => {
-    if (!effectiveTarget) {
-      consumedInitialTargetRef.current = null;
-      return;
-    }
-
-    const signature = [
-      effectiveTarget.date ?? '',
-      effectiveTarget.logId ?? '',
-      effectiveTarget.exerciseDefinitionId ?? '',
-      effectiveTarget.searchQuery ?? '',
-      effectiveTarget.view ?? '',
-    ].join('|');
-
-    if (consumedInitialTargetRef.current === signature) {
-      return;
-    }
-    consumedInitialTargetRef.current = signature;
-
-    // Exercise-only navigation (or explicit view: 'exercises') opens the Exercises view/detail
-    const isExerciseOnlyTarget =
-      Boolean(effectiveTarget.exerciseDefinitionId) &&
-      !effectiveTarget.date &&
-      !effectiveTarget.logId;
-
-    if (effectiveTarget.view === 'exercises' || isExerciseOnlyTarget) {
-      setActiveView('exercises');
-      if (effectiveTarget.exerciseDefinitionId) {
-        const resolvedId =
-          index.exerciseMetaById.get(effectiveTarget.exerciseDefinitionId)?.id ||
-          effectiveTarget.exerciseDefinitionId;
-        setSelectedExerciseId(resolvedId);
-        setChartMetric(null);
-      } else {
-        setSelectedExerciseId(null);
-      }
-      if (effectiveTarget.searchQuery !== undefined) {
-        setExerciseSearch(effectiveTarget.searchQuery);
-      }
-      onClearInitialDate?.();
-      return;
-    }
-
-    setActiveView('sessions');
-
-    const matched =
-      (effectiveTarget.logId
-        ? sortedLogs.find((log) => log.id === effectiveTarget.logId)
-        : undefined) ||
-      (effectiveTarget.date && effectiveTarget.exerciseDefinitionId
-        ? sortedLogs.find(
-            (log) => log.date === effectiveTarget.date && Boolean(log.sets?.[effectiveTarget.exerciseDefinitionId!])
-          )
-        : undefined) ||
-      (effectiveTarget.date ? sortedLogs.find((log) => log.date === effectiveTarget.date) : undefined);
-
-    const resolvedSearch =
-      effectiveTarget.searchQuery ?? matched?.date ?? effectiveTarget.date ?? effectiveTarget.logId ?? '';
-    setSearch(resolvedSearch);
-
-    const matchingSetKey =
-      matched && effectiveTarget.exerciseDefinitionId
-        ? Object.keys(matched.sets || {}).find(
-            (k) =>
-              k === effectiveTarget.exerciseDefinitionId ||
-              index.exerciseMetaById.get(k)?.id === effectiveTarget.exerciseDefinitionId
-          ) || effectiveTarget.exerciseDefinitionId
-        : null;
-
-    const resolvedExpandedId = matched ? matched.id : effectiveTarget.logId ?? effectiveTarget.date ?? null;
-    setExpandedDate(resolvedExpandedId);
-    if (resolvedExpandedId) {
-      setShowAllSessions(true);
-    }
-
-    const resolvedExKey = matched && matchingSetKey ? `${matched.id}_${matchingSetKey}` : null;
-    setSelectedExKey(resolvedExKey);
-
-    if (matched && matchingSetKey) {
-      pendingScrollSelectorRef.current = `[data-history-log-id="${matched.id}"] [data-history-ex-key="${matched.date}_${matchingSetKey}"]`;
-    } else if (resolvedExpandedId) {
-      pendingScrollSelectorRef.current = `[data-history-log-id="${resolvedExpandedId}"]`;
-    }
-
-    onClearInitialDate?.();
-  }, [effectiveTarget, sortedLogs, index.exerciseMetaById, onClearInitialDate]);
-
-  useEffect(() => {
-    if (activeView !== 'sessions') return;
-    const selector = pendingScrollSelectorRef.current;
-    if (!selector || typeof window === 'undefined') return;
-    const rafId = requestAnimationFrame(() => {
-      const targetEl = document.querySelector(selector) as HTMLElement | null;
-      if (targetEl && typeof targetEl.getBoundingClientRect === 'function') {
-        const rect = targetEl.getBoundingClientRect();
-        const y = Math.max(0, Math.round(rect.top + window.scrollY - 76));
-        window.scrollTo({ top: y, behavior: shouldReduceMotion ? 'auto' : 'smooth' });
-      }
-      pendingScrollSelectorRef.current = null;
-    });
-    return () => cancelAnimationFrame(rafId);
-  }, [activeView, expandedDate, selectedExKey, shouldReduceMotion]);
-
-  // Partition PR events with strict logId attribution (legacy fallback only for single-session dates)
+  // Partition PR events with strict logId attribution and non-future cutoff
   const partitionedPRs = React.useMemo(
-    () => partitionSessionPREvents(prEvents || [], sortedLogs),
-    [prEvents, sortedLogs]
+    () => partitionSessionPREvents(prEvents || [], sortedLogs, effectiveTodayStr),
+    [prEvents, sortedLogs, effectiveTodayStr]
   );
 
   // Filter day sessions based on search
@@ -329,10 +417,29 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     return filteredSessions.slice(0, 2);
   }, [filteredSessions, isSearchingSessions, showAllSessions]);
 
+  useEffect(() => {
+    if (activeView !== 'sessions') return;
+    const selector = pendingScrollSelectorRef.current;
+    if (!selector || typeof window === 'undefined') return;
+    const rafId = requestAnimationFrame(() => {
+      const targetEl = document.querySelector(selector) as HTMLElement | null;
+      if (targetEl) {
+        if (typeof targetEl.getBoundingClientRect === 'function' && typeof window.scrollTo === 'function') {
+          const rect = targetEl.getBoundingClientRect();
+          const y = Math.max(0, Math.round(rect.top + window.scrollY - 76));
+          window.scrollTo({ top: y, behavior: shouldReduceMotion ? 'auto' : 'smooth' });
+        }
+        pendingScrollSelectorRef.current = null;
+      }
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [activeView, expandedDate, selectedExKey, visibleSessions.length, shouldReduceMotion]);
+
   const clearFilter = () => {
     setSearch('');
     setExpandedDate(null);
     setSelectedExKey(null);
+    pendingScrollSelectorRef.current = null;
     onClearInitialDate?.();
   };
 
@@ -349,12 +456,18 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     date: string,
     exerciseDefinitionId: string
   ) => {
-    const matched = sortedLogs.find((l) => l.id === logId) || sortedLogs.find((l) => l.date === date);
+    const matched = logId
+      ? sortedLogs.find((l) => l.id === logId)
+      : (() => {
+          const sameDate = date ? sortedLogs.filter((l) => l.date === date) : [];
+          return sameDate.length === 1 ? sameDate[0] : undefined;
+        })();
+
     const matchingSetKey = matched
       ? Object.keys(matched.sets || {}).find(
           (k) => k === exerciseDefinitionId || index.exerciseMetaById.get(k)?.id === exerciseDefinitionId
-        ) || exerciseDefinitionId
-      : exerciseDefinitionId;
+        ) || null
+      : null;
 
     setActiveView('sessions');
     setSearch('');
@@ -362,15 +475,22 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     setEditingLogId(null);
     setEditSessionState(null);
     setEditVerified(false);
+    onClearInitialDate?.();
 
     if (matched) {
       setExpandedDate(matched.id);
-      setSelectedExKey(`${matched.id}_${matchingSetKey}`);
-      pendingScrollSelectorRef.current = `[data-history-log-id="${matched.id}"] [data-history-ex-key="${matched.date}_${matchingSetKey}"]`;
+      setSelectedExKey(matchingSetKey ? `${matched.id}_${matchingSetKey}` : null);
+      const safeLogId = escapeCssAttrValue(matched.id);
+      if (matchingSetKey) {
+        const safeExKey = escapeCssAttrValue(`${matched.date}_${matchingSetKey}`);
+        pendingScrollSelectorRef.current = `[data-history-log-id="${safeLogId}"] [data-history-ex-key="${safeExKey}"]`;
+      } else {
+        pendingScrollSelectorRef.current = `[data-history-log-id="${safeLogId}"]`;
+      }
     } else {
-      setExpandedDate(logId);
-      setSelectedExKey(`${logId}_${matchingSetKey}`);
-      pendingScrollSelectorRef.current = `[data-history-log-id="${logId}"]`;
+      setExpandedDate(null);
+      setSelectedExKey(null);
+      pendingScrollSelectorRef.current = null;
     }
   };
 
@@ -471,6 +591,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           value={activeView}
           onChange={(val) => {
             haptics.selection();
+            if (isTargetPendingConsumption && !loading) {
+              onClearInitialDate?.();
+            }
             setActiveView(val);
           }}
           accent="orange"
@@ -680,26 +803,20 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                           volumeTrendDir = currentVolume > 0 ? 'positive' : 'neutral';
                         }
 
-                        const currentMonthPRs = (prEvents || []).filter(
-                          e => e.monthKey === selectedReport.monthKey && (!effectiveTodayStr || !e.date || e.date <= effectiveTodayStr)
-                        );
-                        const prevMonthPRs = prevReport
-                          ? (prEvents || []).filter(
-                              e => e.monthKey === prevMonthKey && (!effectiveTodayStr || !e.date || e.date <= effectiveTodayStr)
-                            )
-                          : [];
+                        const currentMonthPRCount = selectedReport.prCount;
+                        const prevMonthPRCount = prevReport ? prevReport.prCount : 0;
                         let prTrendText = 'First recorded month';
                         let prTrendDir: 'positive' | 'negative' | 'neutral' = 'neutral';
                         let prSublabel: string | undefined = undefined;
 
                         if (prevReport) {
-                          const prDiff = currentMonthPRs.length - prevMonthPRs.length;
+                          const prDiff = currentMonthPRCount - prevMonthPRCount;
                           prTrendText = prDiff > 0 ? `+${prDiff} vs prev month` : prDiff < 0 ? `${prDiff} vs prev month` : `Equal vs prev month`;
                           prTrendDir = prDiff > 0 ? 'positive' : prDiff < 0 ? 'negative' : 'neutral';
-                          prSublabel = `${prevMonthPRs.length} in ${prevReport.monthName.split(' ')[0]}`;
+                          prSublabel = `${prevMonthPRCount} in ${prevReport.monthName.split(' ')[0]}`;
                         } else if (hasEarlierHistory) {
-                          prTrendText = currentMonthPRs.length > 0 ? `+${currentMonthPRs.length} vs prev month` : `Equal vs prev month`;
-                          prTrendDir = currentMonthPRs.length > 0 ? 'positive' : 'neutral';
+                          prTrendText = currentMonthPRCount > 0 ? `+${currentMonthPRCount} vs prev month` : `Equal vs prev month`;
+                          prTrendDir = currentMonthPRCount > 0 ? 'positive' : 'neutral';
                           prSublabel = `0 in ${prevMonthName.split(' ')[0]}`;
                         }
 
@@ -771,8 +888,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                               />
                               <StatCard
                                 label="PRs"
-                                value={currentMonthPRs.length}
-                                accent={currentMonthPRs.length > 0 ? "orange" : "zinc"}
+                                value={currentMonthPRCount}
+                                accent={currentMonthPRCount > 0 ? "orange" : "zinc"}
                                 icon={Trophy}
                                 trend={prTrendText}
                                 trendDirection={prTrendDir}

@@ -8,6 +8,7 @@ import { TYPOGRAPHY, SURFACE, BORDER, RADIUS } from '../../styles/tokens';
 import { cn } from '../../lib/utils';
 
 import { isStorageUnavailableError } from '../../lib/safeStorage';
+import { isModuleLoadError } from '../../lib/dynamicImport';
 
 export interface ErrorFallbackProps {
   error: Error | null;
@@ -16,6 +17,7 @@ export interface ErrorFallbackProps {
 
 export const ErrorFallback: React.FC<ErrorFallbackProps> = ({ error, onReset }) => {
   const isStorageBlocked = isStorageUnavailableError(error);
+  const isModuleFailure = !isStorageBlocked && isModuleLoadError(error);
 
   useEffect(() => {
     if (Capacitor.isNativePlatform()) {
@@ -36,14 +38,24 @@ export const ErrorFallback: React.FC<ErrorFallbackProps> = ({ error, onReset }) 
           </div>
           <div className="space-y-1">
             <span className={cn(TYPOGRAPHY.eyebrow, "text-red-400")}>
-              {isStorageBlocked ? 'Storage Access Blocked' : 'Protocol Halt'}
+              {isStorageBlocked
+                ? 'Storage Access Blocked'
+                : isModuleFailure
+                ? 'Module Refresh Needed'
+                : 'Protocol Halt'}
             </span>
             <h2 className={cn(TYPOGRAPHY.titleSubsection, "text-white")}>
-              {isStorageBlocked ? 'Browser Storage Unavailable' : 'Runtime Exception Caught'}
+              {isStorageBlocked
+                ? 'Browser Storage Unavailable'
+                : isModuleFailure
+                ? 'Unable to Load View'
+                : 'Runtime Exception Caught'}
             </h2>
             <p className={cn(TYPOGRAPHY.body, "text-zinc-400 text-xs")}>
               {isStorageBlocked
                 ? 'GainLog cannot read or persist local browser storage in this browser context. Your existing data (if any) was not overwritten.'
+                : isModuleFailure
+                ? 'GainLog could not load a required view module after a temporary connection issue or app update. Your workout logs and active session remain safely preserved.'
                 : 'GainLog encountered an unexpected error while executing the current application state.'}
             </p>
           </div>
@@ -111,10 +123,10 @@ export const ErrorFallback: React.FC<ErrorFallbackProps> = ({ error, onReset }) 
             size="md"
             icon={<RotateCcw size={14} />}
             onClick={() => {
-              if (onReset) {
-                onReset();
-              } else {
+              if (isModuleFailure || !onReset) {
                 window.location.reload();
+              } else {
+                onReset();
               }
             }}
           >

@@ -96,6 +96,7 @@ export interface PartitionedPREvents {
   byLogId: Map<string, PREvent[]>;
   unambiguousLegacyByDate: Map<string, PREvent[]>;
   eligibleCompletedDatesCount: Map<string, number>;
+  cutoffToday?: string;
 }
 
 export interface HistoryExerciseListFilters {
@@ -177,6 +178,8 @@ export interface ExerciseDetailModel {
   activeMetricConfig: HistoryMetricConfig;
   chartPoints: ExerciseChartPoint[];
   allTimeHistoryRows: ExerciseDetailHistoryRow[];
+  weightPR: WeightPRRecord | null;
+  e1RMPR: E1RMPRRecord | null;
   bestRepPerformance: {
     reps: number;
     date: string;
@@ -325,21 +328,34 @@ export function compileMonthlySummaries({
   return Object.values(summaries).sort((a, b) => b.monthKey.localeCompare(a.monthKey));
 }
 
+function buildLogByIdMap(logs: SessionLog[] | undefined): Map<string, SessionLog> {
+  const logById = new Map<string, SessionLog>();
+  for (const log of logs || []) {
+    if (log.id) {
+      logById.set(log.id, log);
+    }
+  }
+  return logById;
+}
+
 /**
  * Partitions PR events deterministically so each session receives only PRs belonging to
  * its exact `logId`. Legacy PR events lacking `logId` match by `date` strictly when
- * that date has exactly one eligible completed session.
+ * that date has exactly one eligible non-future completed session.
  */
 export function partitionSessionPREvents(
   prEvents: PREvent[],
-  logs: SessionLog[]
+  logs: SessionLog[],
+  todayStr?: string
 ): PartitionedPREvents {
+  const cutoffToday = todayStr ? resolveTodayCutoff(todayStr) : undefined;
   const byLogId = new Map<string, PREvent[]>();
   const unambiguousLegacyByDate = new Map<string, PREvent[]>();
   const eligibleCompletedDatesCount = new Map<string, number>();
 
   for (const log of logs || []) {
     if (!isCompletedSession(log) || !log.date) continue;
+    if (cutoffToday && log.date > cutoffToday) continue;
     eligibleCompletedDatesCount.set(
       log.date,
       (eligibleCompletedDatesCount.get(log.date) || 0) + 1
@@ -347,14 +363,25 @@ export function partitionSessionPREvents(
   }
 
   for (const pr of prEvents || []) {
+    if (cutoffToday && pr.date && pr.date > cutoffToday) continue;
     if (pr.logId) {
       const list = byLogId.get(pr.logId);
-      if (list) list.push(pr);
-      else byLogId.set(pr.logId, [pr]);
+      if (list) {
+        if (!pr.id || !list.some((existing) => existing.id === pr.id)) {
+          list.push(pr);
+        }
+      } else {
+        byLogId.set(pr.logId, [pr]);
+      }
     } else if (pr.date && eligibleCompletedDatesCount.get(pr.date) === 1) {
       const list = unambiguousLegacyByDate.get(pr.date);
-      if (list) list.push(pr);
-      else unambiguousLegacyByDate.set(pr.date, [pr]);
+      if (list) {
+        if (!pr.id || !list.some((existing) => existing.id === pr.id)) {
+          list.push(pr);
+        }
+      } else {
+        unambiguousLegacyByDate.set(pr.date, [pr]);
+      }
     }
   }
 
@@ -362,19 +389,46 @@ export function partitionSessionPREvents(
     byLogId,
     unambiguousLegacyByDate,
     eligibleCompletedDatesCount,
+    cutoffToday,
   };
 }
 
 export function getSessionPREvents(
   partitioned: PartitionedPREvents,
-  session: SessionLog
+  session: Pick<SessionLog, 'id' | 'date' | 'complete'>
 ): PREvent[] {
   if (!isCompletedSession(session)) return [];
+  if (partitioned.cutoffToday && session.date && session.date > partitioned.cutoffToday) {
+    return [];
+  }
   const exact = session.id ? (partitioned.byLogId.get(session.id) || []) : [];
   const legacy = session.date ? (partitioned.unambiguousLegacyByDate.get(session.date) || []) : [];
   if (exact.length === 0) return legacy;
   if (legacy.length === 0) return exact;
-  return [...exact, ...legacy];
+
+  const seenIds = new Set<string>();
+  const exactExerciseIds = new Set<string>();
+  const merged: PREvent[] = [];
+
+  for (const pr of exact) {
+    if (pr.id) {
+      if (seenIds.has(pr.id)) continue;
+      seenIds.add(pr.id);
+    }
+    if (pr.exerciseDefinitionId) {
+      exactExerciseIds.add(pr.exerciseDefinitionId);
+    }
+    merged.push(pr);
+  }
+
+  for (const pr of legacy) {
+    if (pr.id && seenIds.has(pr.id)) continue;
+    if (pr.exerciseDefinitionId && exactExerciseIds.has(pr.exerciseDefinitionId)) continue;
+    if (pr.id) seenIds.add(pr.id);
+    merged.push(pr);
+  }
+
+  return merged;
 }
 
 const EXTERNAL_LOAD_EQUIPMENT_RE = /\b(barbell|dumbbell|dumbbells|db|cable|kettlebell|smith|ez[- ]?bar|trap[- ]?bar|plate)\b/i;
@@ -390,12 +444,13 @@ const ASSISTED_RE = /\bassisted\b/i;
  */
 export function classifyExerciseCapability(
   meta: Pick<ResolvedExerciseMeta, 'name' | 'equipment' | 'tags'>,
-  entry?: ExerciseIndexEntry | null
+  entry?: ExerciseIndexEntry | null,
+  todayStr?: string
 ): ExerciseLoadClassification {
   const name = meta.name || '';
   const equipment = meta.equipment || '';
   const tags = meta.tags || [];
-  const tagsJoined = tags.join(' ');
+  const cutoffToday = todayStr ? resolveTodayCutoff(todayStr) : null;
 
   const isAssisted =
     ASSISTED_RE.test(name) ||
@@ -426,6 +481,8 @@ export function classifyExerciseCapability(
   let hasMeaningfulAddedLoad = false;
   if (capability === 'bodyweight_assisted' && !isAssisted && entry) {
     for (const s of entry.sessions) {
+      if (s.doneSetsCount <= 0) continue;
+      if (cutoffToday && s.date && s.date > cutoffToday) continue;
       for (const set of s.sets) {
         if (!set.done) continue;
         if (parseStrictWeight(set.weight, 0.0001, 5000) !== null) {
@@ -435,13 +492,6 @@ export function classifyExerciseCapability(
       }
       if (hasMeaningfulAddedLoad) break;
     }
-  } else if (
-    capability === 'bodyweight_assisted' &&
-    !isAssisted &&
-    /\bweighted\b/i.test(`${name} ${tagsJoined}`)
-  ) {
-    // Even if weighted in name, require actual logged positive added load to show maxAddedLoad
-    hasMeaningfulAddedLoad = false;
   }
 
   return {
@@ -589,14 +639,11 @@ export function selectHistoryExerciseListModel({
   todayStr?: string;
 }): HistoryExerciseListModel {
   const cutoffToday = resolveTodayCutoff(todayStr ?? index.referenceTodayStr);
+  const indexCutoff = index.referenceTodayStr ? resolveTodayCutoff(index.referenceTodayStr) : cutoffToday;
+  const usesCustomCutoff = cutoffToday !== indexCutoff;
   const range90 = getRollingDateRange(cutoffToday, 90);
 
-  const logById = new Map<string, SessionLog>();
-  for (const log of index.sortedLogsDescending || []) {
-    if (log.id) {
-      logById.set(log.id, log);
-    }
-  }
+  const logById = buildLogByIdMap(index.sortedLogsDescending);
 
   const allItems: HistoryExerciseListItem[] = [];
   const musclesSet = new Set<MuscleCategory>();
@@ -609,17 +656,21 @@ export function selectHistoryExerciseListModel({
     if (eligibleSessions.length === 0) return;
 
     const latestCompleted = eligibleSessions[0];
-    const classification = classifyExerciseCapability(entry.resolvedExercise, entry);
+    const classification = classifyExerciseCapability(entry.resolvedExercise, entry, cutoffToday);
 
     const recent90LogIds = new Set<string>();
     const exWorkoutTypes = new Set<string>();
     let bestRepPerformance: HistoryExerciseListItem['bestRepPerformance'] = null;
+    let weightPR: WeightPRRecord | null =
+      !usesCustomCutoff && classification.capability === 'weighted' ? entry.weightPR : null;
+    let e1RMPR: E1RMPRRecord | null =
+      !usesCustomCutoff && classification.capability === 'weighted' ? entry.e1RMPR : null;
 
-    // Inspect oldest -> newest so ties on peak reps preserve earliest achievement date deterministically
+    // Inspect oldest -> newest so ties preserve deterministic achievement ordering
     for (let i = eligibleSessions.length - 1; i >= 0; i--) {
       const session = eligibleSessions[i];
       if (session.date && session.date >= range90.start && session.date <= range90.end) {
-        recent90LogIds.add(session.logId);
+        recent90LogIds.add(session.logId || `${session.date}_${i}`);
       }
       const parentLog = logById.get(session.logId);
       const wo = parentLog?.workoutId ? workoutMap.get(parentLog.workoutId) : undefined;
@@ -639,6 +690,44 @@ export function selectHistoryExerciseListModel({
           setDetail: `${repSummary.bestSetReps} reps`,
         };
       }
+
+      if (usesCustomCutoff && classification.capability === 'weighted') {
+        for (const s of session.sets) {
+          if (!s.done) continue;
+          const w = parseStrictWeight(s.weight, 0.0001, 5000);
+          if (w === null) continue;
+          const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
+
+          if (!weightPR || w > weightPR.weight || (w === weightPR.weight && r > weightPR.reps)) {
+            weightPR = {
+              exerciseDefinitionId: entry.exerciseDefinitionId,
+              exerciseName: entry.name,
+              weight: w,
+              reps: r,
+              date: session.date,
+              logId: session.logId,
+              category: entry.category,
+            };
+          }
+
+          if (r > 0) {
+            const epley = calculateE1RM(w, r);
+            if (!e1RMPR || epley > e1RMPR.maxEpley) {
+              e1RMPR = {
+                exerciseDefinitionId: entry.exerciseDefinitionId,
+                exerciseName: entry.name,
+                maxEpley: epley,
+                weight: w,
+                reps: r,
+                date: session.date,
+                logId: session.logId,
+                setDetail: `${w}kg × ${r} reps`,
+                category: entry.category,
+              };
+            }
+          }
+        }
+      }
     }
 
     musclesSet.add(entry.category);
@@ -655,8 +744,8 @@ export function selectHistoryExerciseListModel({
       latestPerformanceLabel: formatLatestPerformanceSummary(latestCompleted, classification),
       classification,
       historicalWorkoutTypes: Array.from(exWorkoutTypes),
-      weightPR: classification.capability === 'weighted' ? entry.weightPR : null,
-      e1RMPR: classification.capability === 'weighted' ? entry.e1RMPR : null,
+      weightPR,
+      e1RMPR,
       bestRepPerformance,
     });
   });
@@ -852,7 +941,7 @@ export function selectExerciseDetailModel({
   );
   if (eligibleNewestFirst.length === 0) return null;
 
-  const classification = classifyExerciseCapability(entry.resolvedExercise, entry);
+  const classification = classifyExerciseCapability(entry.resolvedExercise, entry, cutoffToday);
   const availableMetrics = getAvailableMetricsForExercise(classification);
   const fallbackMetric = getDefaultMetricForExercise(classification);
   const activeMetric =
@@ -861,43 +950,33 @@ export function selectExerciseDetailModel({
       : fallbackMetric;
   const activeMetricConfig = HISTORY_METRIC_CONFIGS[activeMetric];
 
-  const logById = new Map<string, SessionLog>();
-  for (const log of index.sortedLogsDescending || []) {
-    if (log.id) {
-      logById.set(log.id, log);
-    }
-  }
-
-  const completedDatesCount = new Map<string, number>();
-  for (const log of index.sortedLogsDescending || []) {
-    if (!isCompletedSession(log) || !log.date || log.date > cutoffToday) continue;
-    completedDatesCount.set(log.date, (completedDatesCount.get(log.date) || 0) + 1);
-  }
-
+  const logById = buildLogByIdMap(index.sortedLogsDescending);
   const exercisePREvents = (prEvents || []).filter(
-    (pr) =>
-      pr.exerciseDefinitionId === entry.exerciseDefinitionId &&
-      (!pr.date || pr.date <= cutoffToday)
+    (pr) => pr.exerciseDefinitionId === entry.exerciseDefinitionId
+  );
+  const partitionedExercisePRs = partitionSessionPREvents(
+    exercisePREvents,
+    index.sortedLogsDescending || [],
+    cutoffToday
   );
 
-  const prEventsByLogId = new Map<string, PREvent[]>();
-  const legacyPRByDate = new Map<string, PREvent[]>();
-  for (const pr of exercisePREvents) {
-    if (pr.logId) {
-      const list = prEventsByLogId.get(pr.logId);
-      if (list) list.push(pr);
-      else prEventsByLogId.set(pr.logId, [pr]);
-    } else if (pr.date && completedDatesCount.get(pr.date) === 1) {
-      const list = legacyPRByDate.get(pr.date);
-      if (list) list.push(pr);
-      else legacyPRByDate.set(pr.date, [pr]);
-    }
-  }
+  const rangeWindow =
+    range === '30d'
+      ? getRollingDateRange(cutoffToday, 30)
+      : range === '90d'
+      ? getRollingDateRange(cutoffToday, 90)
+      : null;
 
+  let weightPR: WeightPRRecord | null = null;
+  let e1RMPR: E1RMPRRecord | null = null;
   let bestRepPerformance: ExerciseDetailModel['bestRepPerformance'] = null;
   let bestAddedLoadPerformance: ExerciseDetailModel['bestAddedLoadPerformance'] = null;
+  const rowsOldestFirst: ExerciseDetailHistoryRow[] = [];
+  const chartPoints: ExerciseChartPoint[] = [];
 
-  const allTimeHistoryRows: ExerciseDetailHistoryRow[] = eligibleNewestFirst.map((session) => {
+  // Single chronological pass (oldest -> newest): ties preserve earliest date, chart points are already ordered
+  for (let i = eligibleNewestFirst.length - 1; i >= 0; i--) {
+    const session = eligibleNewestFirst[i];
     const parentLog = logById.get(session.logId);
     const wo = parentLog?.workoutId ? workoutMap.get(parentLog.workoutId) : undefined;
     const workoutName = wo?.name || 'Custom Protocol';
@@ -910,10 +989,91 @@ export function selectExerciseDetailModel({
       classification
     );
 
-    const matchedPRs = [
-      ...(prEventsByLogId.get(session.logId) || []),
-      ...(legacyPRByDate.get(session.date) || []),
-    ];
+    if (
+      repSummary.bestSetReps > 0 &&
+      (!bestRepPerformance || repSummary.bestSetReps > bestRepPerformance.reps)
+    ) {
+      bestRepPerformance = {
+        reps: repSummary.bestSetReps,
+        date: session.date,
+        logId: session.logId,
+        setDetail: `${repSummary.bestSetReps} reps`,
+      };
+    }
+
+    if (classification.capability === 'weighted') {
+      for (const s of session.sets) {
+        if (!s.done) continue;
+        const w = parseStrictWeight(s.weight, 0.0001, 5000);
+        if (w === null) continue;
+        const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
+
+        if (!weightPR || w > weightPR.weight || (w === weightPR.weight && r > weightPR.reps)) {
+          weightPR = {
+            exerciseDefinitionId: entry.exerciseDefinitionId,
+            exerciseName: entry.name,
+            weight: w,
+            reps: r,
+            date: session.date,
+            logId: session.logId,
+            category: entry.category,
+          };
+        }
+
+        if (r > 0) {
+          const epley = calculateE1RM(w, r);
+          if (!e1RMPR || epley > e1RMPR.maxEpley) {
+            e1RMPR = {
+              exerciseDefinitionId: entry.exerciseDefinitionId,
+              exerciseName: entry.name,
+              maxEpley: epley,
+              weight: w,
+              reps: r,
+              date: session.date,
+              logId: session.logId,
+              setDetail: `${w}kg × ${r} reps`,
+              category: entry.category,
+            };
+          }
+        }
+      }
+    } else if (
+      classification.hasMeaningfulAddedLoad &&
+      !classification.isAssisted &&
+      repSummary.bestAddedLoad > 0
+    ) {
+      let repsAtBest = 0;
+      for (const s of session.sets) {
+        if (!s.done) continue;
+        const w = parseStrictWeight(s.weight, 0.0001, 5000) ?? 0;
+        const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
+        if (w === repSummary.bestAddedLoad && r > repsAtBest) {
+          repsAtBest = r;
+        }
+      }
+      if (
+        !bestAddedLoadPerformance ||
+        repSummary.bestAddedLoad > bestAddedLoadPerformance.weight ||
+        (repSummary.bestAddedLoad === bestAddedLoadPerformance.weight &&
+          repsAtBest > bestAddedLoadPerformance.reps)
+      ) {
+        bestAddedLoadPerformance = {
+          weight: repSummary.bestAddedLoad,
+          reps: repsAtBest,
+          date: session.date,
+          logId: session.logId,
+          setDetail:
+            repsAtBest > 0
+              ? `+${repSummary.bestAddedLoad}kg × ${repsAtBest} reps`
+              : `+${repSummary.bestAddedLoad}kg`,
+        };
+      }
+    }
+
+    const matchedPRs = getSessionPREvents(
+      partitionedExercisePRs,
+      parentLog ?? { id: session.logId, date: session.date, complete: true }
+    );
 
     let prBadgeLabel: string | null = null;
     if (classification.capability === 'weighted' && matchedPRs.length > 0) {
@@ -924,10 +1084,14 @@ export function selectExerciseDetailModel({
       else if (hasE1RM) prBadgeLabel = 'e1RM PR';
     }
 
-    return {
+    const displayDate = formatDisplayDateShort(session.date);
+    const bestSetDetail =
+      metricDetail || repSummary.bestRepsSetDetail || `${session.doneSetsCount} sets`;
+
+    const row: ExerciseDetailHistoryRow = {
       logId: session.logId,
       date: session.date,
-      displayDate: formatDisplayDateShort(session.date),
+      displayDate,
       workoutId: parentLog?.workoutId || '',
       workoutName,
       workoutType,
@@ -939,88 +1103,30 @@ export function selectExerciseDetailModel({
       bestSetReps: repSummary.bestSetReps,
       totalReps: repSummary.totalReps,
       bestAddedLoad: repSummary.bestAddedLoad,
-      bestSetDetail: metricDetail || repSummary.bestRepsSetDetail || `${session.doneSetsCount} sets`,
+      bestSetDetail,
       metricValue,
       hasPR: Boolean(prBadgeLabel),
       prBadgeLabel,
     };
-  });
+    rowsOldestFirst.push(row);
 
-  // Track best rep & added-load records chronologically (oldest -> newest so ties keep earliest date)
-  for (let i = eligibleNewestFirst.length - 1; i >= 0; i--) {
-    const session = eligibleNewestFirst[i];
-    const summary = summarizeSessionRepsAndLoad(session.sets);
     if (
-      summary.bestSetReps > 0 &&
-      (!bestRepPerformance || summary.bestSetReps > bestRepPerformance.reps)
+      metricValue !== null &&
+      (!rangeWindow || (session.date >= rangeWindow.start && session.date <= rangeWindow.end))
     ) {
-      bestRepPerformance = {
-        reps: summary.bestSetReps,
-        date: session.date,
+      chartPoints.push({
+        pointKey: session.logId || `${session.date}_${i}`,
         logId: session.logId,
-        setDetail: `${summary.bestSetReps} reps`,
-      };
+        date: session.date,
+        displayDate,
+        value: metricValue,
+        unit: activeMetricConfig.unit,
+        metricLabel: activeMetricConfig.shortLabel,
+        setDetail: bestSetDetail,
+        workoutName,
+        workoutType,
+      });
     }
-
-    if (
-      classification.hasMeaningfulAddedLoad &&
-      !classification.isAssisted &&
-      summary.bestAddedLoad > 0
-    ) {
-      let repsAtBest = 0;
-      for (const s of session.sets) {
-        if (!s.done) continue;
-        const w = parseStrictWeight(s.weight, 0.0001, 5000) ?? 0;
-        const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
-        if (w === summary.bestAddedLoad && r > repsAtBest) {
-          repsAtBest = r;
-        }
-      }
-      if (
-        !bestAddedLoadPerformance ||
-        summary.bestAddedLoad > bestAddedLoadPerformance.weight ||
-        (summary.bestAddedLoad === bestAddedLoadPerformance.weight &&
-          repsAtBest > bestAddedLoadPerformance.reps)
-      ) {
-        bestAddedLoadPerformance = {
-          weight: summary.bestAddedLoad,
-          reps: repsAtBest,
-          date: session.date,
-          logId: session.logId,
-          setDetail: repsAtBest > 0 ? `+${summary.bestAddedLoad}kg × ${repsAtBest} reps` : `+${summary.bestAddedLoad}kg`,
-        };
-      }
-    }
-  }
-
-  // Build chronological chart points (oldest -> newest) scoped to chart range
-  const rangeWindow =
-    range === '30d'
-      ? getRollingDateRange(cutoffToday, 30)
-      : range === '90d'
-      ? getRollingDateRange(cutoffToday, 90)
-      : null;
-
-  const chartPoints: ExerciseChartPoint[] = [];
-  for (let i = allTimeHistoryRows.length - 1; i >= 0; i--) {
-    const row = allTimeHistoryRows[i];
-    if (row.metricValue === null) continue;
-    if (rangeWindow && (row.date < rangeWindow.start || row.date > rangeWindow.end)) {
-      continue;
-    }
-
-    chartPoints.push({
-      pointKey: row.logId || `${row.date}_${i}`,
-      logId: row.logId,
-      date: row.date,
-      displayDate: row.displayDate,
-      value: row.metricValue,
-      unit: activeMetricConfig.unit,
-      metricLabel: activeMetricConfig.shortLabel,
-      setDetail: row.bestSetDetail,
-      workoutName: row.workoutName,
-      workoutType: row.workoutType,
-    });
   }
 
   return {
@@ -1030,7 +1136,9 @@ export function selectExerciseDetailModel({
     activeMetric,
     activeMetricConfig,
     chartPoints,
-    allTimeHistoryRows,
+    allTimeHistoryRows: rowsOldestFirst.reverse(),
+    weightPR,
+    e1RMPR,
     bestRepPerformance,
     bestAddedLoadPerformance,
   };

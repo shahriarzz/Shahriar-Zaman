@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import { Capacitor, PluginListenerHandle } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
 import { SplashScreen } from '@capacitor/splash-screen';
@@ -11,6 +11,7 @@ import { Layout, ActiveTab } from './components/Layout';
 import { Dashboard } from './components/Dashboard';
 import { ToastContainer } from './components/ui';
 import { CANVAS_HEX } from './styles/tokens';
+import { lazyWithRetry } from './components/lazyWithRetry';
 import {
   HistoryTabState,
   AnalyticsTabState,
@@ -20,11 +21,27 @@ import {
   DEFAULT_ANALYTICS_TAB_STATE
 } from './types/tabViewState';
 
-// Lazy-load secondary views to reduce initial bundle size while keeping Dashboard static
-const SessionView = lazy(() => import('./components/SessionView').then(m => ({ default: m.SessionView })));
-const HistoryView = lazy(() => import('./components/HistoryView').then(m => ({ default: m.HistoryView })));
-const AnalyticsView = lazy(() => import('./components/AnalyticsView').then(m => ({ default: m.AnalyticsView })));
-const ManageView = lazy(() => import('./components/ManageView').then(m => ({ default: m.ManageView })));
+// Lazy-load secondary views with automatic retry & safe prewarm to reduce initial bundle size while keeping Dashboard static
+const { Component: SessionView, prewarm: prewarmSessionView } = lazyWithRetry(
+  () => import('./components/SessionView'),
+  (m) => m.SessionView,
+  { devModuleUrl: '/src/components/SessionView.tsx' }
+);
+const { Component: HistoryView, prewarm: prewarmHistoryView } = lazyWithRetry(
+  () => import('./components/HistoryView'),
+  (m) => m.HistoryView,
+  { devModuleUrl: '/src/components/HistoryView.tsx' }
+);
+const { Component: AnalyticsView, prewarm: prewarmAnalyticsView } = lazyWithRetry(
+  () => import('./components/AnalyticsView'),
+  (m) => m.AnalyticsView,
+  { devModuleUrl: '/src/components/AnalyticsView.tsx' }
+);
+const { Component: ManageView, prewarm: prewarmManageView } = lazyWithRetry(
+  () => import('./components/ManageView'),
+  (m) => m.ManageView,
+  { devModuleUrl: '/src/components/ManageView.tsx' }
+);
 
 import {
   initialNavigationState,
@@ -47,20 +64,20 @@ function AppContent() {
   const [historyTabState, setHistoryTabState] = useState<HistoryTabState>(DEFAULT_HISTORY_TAB_STATE);
   const [analyticsTabState, setAnalyticsTabState] = useState<AnalyticsTabState>(DEFAULT_ANALYTICS_TAB_STATE);
 
-  // Prewarm chunks on pointer-down
+  // Prewarm chunks on pointer-down without triggering unhandled rejections
   const prewarmTab = useCallback((tab: ActiveTab) => {
     switch (tab) {
       case 'session':
-        import('./components/SessionView');
+        prewarmSessionView();
         break;
       case 'history':
-        import('./components/HistoryView');
+        prewarmHistoryView();
         break;
       case 'analytics':
-        import('./components/AnalyticsView');
+        prewarmAnalyticsView();
         break;
       case 'manage':
-        import('./components/ManageView');
+        prewarmManageView();
         break;
       default:
         break;

@@ -566,5 +566,189 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
       expect(wzDetail!.chartPoints.map((p) => p.logId)).toEqual(['wz-2']);
       expect(wzDetail!.allTimeHistoryRows.map((r) => r.logId)).toEqual(['wz-2', 'wz-1']);
     });
+
+    it('deduplicates overlapping exact and legacy PRs and excludes future PRs/loads cleanly', () => {
+      const benchOnlyLogs: Record<string, SessionLog> = {
+        'd-1': {
+          id: 'd-1',
+          workoutId: 'w-push',
+          date: '2026-10-08',
+          complete: true,
+          durationMinutes: 40,
+          sets: { bench: [{ id: 's1', weight: '100', reps: '5', done: true }] },
+        },
+        'd-future': {
+          id: 'd-future',
+          workoutId: 'w-push',
+          date: '2026-10-25',
+          complete: true,
+          durationMinutes: 40,
+          sets: { bench: [{ id: 's2', weight: '180', reps: '5', done: true }] },
+        },
+      };
+      // Build index with future reference date so entry contains d-future, then query with earlier cutoff today='2026-10-15'
+      const fullIndex = buildFitnessIndex(benchOnlyLogs, defsMap, '2026-10-30');
+      const overlappingPRs: PREvent[] = [
+        {
+          id: 'd-1_bench_0',
+          logId: 'd-1',
+          date: '2026-10-08',
+          monthKey: '2026-10',
+          exerciseDefinitionId: 'bench',
+          exerciseName: 'Barbell Bench Press',
+          isWeightPR: true,
+          isE1RMPR: true,
+          weight: 100,
+          reps: 5,
+          e1rm: 116.7,
+        },
+        // Overlapping legacy duplicate lacking logId for exact same date & exercise
+        {
+          id: 'legacy-dup-bench',
+          date: '2026-10-08',
+          monthKey: '2026-10',
+          exerciseDefinitionId: 'bench',
+          exerciseName: 'Barbell Bench Press',
+          isWeightPR: true,
+          isE1RMPR: false,
+          weight: 100,
+          reps: 5,
+          e1rm: 116.7,
+        },
+        // Future PR that must be ignored under today='2026-10-15'
+        {
+          id: 'd-future_bench_0',
+          logId: 'd-future',
+          date: '2026-10-25',
+          monthKey: '2026-10',
+          exerciseDefinitionId: 'bench',
+          exerciseName: 'Barbell Bench Press',
+          isWeightPR: true,
+          isE1RMPR: true,
+          weight: 180,
+          reps: 5,
+          e1rm: 210,
+        },
+      ];
+
+      const partitioned = partitionSessionPREvents(
+        overlappingPRs,
+        fullIndex.sortedLogsDescending,
+        '2026-10-15'
+      );
+      const d1Events = getSessionPREvents(partitioned, benchOnlyLogs['d-1']);
+      expect(d1Events).toHaveLength(1);
+      expect(d1Events[0].id).toBe('d-1_bench_0');
+      expect(getSessionPREvents(partitioned, benchOnlyLogs['d-future'])).toEqual([]);
+
+      const detailAtOct15 = selectExerciseDetailModel({
+        index: fullIndex,
+        exerciseDefinitionId: 'bench',
+        range: 'all',
+        workoutMap,
+        prEvents: overlappingPRs,
+        todayStr: '2026-10-15',
+      });
+      expect(detailAtOct15).not.toBeNull();
+      expect(detailAtOct15!.allTimeHistoryRows.map((r) => r.logId)).toEqual(['d-1']);
+      expect(detailAtOct15!.weightPR?.weight).toBe(100);
+      expect(detailAtOct15!.e1RMPR?.weight).toBe(100);
+    });
+
+    it('gates weighted-bodyweight added load strictly on non-future completed sets and ignores assisted counterweights & invalid values', () => {
+      const wpDef = makeExercise({ id: 'wp', name: 'Weighted Pull-Up', target: 'Lats' });
+      const assistedDef = makeExercise({ id: 'ap', name: 'Assisted Pull-Up Machine', target: 'Lats', equipment: 'Machine' });
+      const deletedLogExerciseId = 'deleted-custom-ex';
+      const customDefs = new Map<string, ExerciseDefinition>([
+        [wpDef.id, wpDef],
+        [assistedDef.id, assistedDef],
+      ]);
+      const customLogs: Record<string, SessionLog> = {
+        'wp-bw-only': {
+          id: 'wp-bw-only',
+          workoutId: 'deleted-routine',
+          date: '2026-10-10',
+          complete: true,
+          durationMinutes: 30,
+          sets: {
+            wp: [
+              { id: 's1', weight: '', reps: '10', done: true },
+              { id: 's2', weight: '25', reps: '8', done: false }, // unfinished set ignored
+            ],
+            ap: [
+              { id: 's3', weight: '35', reps: '12', done: true },
+              { id: 's4', weight: '-10', reps: 'abc', done: true }, // invalid input ignored
+            ],
+            [deletedLogExerciseId]: [
+              { id: 's5', weight: '50', reps: '10', done: true },
+            ],
+          },
+        },
+        'wp-future-added': {
+          id: 'wp-future-added',
+          workoutId: 'w-pull',
+          date: '2026-10-20',
+          complete: true,
+          durationMinutes: 30,
+          sets: {
+            wp: [{ id: 's6', weight: '20', reps: '8', done: true }],
+          },
+        },
+      };
+
+      const fullIdx = buildFitnessIndex(customLogs, customDefs, '2026-10-25');
+      // As of 2026-10-15, wp has only bodyweight done sets (20kg is in future 2026-10-20), so maxAddedLoad must NOT unlock yet
+      const wpDetailToday = selectExerciseDetailModel({
+        index: fullIdx,
+        exerciseDefinitionId: 'wp',
+        range: 'all',
+        workoutMap,
+        prEvents: [],
+        todayStr: '2026-10-15',
+      });
+      expect(wpDetailToday!.classification.hasMeaningfulAddedLoad).toBe(false);
+      expect(wpDetailToday!.availableMetrics.map((m) => m.value)).toEqual(['bestSetReps', 'totalReps']);
+      expect(wpDetailToday!.bestRepPerformance?.reps).toBe(10);
+      expect(wpDetailToday!.bestAddedLoadPerformance).toBeNull();
+
+      // As of 2026-10-25, wp has 20kg added load done -> maxAddedLoad unlocks cleanly
+      const wpDetailLater = selectExerciseDetailModel({
+        index: fullIdx,
+        exerciseDefinitionId: 'wp',
+        range: 'all',
+        requestedMetric: 'maxAddedLoad',
+        workoutMap,
+        prEvents: [],
+        todayStr: '2026-10-25',
+      });
+      expect(wpDetailLater!.classification.hasMeaningfulAddedLoad).toBe(true);
+      expect(wpDetailLater!.activeMetric).toBe('maxAddedLoad');
+      expect(wpDetailLater!.bestAddedLoadPerformance?.weight).toBe(20);
+
+      // Assisted machine never shows added load or weight/e1RM PR
+      const apDetail = selectExerciseDetailModel({
+        index: fullIdx,
+        exerciseDefinitionId: 'ap',
+        range: 'all',
+        workoutMap,
+        prEvents: [],
+        todayStr: '2026-10-15',
+      });
+      expect(apDetail!.classification.isAssisted).toBe(true);
+      expect(apDetail!.classification.hasMeaningfulAddedLoad).toBe(false);
+      expect(apDetail!.availableMetrics.map((m) => m.value)).toEqual(['bestSetReps', 'totalReps']);
+      expect(apDetail!.bestRepPerformance?.reps).toBe(12);
+      expect(apDetail!.allTimeHistoryRows[0].totalReps).toBe(12);
+
+      // Deleted exercise + unresolved workout appears cleanly under 'unresolved' workoutType filter
+      const listModel = selectHistoryExerciseListModel({
+        index: fullIdx,
+        workoutMap,
+        filters: { search: '', muscle: 'all', workoutType: 'unresolved', frequency: 'all', sort: 'recent' },
+        todayStr: '2026-10-15',
+      });
+      expect(listModel.items.some((i) => i.exerciseDefinitionId === deletedLogExerciseId)).toBe(true);
+      expect(listModel.availableWorkoutTypes).toContain('unresolved');
+    });
   });
 });
