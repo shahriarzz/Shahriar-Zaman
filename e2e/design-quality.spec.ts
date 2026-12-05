@@ -556,13 +556,16 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     await expect(page.getByText('01 · Training Activity & Consistency')).toBeVisible();
     await expect(page.getByText('Daily Training Volume')).toBeVisible();
 
-    // Toggle Score Details provenance disclosure and verify accessible expansion
-    const scoreDetailsBtn = page.getByRole('button', { name: /Score Details/i });
-    await expect(scoreDetailsBtn).toBeVisible();
-    await scoreDetailsBtn.click();
-    await expect(page.getByRole('button', { name: /Hide Score Details/i })).toBeVisible();
-    await expect(page.getByText(/Samples:/i).first()).toBeVisible();
-    await page.getByRole('button', { name: /Hide Score Details/i }).click();
+    // Open Performance Score StatCard info dialog and verify component breakdown
+    const explainScoreBtn = page.getByRole('button', { name: 'Explain Performance Score' });
+    await expect(explainScoreBtn).toBeVisible();
+    await explainScoreBtn.click();
+    const scoreDialog = page.getByRole('dialog');
+    await waitForDialogReady(page);
+    await expect(scoreDialog.getByText(/Samples:/i).first()).toBeVisible();
+    await expect(scoreDialog.getByText(/Custom internal training index/i).first()).toBeVisible();
+    await scoreDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(scoreDialog).toHaveCount(0);
 
     await assertZeroAxeViolations(page, 'AnalyticsView (Top)');
 
@@ -579,9 +582,9 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     await expect(page.getByRole('heading', { name: 'Muscle Group Targeting' })).toBeVisible();
     await scrollElementBelowStickyNav(page, 'h2', 'Movement Pattern Balance');
     await expect(page.getByRole('heading', { name: 'Movement Pattern Balance' })).toBeVisible();
-    await scrollElementBelowStickyNav(page, 'h2', 'Muscle Balance & Recovery');
-    await scrollElementBelowStickyNav(page, 'h3', 'Workload & Recency');
-    await assertZeroAxeViolations(page, 'AnalyticsView (Muscle Balance & Recovery)');
+    await scrollElementBelowStickyNav(page, 'h2', 'Muscle Stimulus & Workload');
+    await scrollElementBelowStickyNav(page, 'h3', 'Recent Workload Estimate');
+    await assertZeroAxeViolations(page, 'AnalyticsView (Muscle Stimulus & Workload)');
 
     await scrollElementBelowStickyNav(page, 'p', '04 · Training Patterns & Insights');
     await expect(page.getByText('04 · Training Patterns & Insights')).toBeVisible();
@@ -1050,7 +1053,7 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     await scrollElementBelowStickyNav(page, 'h2,h3', 'Calendar');
     await expect(page).toHaveScreenshot('calendar-states-mobile.png', snapOpts);
 
-    // Seeded Analytics scrolled sections (Heatmap + Muscle Balance & Recovery)
+    // Seeded Analytics scrolled sections (Heatmap + Muscle Stimulus & Workload)
     await page.setViewportSize({ width: 1280, height: 900 });
     await clickPrimaryTab(page, 'analytics');
     await scrollElementBelowStickyNav(page, 'h2', 'Monthly Intensity Heatmap');
@@ -1058,7 +1061,7 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
 
     await scrollElementBelowStickyNav(page, 'p', '02 · Training Distribution & Anatomical Load');
     await expect(page.getByRole('heading', { name: 'Muscle Group Targeting' })).toBeVisible();
-    await scrollElementBelowStickyNav(page, 'h2', 'Muscle Balance & Recovery');
+    await scrollElementBelowStickyNav(page, 'h2', 'Muscle Stimulus & Workload');
     await expect(page).toHaveScreenshot('analytics-muscle-balance-desktop.png', snapOpts);
 
     await page.setViewportSize({ width: 390, height: 844 });
@@ -1067,7 +1070,7 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
 
     await scrollElementBelowStickyNav(page, 'p', '02 · Training Distribution & Anatomical Load');
     await expect(page.getByRole('heading', { name: 'Muscle Group Targeting' })).toBeVisible();
-    await scrollElementBelowStickyNav(page, 'h2', 'Muscle Balance & Recovery');
+    await scrollElementBelowStickyNav(page, 'h2', 'Muscle Stimulus & Workload');
     await expect(page).toHaveScreenshot('analytics-muscle-balance-mobile.png', snapOpts);
 
     // History Sessions view with latest-month preview + lifetime summary + collapsed 2-session preview

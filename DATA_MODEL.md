@@ -261,7 +261,7 @@ Defined in `src/utils/trainingIntelligence.ts`:
 Transient in-memory view state preserved across primary tab transitions without changing persisted schemas:
 - `HistoryNavigationTarget`: `{ date?: string; logId?: string; exerciseDefinitionId?: string; searchQuery?: string; view?: 'sessions' | 'exercises' }`
 - `HistoryTabState`: Preserves `activeView` (`'sessions' | 'exercises'`), independent `search` and `exerciseSearch`, `expandedDate`, `selectedExKey`, `activeMonthTab`, `showMonthlyReports`, `showAllSessions`, `selectedExerciseId`, `chartRange` (`'30d' | '90d' | 'all'`), `chartMetric`, `muscleFilter`, `workoutTypeFilter`, `frequencyFilter` (`'all' | '4plus' | '1to3' | '0'`), and `exerciseSort` (`'recent' | 'frequent' | 'az'`).
-- `AnalyticsTabState`: Preserves `timeRange`, `muscleMetric`, `selected1RMExerciseId`, `currentHeatmapMonth`, optional `weeklyTrendMetric` (`'volume' | 'category' | 'sets' | 'sessions'`), and optional user-entered `weeklySetTargets` (`Partial<Record<MuscleCategory, { min: number; max: number }>>`, zero pre-populated default targets).
+- `AnalyticsTabState`: Preserves `timeRange`, `muscleMetric`, `selected1RMExerciseId`, `currentHeatmapMonth`, and optional `weeklyTrendMetric` (`'volume' | 'category' | 'sets' | 'sessions'`).
 
 
 ---
@@ -298,6 +298,7 @@ All inputs passing through JSON imports, network responses, and data mutations a
   - Every session log is passed through `sanitizeSessionLog()`.
   - `appState.cycleStart` is normalized; legacy `bodyWeightLogs` arrays are mapped to `weightLog` dictionaries.
 - **Orphan Reference Healing**: Maps all exercise definitions. If a workout or log references an unknown `exerciseDefinitionId`, a fallback definition is synthesized (`name: 'Exercise'`, `target: 'General'`) to prevent dangling foreign keys.
+- **Built-in Exercise Metadata Backfill**: `backfillBuiltInExerciseDefinitions()` in `src/utils/exerciseResolver.ts` runs during `migrateV1ToV2()` and `loadInitialFitnessData()`, backfilling missing `movementPattern` and `loadMode` defaults from `INITIAL_EXERCISE_DEFINITIONS` when a saved exercise ID matches a built-in exercise (and target agrees for target-sensitive fields), without overwriting custom user overrides or existing valid metadata.
 - **Unenforced Import Boundaries**: Freeform string fields (`instructions`, `notes`, `restNotes`) are not length-capped or sanitized for markup; non-standard workout IDs are preserved as strings without UUID validation.
 
 ### 2.3 Boundary B: Local Persistence & Storage Validation (`src/hooks/useFitnessData.ts`)

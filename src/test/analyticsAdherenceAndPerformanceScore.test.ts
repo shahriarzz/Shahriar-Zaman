@@ -189,7 +189,6 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
 
     const perf = calculatePerformanceScore({
       adherence,
-      completionRate: 1.0,
       index,
       now: testNow
     });
@@ -274,7 +273,6 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
 
     const perfConsistent = calculatePerformanceScore({
       adherence: adherenceConsistent,
-      completionRate: 1.0,
       strengthTrend: strengthConsistent,
       index: indexConsistent,
       now: testNow,
@@ -282,7 +280,6 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
     });
     const perfWithZero = calculatePerformanceScore({
       adherence: adherenceWithZero,
-      completionRate: 1.0,
       strengthTrend: strengthConsistent,
       index: indexWithZero,
       now: testNow,
@@ -356,7 +353,6 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
 
     const perf = calculatePerformanceScore({
       adherence,
-      completionRate: 1.0,
       index,
       now: testNow
     });
@@ -380,7 +376,6 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
 
     const perf = calculatePerformanceScore({
       adherence,
-      completionRate: 1.0,
       index,
       now: testNow,
       evaluationWindow: {
@@ -418,9 +413,12 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
 
     const perf = calculatePerformanceScore({
       adherence,
-      completionRate: 1.0,
       index,
-      now: testNow
+      now: testNow,
+      evaluationWindow: {
+        currentRange: { start: '2026-08-03', end: '2026-09-01' },
+        previousRange: { start: '2026-07-06', end: '2026-08-02' }
+      }
     });
 
     // minV/maxV = 350/1000 = 0.35 < 0.5 -> objective score is 60 (no deload bump to 75)
@@ -435,9 +433,26 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
     ];
     const bwIndex = buildFitnessIndex(bwWeekLogs, defsMap, testNow);
     const bwAdherence = calculateAdherence({ index: bwIndex, coreWorkoutByCycleDayMap, cycleStart: '2026-08-01', now: testNow });
-    const bwPerf = calculatePerformanceScore({ adherence: bwAdherence, completionRate: 1.0, index: bwIndex, now: testNow });
+    const bwPerf = calculatePerformanceScore({
+      adherence: bwAdherence,
+      index: bwIndex,
+      now: testNow,
+      evaluationWindow: {
+        currentRange: { start: '2026-08-03', end: '2026-09-01' },
+        previousRange: { start: '2026-07-06', end: '2026-08-02' }
+      }
+    });
     expect(bwPerf.components.volumeConsistency.available).toBe(true);
     expect(bwPerf.components.volumeConsistency.sampleCount).toBe(3); // excludes bw2 week cleanly
     expect(bwPerf.components.volumeConsistency.score).toBe(90);
+
+    // Default rolling 28D window from Sep 01 starts Aug 05, so Aug 03-09 week is outside evalWindow and excluded
+    const defaultWindowPerf = calculatePerformanceScore({
+      adherence: bwAdherence,
+      index: bwIndex,
+      now: testNow
+    });
+    expect(defaultWindowPerf.components.volumeConsistency.sampleCount).toBe(2);
+    expect(defaultWindowPerf.components.volumeConsistency.available).toBe(false);
   });
 });

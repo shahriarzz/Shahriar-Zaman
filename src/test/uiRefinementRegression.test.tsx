@@ -202,6 +202,7 @@ function createAnalyticsFixture(overrides: {
     muscleChartData: overrides.muscleChartData ?? [],
     workoutPieData: overrides.workoutPieData ?? [],
     insightsList: ['Consistent progression.'],
+    unifiedInsights: [{ id: 'fixture-insight-1', priority: 1, summary: 'Consistent progression.', badgeColor: 'zinc' }],
     getCycleDayForDate: () => 1,
     index: idx,
   } as any;
@@ -480,7 +481,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
       vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue({
         trainingStreak: { currentStreak: 3, longestStreak: 5 },
         adherenceInsight: { percent: 85, completedScheduled: 6, evaluatedScheduledWorkouts: 7, pendingScheduledWorkouts: 0 },
-        performanceScore: { score: 88, status: 'Strong' },
+        performanceScore: { score: 88, status: 'Custom Index' },
         currentDate: new Date('2026-10-26T12:00:00Z'),
         todayStr: '2026-10-26',
         index: buildFitnessIndex({}),
@@ -542,7 +543,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
       vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue({
         trainingStreak: { currentStreak: 2, longestStreak: 4 },
         adherenceInsight: { percent: 90, completedScheduled: 9, evaluatedScheduledWorkouts: 10, pendingScheduledWorkouts: 0 },
-        performanceScore: { score: 84, status: 'Strong' },
+        performanceScore: { score: 84, status: 'Custom Index' },
         currentDate: new Date('2026-10-26T12:00:00Z'),
         todayStr: '2026-10-26',
         index: buildFitnessIndex({}),
@@ -601,17 +602,17 @@ describe('Targeted UI Refinement Regression Suite', () => {
         adherenceInsight: { percent: 90, completedScheduled: 9, evaluatedScheduledWorkouts: 10, pendingScheduledWorkouts: 0 },
         performanceScore: {
           score: 84,
-          status: 'Strong',
+          status: 'Custom Index',
           confidence: 'medium',
           availableComponentsCount: 4,
-          availableWeightSum: 0.85,
+          availableWeightSum: 1,
           unavailableReason: null,
           primaryFactors: ['Consistent set completion rate'],
           components: {
             adherence: {
               score: 90,
-              weight: 0.25,
-              baseWeight: 0.25,
+              weight: 0.30,
+              baseWeight: 0.30,
               available: true,
               sampleCount: 10,
               minimumSampleCount: 4,
@@ -632,8 +633,8 @@ describe('Targeted UI Refinement Regression Suite', () => {
             },
             strengthProgression: {
               score: 80,
-              weight: 0.30,
-              baseWeight: 0.30,
+              weight: 0.35,
+              baseWeight: 0.35,
               available: true,
               sampleCount: 4,
               minimumSampleCount: 3,
@@ -643,23 +644,23 @@ describe('Targeted UI Refinement Regression Suite', () => {
             },
             performanceVsPrevious: {
               score: 85,
-              weight: 0.15,
-              baseWeight: 0.15,
+              weight: 0,
+              baseWeight: 0,
               available: true,
               sampleCount: 4,
               minimumSampleCount: 3,
-              availabilityReason: '4 recent lift baselines.',
+              availabilityReason: 'Diagnostic only: compared 4 weighted pairs.',
               windowType: 'current_window',
               windowDescription: 'Latest session vs prior session'
             },
             volumeConsistency: {
-              score: null,
-              weight: 0.15,
-              baseWeight: 0.15,
-              available: false,
-              sampleCount: 2,
+              score: 80,
+              weight: 0.20,
+              baseWeight: 0.20,
+              available: true,
+              sampleCount: 3,
               minimumSampleCount: 3,
-              availabilityReason: '2/3 elapsed Mon-Sun weeks.',
+              availabilityReason: '3 elapsed Mon-Sun weeks.',
               windowType: 'current_window',
               windowDescription: 'Elapsed Mon-Sun calendar weeks'
             }
@@ -691,16 +692,23 @@ describe('Targeted UI Refinement Regression Suite', () => {
       const pieWrapper = container.querySelector('[role="img"][aria-label*="Session type distribution pie chart"]');
       expect(pieWrapper).toBeTruthy();
 
-      // Verify Performance Score provenance disclosure toggles cleanly
-      const scoreBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('Score Details')
-      ) as HTMLButtonElement | undefined;
-      expect(scoreBtn).toBeDefined();
+      // Verify Performance Score provenance now lives inside the StatCard Info Dialog (not an inline strip)
+      expect(container.textContent).not.toContain('Performance Score Provenance');
+      const explainScoreBtn = container.querySelector('button[aria-label="Explain Performance Score"]') as HTMLButtonElement | null;
+      expect(explainScoreBtn).toBeTruthy();
       act(() => {
-        scoreBtn!.click();
+        explainScoreBtn!.click();
       });
-      expect(container.textContent).toContain('Hide Score Details');
-      expect(container.textContent).toContain('Samples: 10/4');
+      const scoreDialog = document.body.querySelector('[role="dialog"]') as HTMLElement | null;
+      expect(scoreDialog).toBeTruthy();
+      expect(scoreDialog!.textContent).toContain('Component Breakdown');
+      expect(scoreDialog!.textContent).toContain('Samples: 10/4');
+      expect(scoreDialog!.textContent).toContain('Diagnostic only (0% composite weight)');
+      expect(scoreDialog!.textContent).toContain('Custom internal training index based on your logged data');
+      const closeDialogBtn = Array.from(scoreDialog!.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Close') as HTMLButtonElement;
+      act(() => {
+        closeDialogBtn.click();
+      });
 
       const sectors = Array.from(container.querySelectorAll('.recharts-pie-sector path'));
       expect(sectors).toHaveLength(3);
@@ -728,7 +736,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
       vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue({
         trainingStreak: { currentStreak: 4, longestStreak: 6 },
         adherenceInsight: { percent: 90, completedScheduled: 9, evaluatedScheduledWorkouts: 10, pendingScheduledWorkouts: 0 },
-        performanceScore: { score: 88, status: 'Strong' },
+        performanceScore: { score: 88, status: 'Custom Index' },
         currentDate: new Date('2026-10-26T12:00:00Z'),
         todayStr: '2026-10-26',
         index: buildFitnessIndex({}),
@@ -982,7 +990,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
       vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue({
         trainingStreak: { currentStreak: 0, longestStreak: 0 },
         adherenceInsight: { percent: 100, completedScheduled: 0, evaluatedScheduledWorkouts: 0, pendingScheduledWorkouts: 1 },
-        performanceScore: { score: null, status: 'Building baseline' },
+        performanceScore: { score: null, status: 'Unavailable' },
         currentDate: new Date('2026-10-26T12:00:00Z'),
         todayStr: '2026-10-26',
         index: buildFitnessIndex({}),
@@ -1028,7 +1036,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
       vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue({
         trainingStreak: { currentStreak: 2, longestStreak: 4 },
         adherenceInsight: { percent: 80, completedScheduled: 4, evaluatedScheduledWorkouts: 5, pendingScheduledWorkouts: 0 },
-        performanceScore: { score: 85, status: 'Strong' },
+        performanceScore: { score: 85, status: 'Custom Index' },
         currentDate: new Date('2026-10-26T12:00:00Z'),
         todayStr: '2026-10-26',
         index: buildFitnessIndex({}),
@@ -1792,6 +1800,117 @@ describe('Targeted UI Refinement Regression Suite', () => {
 
       mockReducedMotion = false;
       window.localStorage.clear();
+    });
+
+    it('enforces Analytics progressive disclosure, removes weekly targets, renders nonExternalProgressions fields accurately, and ensures accessible Badge text contrast', () => {
+      const mockFitness = createMockFitnessContext();
+      vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue({
+        trainingStreak: { currentStreak: 3, longestStreak: 5 },
+        adherenceInsight: { percent: 90, completedScheduled: 9, evaluatedScheduledWorkouts: 10, pendingScheduledWorkouts: 0 },
+        performanceScore: { score: 85, status: 'Custom Index', confidence: 'medium', availableComponentsCount: 4, availableWeightSum: 1 },
+        currentDate: new Date('2026-10-26T12:00:00Z'),
+        todayStr: '2026-10-26',
+        index: buildFitnessIndex({}),
+      } as any);
+
+      const fixture = createAnalyticsFixture();
+      fixture.aggregated.periodComparison = {
+        currentRange: { start: '2026-09-27', end: '2026-10-26' },
+        previousRange: { start: '2026-08-28', end: '2026-09-26' },
+        current: { volume: 12000, completedSets: 45, completedSessions: 8, activeDays: 8, muscleBalance: { totalAttributedWSE: 52.5 } },
+        previous: { volume: 10000, completedSets: 40, completedSessions: 7, activeDays: 7, muscleBalance: { totalAttributedWSE: 46 } },
+        volume: { label: '+20%' },
+        completedSets: { label: '+12.5%' },
+        muscleWSE: { label: '+14.1%' },
+      };
+      fixture.repBandPRs = [
+        {
+          exerciseDefinitionId: 'e1',
+          exerciseName: 'Bench Press',
+          category: 'Chest',
+          bands: { '1-5': { weight: 100, reps: 5 }, '6-10': { weight: 85, reps: 8 } },
+          latestDate: '2026-10-25',
+        },
+      ];
+      fixture.nonExternalProgressions = [
+        {
+          exerciseDefinitionId: 'dip_added',
+          exerciseName: 'Weighted Dips',
+          loadMode: 'added_load',
+          category: 'Chest',
+          points: [{ date: '2026-10-10' }, { date: '2026-10-20' }],
+          latestDetail: '+20kg × 8',
+          progressDeltaLabel: '+5kg added at 8 reps',
+          improved: true,
+        },
+      ];
+      fixture.unifiedInsights = [
+        { id: 'i1', priority: 1, summary: 'Insight One', badgeColor: 'emerald', badgeLabel: '+5%' },
+        { id: 'i2', priority: 2, summary: 'Insight Two', badgeColor: 'zinc' },
+        { id: 'i3', priority: 3, summary: 'Insight Three', badgeColor: 'amber', badgeLabel: 'Review' },
+        { id: 'i4', priority: 4, summary: 'Insight Four', badgeColor: 'zinc', badgeLabel: 'Pattern' },
+      ];
+
+      vi.spyOn(useAnalyticsDataModule, 'useAnalyticsData').mockReturnValue(fixture);
+
+      act(() => {
+        root.render(
+          <FitnessContext.Provider value={mockFitness}>
+            <AnalyticsView />
+          </FitnessContext.Provider>
+        );
+      });
+
+      // Weekly primary-set target editor removed
+      expect(container.textContent).not.toContain('Weekly Primary-Set Reference Targets');
+      expect(container.textContent).not.toContain('Set Targets');
+
+      // Epley formula disclosed under Estimated 1RM Progression
+      expect(container.textContent).toContain('Epley formula: weight × (1 + reps / 30), capped at 30 reps');
+
+      // Period Breakdown collapsed by default; expands on click
+      expect(container.textContent).not.toContain('External Tonnage');
+      const periodBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Period Breakdown')
+      ) as HTMLButtonElement;
+      expect(periodBtn).toBeTruthy();
+      act(() => {
+        periodBtn.click();
+      });
+      expect(container.textContent).toContain('External Tonnage');
+
+      // Secondary Records & Bodyweight Progressions collapsed by default; expands on click & renders accurate fields
+      expect(container.textContent).not.toContain('Weighted Dips');
+      const secondaryBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Show Details (2)')
+      ) as HTMLButtonElement;
+      expect(secondaryBtn).toBeTruthy();
+      act(() => {
+        secondaryBtn.click();
+      });
+      expect(container.textContent).toContain('Weighted Dips');
+      expect(container.textContent).toContain('2 sessions · Latest: +20kg × 8');
+      expect(container.textContent).toContain('+5kg added at 8 reps');
+
+      // Performance Insights capped at Top 3 with View All (4) toggle
+      expect(container.textContent).toContain('Insight One');
+      expect(container.textContent).toContain('Insight Three');
+      expect(container.textContent).not.toContain('Insight Four');
+      const viewAllInsightsBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('View All (4)')
+      ) as HTMLButtonElement;
+      expect(viewAllInsightsBtn).toBeTruthy();
+      act(() => {
+        viewAllInsightsBtn.click();
+      });
+      expect(container.textContent).toContain('Insight Four');
+
+      // Dark colorOverride (#71717a / #e879f9) on subtle Badge automatically gets readable lightened text color
+      const unresolvedBadgeHtml = renderToString(
+        <Badge label="UNRESOLVED (2)" colorOverride="#71717a" variant="subtle" size="sm" />
+      );
+      expect(unresolvedBadgeHtml).not.toMatch(/(?:^|[;"'])color:#71717a\b/);
+      expect(unresolvedBadgeHtml).toMatch(/;color:#(?!71717a)[0-9a-f]{6}\b/);
     });
   });
 });

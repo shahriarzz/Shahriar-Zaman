@@ -27,6 +27,7 @@ export interface StatCardInfo {
   period: string;
   excludes: string;
   limitations?: string;
+  details?: React.ReactNode;
 }
 
 export interface StatCardDetailAction {
@@ -442,6 +443,7 @@ export const StatCard: React.FC<StatCardProps> = ({
                 </div>
               )}
             </dl>
+            {info.details && <div className="mt-4">{info.details}</div>}
           </DialogBody>
           <DialogFooter className="mt-4">
             {detailAction && (

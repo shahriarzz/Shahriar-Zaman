@@ -16,7 +16,11 @@ import {
   safeRemoveItem,
   safeSetItem,
 } from '../lib/safeStorage';
-import { isValidExerciseLoadMode, isValidMovementPattern } from './exerciseResolver';
+import {
+  backfillBuiltInExerciseDefinitions,
+  isValidExerciseLoadMode,
+  isValidMovementPattern
+} from './exerciseResolver';
 
 function cleanOptionalExerciseMetadata(def: ExerciseDefinition): ExerciseDefinition {
   const { loadMode: rawLoadMode, movementPattern: rawPattern, ...rest } = def;
@@ -147,10 +151,11 @@ export function migrateV1ToV2(raw: {
 
   const workoutsToMigrate = raw.rawWorkouts !== null ? raw.rawWorkouts : (raw.rawDefs === null ? INITIAL_WORKOUTS : []);
 
-  const { defs: finalDefs, workouts: migratedWorkouts } = extractExerciseDefinitionsFromWorkouts(
+  const { defs: extractedDefs, workouts: migratedWorkouts } = extractExerciseDefinitionsFromWorkouts(
     workoutsToMigrate,
     initialDefs
   );
+  const { defs: finalDefs } = backfillBuiltInExerciseDefinitions(extractedDefs);
 
   // 2. Resolve logs
   const logs: Record<string, SessionLog> = {};
@@ -575,8 +580,11 @@ export function loadInitialFitnessData(): {
           rawState: validated.appState
         });
 
-        // If the stored anchor was invalid or missing, persist the repaired state once through persistence boundary
-        if (!isValidCalendarDate(validated.appState?.cycleStart)) {
+        const needsCycleAnchorRepair = !isValidCalendarDate(validated.appState?.cycleStart);
+        const defsBackfillNeeded = backfillBuiltInExerciseDefinitions(validated.exerciseDefinitions).changed;
+
+        // If the stored anchor was invalid/missing or built-in metadata was backfilled, persist once through persistence boundary
+        if (needsCycleAnchorRepair || defsBackfillNeeded) {
           const rawOpId = (parsedSnapshot as Record<string, unknown>).lastReconciliationOperationId;
           const rawResetOrigin = (parsedSnapshot as Record<string, unknown>).resetOrigin;
           const versionedPayload: Record<string, unknown> = {
@@ -595,8 +603,16 @@ export function loadInitialFitnessData(): {
           if (typeof rawResetOrigin === 'boolean') {
             versionedPayload.resetOrigin = rawResetOrigin;
           }
-          safeSetItem('gl_database_snapshot', JSON.stringify(versionedPayload));
-          safeSetItem('gl_state', JSON.stringify(migrated.appState));
+          const serializedUpdate = JSON.stringify(versionedPayload);
+          const snapWrite = safeSetItem('gl_database_snapshot', serializedUpdate);
+          if (snapWrite.ok) {
+            if (defsBackfillNeeded) {
+              safeSetItem('gl_exercise_definitions', JSON.stringify(migrated.defs));
+            }
+            if (needsCycleAnchorRepair) {
+              safeSetItem('gl_state', JSON.stringify(migrated.appState));
+            }
+          }
         }
 
         return migrated;
@@ -634,7 +650,10 @@ export function loadInitialFitnessData(): {
           rawState: validatedStaging.appState
         });
 
-        if (!isValidCalendarDate(validatedStaging.appState?.cycleStart)) {
+        const needsCycleAnchorRepair = !isValidCalendarDate(validatedStaging.appState?.cycleStart);
+        const defsBackfillNeeded = backfillBuiltInExerciseDefinitions(validatedStaging.exerciseDefinitions).changed;
+
+        if (needsCycleAnchorRepair || defsBackfillNeeded) {
           const rawOpId = (parsedStaging as Record<string, unknown>).lastReconciliationOperationId;
           const rawResetOrigin = (parsedStaging as Record<string, unknown>).resetOrigin;
           const versionedPayload: Record<string, unknown> = {
@@ -653,8 +672,15 @@ export function loadInitialFitnessData(): {
           if (typeof rawResetOrigin === 'boolean') {
             versionedPayload.resetOrigin = rawResetOrigin;
           }
-          safeSetItem('gl_database_snapshot', JSON.stringify(versionedPayload));
-          safeSetItem('gl_state', JSON.stringify(migrated.appState));
+          const snapWrite = safeSetItem('gl_database_snapshot', JSON.stringify(versionedPayload));
+          if (snapWrite.ok) {
+            if (defsBackfillNeeded) {
+              safeSetItem('gl_exercise_definitions', JSON.stringify(migrated.defs));
+            }
+            if (needsCycleAnchorRepair) {
+              safeSetItem('gl_state', JSON.stringify(migrated.appState));
+            }
+          }
         }
 
         return migrated;

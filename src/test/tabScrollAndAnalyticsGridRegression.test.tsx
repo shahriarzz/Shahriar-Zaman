@@ -127,6 +127,7 @@ function createMockAnalyticsReturn(aggregatedOverrides: Partial<any> = {}, extra
     muscleChartData: [],
     workoutPieData: [],
     insightsList: ['Great training cadence.'],
+    unifiedInsights: [{ id: 'mock-1', priority: 1, summary: 'Great training cadence.', badgeColor: 'zinc' }],
     getCycleDayForDate: () => 1,
     ...extraOverrides
   } as any;
@@ -136,7 +137,7 @@ function createMockFitnessDerivedReturn(overrides: Partial<any> = {}) {
   return {
     trainingStreak: { currentStreak: 3, longestStreak: 7, lastCompletedDate: '2026-10-25' },
     adherenceInsight: { percent: 85, completedScheduled: 6, evaluatedScheduledWorkouts: 7, pendingScheduledWorkouts: 0, status: 'On Track' },
-    performanceScore: { score: 92, status: 'Excellent' },
+    performanceScore: { score: 92, status: 'Custom Index' },
     strengthTrend: { currentE1RM: 140, previousE1RM: 135, changePct: 3.7, movementName: 'Bench Press' },
     currentDate: new Date('2026-10-26T12:00:00Z'),
     todayStr: '2026-10-26',
@@ -433,7 +434,7 @@ describe('Tab Scroll Reset & Analytics Stat Grid Regression Suite', () => {
         createMockFitnessDerivedReturn({
           trainingStreak: { currentStreak: 0, longestStreak: 2, lastCompletedDate: '2026-08-01' },
           adherenceInsight: { percent: 0, completedScheduled: 0, evaluatedScheduledWorkouts: 4, pendingScheduledWorkouts: 0, status: 'Needs Attention' },
-          performanceScore: { score: 40, status: 'Needs Focus' }
+          performanceScore: { score: 40, status: 'Custom Index' }
         })
       );
 

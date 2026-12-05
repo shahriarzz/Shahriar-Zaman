@@ -266,7 +266,7 @@ describe('Color Token Integrity & Palette Contracts', () => {
       expect(WORKOUT_COLORS.custom.toLowerCase()).not.toBe(SEMANTIC_COLORS.indigo.toLowerCase());
       expect(perceptualColorDistance(WORKOUT_COLORS.custom, SEMANTIC_COLORS.indigo)).toBeGreaterThan(120);
 
-      // 5. Date (#f43f8e) vs Semantic Red (#ef4444) (~106)
+      // 5. Date (#fb7185) vs Semantic Red (#ef4444) (>130)
       // Date is calendar indicator dot, Red is destructive/error action.
       expect(WORKOUT_COLORS.date.toLowerCase()).not.toBe(SEMANTIC_COLORS.red.toLowerCase());
       expect(perceptualColorDistance(WORKOUT_COLORS.date, SEMANTIC_COLORS.red)).toBeGreaterThan(100);

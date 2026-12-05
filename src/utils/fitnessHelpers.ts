@@ -18,9 +18,9 @@ export const UNKNOWN_WORKOUT_COLOR = '#71717a';
 export const WORKOUT_COLORS: Record<WorkoutType, string> = {
   push: '#facc15',
   pull: '#38bdf8',
-  hybrid: '#c026d3',
+  hybrid: '#e879f9',
   rest: '#22c55e',
-  date: '#f43f8e',
+  date: '#fb7185',
   upper: '#fb923c',
   lower: '#84cc16',
   custom: '#a78bfa'

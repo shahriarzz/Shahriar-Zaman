@@ -48,7 +48,7 @@ describe('MuscleBalanceRecovery Component UI & Interaction Suite', () => {
     renderWithIndex(emptyIndex, { startDate: '2026-04-01', endDate: '2026-04-14', referenceDate: '2026-04-14' });
 
     // Coverage should show dash, not "0 / 0 sets (100%)"
-    expect(container.textContent).toContain('Attribution Coverage:');
+    expect(container.textContent).toContain('Mapped-set coverage:');
     expect(container.textContent).toContain('—');
     expect(container.textContent).not.toContain('0 / 0 sets (100%)');
 
@@ -101,16 +101,22 @@ describe('MuscleBalanceRecovery Component UI & Interaction Suite', () => {
 
     // Before clicking Details
     expect(container.textContent).not.toContain('Curated:');
+    expect(container.textContent).toContain('WSE is an estimate; one completed set can contribute to multiple muscles.');
 
-    // Click Details button (Button primitive)
-    const detailsBtn = container.querySelector('button[aria-label="Toggle coverage breakdown details"]') as HTMLButtonElement;
+    // Share bars must track actual sharePercent (Chest 1.0 / 2.0 = 50.0%), never inflated to 100%
+    const chestBar = container.querySelector('[role="progressbar"][aria-label*="Chest muscle stimulus share"]') as HTMLElement | null;
+    expect(chestBar).toBeTruthy();
+    expect(Number(chestBar?.getAttribute('aria-valuenow'))).toBeCloseTo(50, 1);
+
+    // Click consolidated method and workload details toggle button
+    const detailsBtn = container.querySelector('button[aria-label="Toggle method and workload details"]') as HTMLButtonElement;
     expect(detailsBtn).toBeDefined();
 
     act(() => {
       detailsBtn.click();
     });
 
-    // Breakdown is now visible, including explicit role weights (1.00 / 0.50 / 0.25 WSE)
+    // Breakdown is now visible, including explicit role weights (1.00 / 0.50 / 0.25 WSE) & 7D/14D/28D raw WSE
     expect(container.textContent).toContain('Curated:');
     expect(container.textContent).toContain('Inferred:');
     expect(container.textContent).toContain('Unclassified:');
@@ -118,7 +124,7 @@ describe('MuscleBalanceRecovery Component UI & Interaction Suite', () => {
     expect(container.textContent).toContain('0.50 WSE');
     expect(container.textContent).toContain('0.25 WSE');
     expect(container.textContent).toContain(
-      'Attribution coverage measures how many eligible sets could be mapped to muscles; it does not measure the accuracy of the underlying biomechanical mapping.'
+      'Mapped-set coverage measures how many eligible sets could be mapped to muscles; it does not measure the accuracy of the underlying biomechanical mapping.'
     );
     expect(container.textContent).toContain('7D Raw WSE');
     expect(container.textContent).toContain('14D Raw WSE');
@@ -188,8 +194,9 @@ describe('MuscleBalanceRecovery Component UI & Interaction Suite', () => {
     const index = buildFitnessIndex([log], defsMap, '2026-04-14');
     renderWithIndex(index, { startDate: '2026-04-01', endDate: '2026-04-14', referenceDate: '2026-04-14' });
 
-    // Residual score displayed with 2 decimals
-    expect(container.textContent).toContain('1.00 res');
+    // Residual score displayed with 2 decimals and clear Residual WSE unit
+    expect(container.textContent).toContain('1.00 Residual WSE');
+    expect(container.textContent).toContain('Bars scaled relative to highest residual');
 
     // Peak label shows authoritative top muscle
     expect(container.textContent).toContain('Peak: Triceps');
@@ -220,8 +227,8 @@ describe('MuscleBalanceRecovery Component UI & Interaction Suite', () => {
     expect(container.textContent).toContain('Peak: Side Delts');
     expect(container.textContent).not.toContain('No recent stimulus');
 
-    // Displayed value rounds to 0.00 res
-    expect(container.textContent).toContain('0.00 res');
+    // Displayed value rounds to 0.00 Residual WSE
+    expect(container.textContent).toContain('0.00 Residual WSE');
   });
 
   it('enforces component contract requiring explicit referenceDate without silent fallbacks', () => {

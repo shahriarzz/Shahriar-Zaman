@@ -7,6 +7,7 @@ import {
   WorkoutExercise,
   Exercise
 } from '../types/fitness';
+import { INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
 import { generateId } from './generateId';
 import { parseStrictWeight } from './fitnessCalculations';
 
@@ -254,7 +255,7 @@ export function resolveExerciseLoadMode(
  * Unclassified exercises remain `'unclassified'`; never guesses from broad muscle names or loose substrings.
  */
 export function resolveMovementPattern(
-  def?: Pick<ExerciseDefinition, 'movementPattern' | 'tags'> | null
+  def?: (Pick<ExerciseDefinition, 'movementPattern' | 'tags'> & Partial<Pick<ExerciseDefinition, 'id' | 'name' | 'target'>>) | null
 ): MovementPatternCategory {
   if (!def) return 'unclassified';
   if (isValidMovementPattern(def.movementPattern)) {
@@ -266,6 +267,12 @@ export function resolveMovementPattern(
       if (isValidMovementPattern(normalized)) {
         return normalized;
       }
+    }
+  }
+  if (def.id && def.name && def.target) {
+    const defaulted = applyBuiltInExerciseDefaults(def as ExerciseDefinition).def;
+    if (isValidMovementPattern(defaulted.movementPattern)) {
+      return defaulted.movementPattern;
     }
   }
   return 'unclassified';
@@ -337,6 +344,92 @@ export const EMPTY_RESOLVED_EXERCISE: ResolvedExerciseMeta = {
   isUnknown: true
 };
 
+function normalizeBuiltInMatchText(val: unknown): string {
+  return typeof val === 'string' ? val.trim().toLowerCase().replace(/\s+/g, ' ') : '';
+}
+
+let cachedDefaultBuiltInMap: Map<string, ExerciseDefinition> | null = null;
+function getBuiltInDefinitionsMap(
+  builtInDefs?: readonly ExerciseDefinition[] | Map<string, ExerciseDefinition>
+): Map<string, ExerciseDefinition> {
+  if (builtInDefs instanceof Map) {
+    return builtInDefs;
+  }
+  if (builtInDefs && builtInDefs !== INITIAL_EXERCISE_DEFINITIONS) {
+    return createExerciseDefinitionMap([...builtInDefs]);
+  }
+  if (!cachedDefaultBuiltInMap) {
+    cachedDefaultBuiltInMap = createExerciseDefinitionMap(INITIAL_EXERCISE_DEFINITIONS);
+  }
+  return cachedDefaultBuiltInMap;
+}
+
+/**
+ * Resolves safe built-in default metadata (movementPattern / loadMode) strictly from
+ * INITIAL_EXERCISE_DEFINITIONS without overwriting custom, renamed, re-targeted, or
+ * explicitly valid user-edited metadata.
+ */
+export function applyBuiltInExerciseDefaults(
+  def: ExerciseDefinition,
+  builtInDefs: readonly ExerciseDefinition[] | Map<string, ExerciseDefinition> = INITIAL_EXERCISE_DEFINITIONS
+): { def: ExerciseDefinition; changed: boolean } {
+  if (!def || !def.id) {
+    return { def, changed: false };
+  }
+
+  const builtIn = getBuiltInDefinitionsMap(builtInDefs).get(def.id);
+  if (!builtIn) {
+    return { def, changed: false };
+  }
+
+  // Only inherit built-in metadata when both normalized name and target still match the built-in entry
+  if (
+    normalizeBuiltInMatchText(def.name) !== normalizeBuiltInMatchText(builtIn.name) ||
+    normalizeBuiltInMatchText(def.target) !== normalizeBuiltInMatchText(builtIn.target)
+  ) {
+    return { def, changed: false };
+  }
+
+  let nextDef = def;
+  let changed = false;
+
+  if (!isValidMovementPattern(def.movementPattern) && isValidMovementPattern(builtIn.movementPattern)) {
+    nextDef = { ...nextDef, movementPattern: builtIn.movementPattern };
+    changed = true;
+  }
+
+  if (!isValidExerciseLoadMode(def.loadMode) && isValidExerciseLoadMode(builtIn.loadMode)) {
+    nextDef = { ...nextDef, loadMode: builtIn.loadMode };
+    changed = true;
+  }
+
+  return { def: nextDef, changed };
+}
+
+export function backfillBuiltInExerciseDefinitions(
+  defs: ExerciseDefinition[],
+  builtInDefs: readonly ExerciseDefinition[] | Map<string, ExerciseDefinition> = INITIAL_EXERCISE_DEFINITIONS
+): { defs: ExerciseDefinition[]; changed: boolean } {
+  if (!Array.isArray(defs) || defs.length === 0) {
+    return { defs: Array.isArray(defs) ? defs : [], changed: false };
+  }
+
+  const builtInMap = getBuiltInDefinitionsMap(builtInDefs);
+  let anyChanged = false;
+  const nextDefs = defs.map((def) => {
+    const res = applyBuiltInExerciseDefaults(def, builtInMap);
+    if (res.changed) {
+      anyChanged = true;
+    }
+    return res.def;
+  });
+
+  return {
+    defs: anyChanged ? nextDefs : defs,
+    changed: anyChanged
+  };
+}
+
 /**
  * Canonical exercise identity resolver:
  * exerciseDefinitionId -> ExerciseDefinition -> ResolvedExerciseMeta
@@ -349,9 +442,10 @@ export function resolveExercise(
 ): ResolvedExerciseMeta {
   const map = Array.isArray(defsMap) ? createExerciseDefinitionMap(defsMap) : defsMap;
   const targetId = exerciseDefinitionId || '';
-  const def = targetId ? map.get(targetId) : undefined;
+  const rawDef = targetId ? map.get(targetId) : undefined;
 
-  if (def) {
+  if (rawDef) {
+    const def = applyBuiltInExerciseDefaults(rawDef).def;
     const validLoadMode = isValidExerciseLoadMode(def.loadMode) ? def.loadMode : undefined;
     const validPattern = isValidMovementPattern(def.movementPattern) ? def.movementPattern : undefined;
     return {

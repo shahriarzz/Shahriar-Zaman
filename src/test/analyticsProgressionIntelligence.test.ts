@@ -1,23 +1,29 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import {
   buildFitnessIndex,
   selectRepBandPRs,
   selectNonExternalExerciseProgressions,
   selectMovementPatternBalance,
-  evaluateWeeklySetTargets,
   selectWeeklyAnalyticsTrends,
-  isValidWeeklySetTarget,
 } from '../utils/fitnessDerivedSelectors';
 import {
   selectLongitudinalBalanceAlerts,
   selectEvidenceProgressFindings,
   selectExerciseProgressionComparisons,
+  selectUnifiedPerformanceInsights,
 } from '../utils/trainingIntelligence';
 import { computeSessionVolumeByLoadMode, calculateSessionPRs } from '../components/SessionView';
-import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
+import {
+  applyBuiltInExerciseDefaults,
+  backfillBuiltInExerciseDefinitions,
+  createExerciseDefinitionMap,
+  resolveMovementPattern,
+} from '../utils/exerciseResolver';
+import { loadInitialFitnessData, readCanonicalSnapshotEnvelope } from '../utils/fitnessMigration';
+import { INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
 import { ExerciseDefinition, SessionLog, Workout } from '../types/fitness';
 
-describe('Analytics Progression Intelligence, Targets, Movement Patterns & Load Modes (Phases D1–D7)', () => {
+describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load Modes', () => {
   const defs: ExerciseDefinition[] = [
     {
       id: 'bench',
@@ -77,7 +83,11 @@ describe('Analytics Progression Intelligence, Targets, Movement Patterns & Load 
   ];
   const defsMap = createExerciseDefinitionMap(defs);
 
-  it('D1 & D2: tracks rep-band PRs (1-5/6-10/11-15/16-20) and non-external progressions without barbell tonnage/e1RM leakage', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it('D1 & D2: tracks rep-band PRs (1-5/6-10/11-15/16-20) and non-external progressions with rep-aware added_load evaluation', () => {
     const today = '2026-10-15';
     const logs: SessionLog[] = [
       {
@@ -132,11 +142,36 @@ describe('Analytics Progression Intelligence, Targets, Movement Patterns & Load 
 
     const dipProg = nonExt.find((e) => e.exerciseDefinitionId === 'dip_added')!;
     expect(dipProg.improved).toBe(true);
-    expect(dipProg.progressDeltaLabel).toBe('+5kg added load');
+    expect(dipProg.progressDeltaLabel).toBe('+5kg added at 8 reps');
 
     const assistProg = nonExt.find((e) => e.exerciseDefinitionId === 'assist_pullup')!;
     expect(assistProg.improved).toBe(true);
     expect(assistProg.progressDeltaLabel).toBe('-5kg assistance at 10 reps');
+
+    // Rep-aware added_load tradeoff: heavier added weight with FEWER reps is NOT unconditionally improved
+    const tradeoffLogs: SessionLog[] = [
+      {
+        id: 't1',
+        workoutId: 'w1',
+        date: '2026-10-01',
+        complete: true,
+        durationMinutes: 30,
+        sets: { dip_added: [{ id: 'td1', weight: '15', reps: '10', done: true }] },
+      },
+      {
+        id: 't2',
+        workoutId: 'w1',
+        date: '2026-10-12',
+        complete: true,
+        durationMinutes: 30,
+        sets: { dip_added: [{ id: 'td2', weight: '20', reps: '5', done: true }] },
+      },
+    ];
+    const tradeoffIndex = buildFitnessIndex(tradeoffLogs, defsMap, today);
+    const tradeoffProg = selectNonExternalExerciseProgressions(tradeoffIndex, '30d', today)
+      .find((e) => e.exerciseDefinitionId === 'dip_added')!;
+    expect(tradeoffProg.improved).toBeNull();
+    expect(tradeoffProg.progressDeltaLabel).toBe('+5kg added (5 vs 10 reps)');
 
     // SessionView runtime volume & PR calculation respects explicit loadMode
     const sampleWorkout: Workout = {
@@ -206,17 +241,9 @@ describe('Analytics Progression Intelligence, Targets, Movement Patterns & Load 
     });
   });
 
-  it('D4, D6, D7 & C9: validates weekly set targets, triggers conservative longitudinal alerts and deduplicated evidence findings', () => {
-    expect(isValidWeeklySetTarget({ min: 8, max: 12 })).toBe(true);
-    expect(isValidWeeklySetTarget({ min: 14, max: 10 })).toBe(false);
-    expect(isValidWeeklySetTarget({ min: -1, max: 10 })).toBe(false);
-    expect(isValidWeeklySetTarget({ min: 1, max: 101 })).toBe(false);
-    expect(isValidWeeklySetTarget({ min: 1.5, max: 5 })).toBe(false);
-
-    // Evaluate across 4 complete Mon-Sun weeks (Sep 28..Oct 25) + 1 current partial week (Oct 26..28, today = Oct 28)
+  it('D6, D7 & C9: triggers pattern alerts (without weekly targets) and produces deduplicated unified performance insights', () => {
     const today = '2026-10-28';
     const logs: SessionLog[] = [
-      // Prior 30d window benchmark (Sep 01..Sep 27) for exercise comparison
       {
         id: 'prior-1',
         workoutId: 'w1',
@@ -228,7 +255,6 @@ describe('Analytics Progression Intelligence, Targets, Movement Patterns & Load 
           row: [{ id: 'pr', weight: '70', reps: '8', done: true }],
         },
       },
-      // Week 1 (Sep 28-Oct 04): 1 Chest set (below target 4-8)
       {
         id: 'w1',
         workoutId: 'w1',
@@ -237,7 +263,6 @@ describe('Analytics Progression Intelligence, Targets, Movement Patterns & Load 
         durationMinutes: 40,
         sets: { bench: [{ id: 's1', weight: '95', reps: '5', done: true }] },
       },
-      // Week 2 (Oct 05-11): 1 Chest set
       {
         id: 'w2',
         workoutId: 'w1',
@@ -246,7 +271,6 @@ describe('Analytics Progression Intelligence, Targets, Movement Patterns & Load 
         durationMinutes: 40,
         sets: { bench: [{ id: 's2', weight: '97.5', reps: '5', done: true }] },
       },
-      // Week 3 (Oct 12-18): 1 Chest set
       {
         id: 'w3',
         workoutId: 'w1',
@@ -255,7 +279,6 @@ describe('Analytics Progression Intelligence, Targets, Movement Patterns & Load 
         durationMinutes: 40,
         sets: { bench: [{ id: 's3', weight: '100', reps: '5', done: true }] },
       },
-      // Week 4 (Oct 19-25): 1 Squat set (100% lower-body WSE concentration shift!) & 0 Chest sets
       {
         id: 'w4',
         workoutId: 'w1',
@@ -267,24 +290,14 @@ describe('Analytics Progression Intelligence, Targets, Movement Patterns & Load 
           row: [{ id: 'rw4', weight: '80', reps: '8', done: true }],
         },
       },
-      // Week 5 partial (Oct 26-Nov 01, today Oct 28): 0 Chest sets -> must remain 'in_progress'
     ];
 
     const index = buildFitnessIndex(logs, defsMap, today);
     const weeklyTrends = selectWeeklyAnalyticsTrends(index, '90d', today);
-    const targetEvals = evaluateWeeklySetTargets(weeklyTrends, { Chest: { min: 4, max: 8 } });
-
-    const partialEval = targetEvals.find((e) => e.category === 'Chest' && e.weekStartDate === '2026-10-26');
-    expect(partialEval?.status).toBe('in_progress');
-
-    const belowCompleteEvals = targetEvals.filter((e) => e.category === 'Chest' && e.status === 'below');
-    expect(belowCompleteEvals.length).toBeGreaterThanOrEqual(3);
-
     const alerts = selectLongitudinalBalanceAlerts({
       weeklyTrends,
-      targetEvaluations: targetEvals,
+      movementPatternBalance: selectMovementPatternBalance(index, '2026-09-29', today),
     });
-    expect(alerts.some((a) => a.kind === 'target_below' && a.category === 'Chest')).toBe(true);
     expect(alerts.some((a) => a.kind === 'muscle_distribution_shift' && a.muscle === 'quads')).toBe(true);
 
     const exProg = selectExerciseProgressionComparisons(
@@ -305,5 +318,80 @@ describe('Analytics Progression Intelligence, Targets, Movement Patterns & Load 
     expect(findings.length).toBeGreaterThanOrEqual(2);
     expect(findings[0].type).toBe('strength_improvement');
     expect(findings.some((f) => f.type === 'balance_alert')).toBe(true);
+
+    // Unified insights deduplicate alerts already surfaced inside evidenceFindings and map caution alerts to amber Review badge
+    const unified = selectUnifiedPerformanceInsights({
+      evidenceFindings: findings,
+      longitudinalAlerts: [
+        ...alerts,
+        {
+          id: 'caution-coverage-notice',
+          kind: 'coverage_notice',
+          severity: 'caution',
+          title: 'Low movement-pattern coverage',
+          summary: 'Several logged exercises are missing movement-pattern classification.',
+          weeksObserved: 4,
+          matchingWeeksCount: 4,
+          coveragePercent: 55,
+        },
+      ],
+    });
+    const alertIds = unified.filter((i) => i.id.includes('wse-shift-quads'));
+    expect(alertIds).toHaveLength(1);
+    const cautionItem = unified.find((i) => i.id === 'caution-coverage-notice');
+    expect(cautionItem?.badgeLabel).toBe('Review');
+    expect(cautionItem?.badgeColor).toBe('amber');
+  });
+
+  it('backfills built-in exercise movementPattern & loadMode for existing users without overwriting customized definitions or lifecycle markers', () => {
+    const builtInE1 = INITIAL_EXERCISE_DEFINITIONS.find((d) => d.id === 'e1')!;
+    const legacyDefs: ExerciseDefinition[] = [
+      // Unmodified built-in missing movementPattern & loadMode -> should backfill from canonical INITIAL_EXERCISE_DEFINITIONS
+      { id: builtInE1.id, name: builtInE1.name, target: builtInE1.target, equipment: builtInE1.equipment },
+      // Renamed built-in -> must NOT inherit defaults for the original movement
+      { id: 'e2', name: 'My Custom Overhead Press', target: 'Shoulders', equipment: 'Barbell' },
+      // Valid explicit user override -> must NOT be overwritten
+      { id: 'e7', name: 'Wide-Grip Pull-Ups', target: 'Lats', equipment: 'Bodyweight', loadMode: 'added_load', movementPattern: 'vertical_pull' },
+      // Brand new custom exercise -> untouched
+      { id: 'cust_1', name: 'Sled Drag', target: 'Quads', equipment: 'Other' },
+    ];
+
+    const backfilled = backfillBuiltInExerciseDefinitions(legacyDefs, INITIAL_EXERCISE_DEFINITIONS);
+    expect(backfilled.changed).toBe(true);
+    expect(backfilled.defs[0].movementPattern).toBe(builtInE1.movementPattern);
+    expect(backfilled.defs[0].loadMode).toBe(builtInE1.loadMode);
+    expect(backfilled.defs[1].movementPattern).toBeUndefined();
+    expect(backfilled.defs[2].loadMode).toBe('added_load');
+    expect(backfilled.defs[3].movementPattern).toBeUndefined();
+
+    // Resolver helper handles single definition identically
+    expect(resolveMovementPattern(legacyDefs[0])).toBe(builtInE1.movementPattern);
+    expect(applyBuiltInExerciseDefaults(legacyDefs[1], INITIAL_EXERCISE_DEFINITIONS).def.movementPattern).toBeUndefined();
+
+    // End-to-end loadInitialFitnessData snapshot backfill preserves lifecycle markers
+    window.localStorage.setItem('gl_database_snapshot', JSON.stringify({
+      schemaVersion: 2,
+      timestamp: Date.now(),
+      lastReconciliationOperationId: 'op-keep-123',
+      resetOrigin: true,
+      data: {
+        exerciseDefinitions: legacyDefs,
+        workouts: [],
+        logs: {},
+        appState: {
+          cycleStart: '2026-10-01',
+        },
+      },
+    }));
+
+    const loaded = loadInitialFitnessData();
+    expect(loaded.defs.find((d) => d.id === 'e1')?.movementPattern).toBe(builtInE1.movementPattern);
+    expect(loaded.defs.find((d) => d.id === 'e2')?.movementPattern).toBeUndefined();
+    const envelope = readCanonicalSnapshotEnvelope();
+    expect(envelope.status).toBe('ok');
+    if (envelope.status === 'ok') {
+      expect(envelope.lastReconciliationOperationId).toBe('op-keep-123');
+      expect(envelope.resetOrigin).toBe(true);
+    }
   });
 });

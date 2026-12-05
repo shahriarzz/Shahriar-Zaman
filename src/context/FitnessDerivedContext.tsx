@@ -265,19 +265,8 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
     const comparisonEndStr = format(subDays(currentDate, 28), 'yyyy-MM-dd');
     const comparisonStartStr = format(subDays(currentDate, 55), 'yyyy-MM-dd');
 
-    let sumCompleted = 0;
-    let sumEligible = 0;
-    Object.entries(index.eligibleSetRowsByDate || {}).forEach(([d, eligible]) => {
-      if (d >= currentStartStr && d <= currentEndStr) {
-        sumEligible += (typeof eligible === 'number' ? eligible : Number(eligible) || 0);
-        sumCompleted += (index.completedSetsByDate[d] || 0);
-      }
-    });
-    const completionRate = sumEligible > 0 ? sumCompleted / sumEligible : undefined;
-
     return calculatePerformanceScore({
       adherence: adherenceInsight,
-      completionRate,
       strengthTrend,
       index,
       now: currentDate,

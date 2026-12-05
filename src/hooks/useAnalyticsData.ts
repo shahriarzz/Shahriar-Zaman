@@ -3,7 +3,6 @@ import { format, isSameMonth, subDays } from 'date-fns';
 import { useFitness } from '../context/FitnessContext';
 import { useFitnessDerivedData } from './useFitnessDerivedData';
 import { WorkoutType } from '../types/fitness';
-import { WeeklySetTargetRange } from '../types/tabViewState';
 import {
   selectTimeRangeAnalytics,
   selectMonthlyHeatmapSummary,
@@ -11,20 +10,17 @@ import {
   selectDefault1RMExerciseId,
   selectWeeklyAnalyticsTrends,
   selectMovementPatternBalance,
-  evaluateWeeklySetTargets,
   selectRepBandPRs,
   selectNonExternalExerciseProgressions
 } from '../utils/fitnessDerivedSelectors';
 import {
   selectExerciseProgressionComparisons,
   selectLongitudinalBalanceAlerts,
-  selectEvidenceProgressFindings
+  selectEvidenceProgressFindings,
+  selectUnifiedPerformanceInsights
 } from '../utils/trainingIntelligence';
 import { selectMuscleWorkloadContext } from '../utils/muscleIntelligence';
-import {
-  MUSCLE_CATEGORIES,
-  MuscleCategory
-} from '../utils/exerciseResolver';
+import { MUSCLE_CATEGORIES } from '../utils/exerciseResolver';
 import { resolveLocalCalendarDate } from '../utils/fitnessCalculations';
 import { WORKOUT_COLORS } from '../utils/fitnessHelpers';
 import { SEMANTIC_COLORS } from '../styles/tokens';
@@ -38,15 +34,13 @@ export interface UseAnalyticsDataParams {
   muscleMetric: MuscleMetric;
   selected1RMExerciseId: string | null;
   currentHeatmapMonth: Date;
-  weeklySetTargets?: Partial<Record<MuscleCategory, WeeklySetTargetRange>>;
 }
 
 export function useAnalyticsData({
   timeRange,
   muscleMetric,
   selected1RMExerciseId,
-  currentHeatmapMonth,
-  weeklySetTargets
+  currentHeatmapMonth
 }: UseAnalyticsDataParams) {
   const { appState } = useFitness();
   const {
@@ -196,10 +190,6 @@ export function useAnalyticsData({
     return selectMovementPatternBalance(index, activeWindowStartDate, validTodayStr);
   }, [index, activeWindowStartDate, validTodayStr]);
 
-  const targetEvaluations = useMemo(() => {
-    return evaluateWeeklySetTargets(weeklyTrends, weeklySetTargets);
-  }, [weeklyTrends, weeklySetTargets]);
-
   const exerciseProgressions = useMemo(() => {
     if (!baseAggregated.currentRange || !baseAggregated.previousRange) return [];
     return selectExerciseProgressionComparisons(
@@ -226,10 +216,9 @@ export function useAnalyticsData({
   const longitudinalAlerts = useMemo(() => {
     return selectLongitudinalBalanceAlerts({
       weeklyTrends,
-      targetEvaluations,
       movementPatternBalance
     });
-  }, [weeklyTrends, targetEvaluations, movementPatternBalance]);
+  }, [weeklyTrends, movementPatternBalance]);
 
   const evidenceFindings = useMemo(() => {
     return selectEvidenceProgressFindings({
@@ -261,6 +250,14 @@ export function useAnalyticsData({
     ];
   }, [aggregated.rangeLogsCount, evidenceFindings]);
 
+  const unifiedInsights = useMemo(() => {
+    return selectUnifiedPerformanceInsights({
+      evidenceFindings,
+      longitudinalAlerts,
+      fallbackSentences: insightsList
+    });
+  }, [evidenceFindings, longitudinalAlerts, insightsList]);
+
   return {
     index,
     workoutMap,
@@ -275,7 +272,6 @@ export function useAnalyticsData({
     workoutPieData,
     weeklyTrends,
     movementPatternBalance,
-    targetEvaluations,
     exerciseProgressions,
     repBandPRs,
     nonExternalProgressions,
@@ -283,6 +279,7 @@ export function useAnalyticsData({
     longitudinalAlerts,
     evidenceFindings,
     insightsList,
+    unifiedInsights,
     getCycleDayForDate
   };
 }

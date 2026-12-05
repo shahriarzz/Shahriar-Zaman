@@ -1,0 +1,320 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Cell
+} from 'recharts';
+import { ChevronDown, ChevronUp } from 'lucide-react';
+import {
+  PeriodComparisonSummary,
+  WeeklyAnalyticsTrendsResult
+} from '../../utils/fitnessDerivedSelectors';
+import { WeeklyTrendMetric } from '../../types/tabViewState';
+import { haptics } from '../../utils/haptics';
+import { cn } from '../../lib/utils';
+import {
+  Section,
+  SegmentedControl,
+  EmptyState,
+  Badge,
+  Button,
+  Stack,
+  Grid,
+  ChartTooltip,
+  SURFACE,
+  BORDER,
+  RADIUS,
+  GAP,
+  TYPOGRAPHY,
+  CHART_THEME,
+  CHART_GRID_PROPS,
+  CHART_AXIS_PROPS
+} from '../ui';
+
+const CATEGORY_STACK_COLORS = [
+  CHART_THEME.emerald,
+  CHART_THEME.indigo,
+  CHART_THEME.orange,
+  CHART_THEME.amber,
+  CHART_THEME.zinc
+] as const;
+
+export interface WeeklyTrainingTrendsProps {
+  weeklyTrends?: WeeklyAnalyticsTrendsResult | null;
+  weeklyTrendMetric: WeeklyTrendMetric;
+  onChangeWeeklyTrendMetric: (metric: WeeklyTrendMetric) => void;
+  periodComparison?: PeriodComparisonSummary | null;
+}
+
+export const WeeklyTrainingTrends: React.FC<WeeklyTrainingTrendsProps> = ({
+  weeklyTrends,
+  weeklyTrendMetric,
+  onChangeWeeklyTrendMetric,
+  periodComparison
+}) => {
+  const [showPeriodComparison, setShowPeriodComparison] = useState<boolean>(false);
+
+  const weeklyWeeks = weeklyTrends?.weeks ?? [];
+
+  const weeklyCategorySeriesKeys = useMemo(() => {
+    if (weeklyWeeks.length === 0) return [];
+    const totals = new Map<string, number>();
+    weeklyWeeks.forEach((week) => {
+      (week.categoryDistributionGroups || []).forEach((grp) => {
+        totals.set(grp.label, (totals.get(grp.label) || 0) + grp.volume);
+      });
+    });
+    const ordered = Array.from(totals.entries())
+      .filter(([, v]) => v > 0)
+      .sort((a, b) => {
+        if (a[0] === 'Other') return 1;
+        if (b[0] === 'Other') return -1;
+        return b[1] - a[1];
+      })
+      .map(([name]) => name);
+    return ordered.slice(0, 5);
+  }, [weeklyWeeks]);
+
+  const weeklyChartRows = useMemo(() => {
+    return weeklyWeeks.map((week) => {
+      const row: Record<string, any> = {
+        ...week,
+        chartValue:
+          weeklyTrendMetric === 'sets'
+            ? week.completedSets
+            : weeklyTrendMetric === 'sessions'
+            ? week.completedSessions
+            : week.volume
+      };
+      weeklyCategorySeriesKeys.forEach((key) => {
+        const match = (week.categoryDistributionGroups || []).find((g) => g.label === key);
+        row[`cat_${key}`] = match ? match.volume : 0;
+      });
+      return row;
+    });
+  }, [weeklyWeeks, weeklyTrendMetric, weeklyCategorySeriesKeys]);
+
+  return (
+    <Section
+      eyebrow="Monday–Sunday Calendar Weeks"
+      eyebrowColor="emerald"
+      title="Weekly Training Trends"
+      description="Weekly totals across the active window. Partial or in-progress boundary weeks are dimmed and excluded from week-over-week % deltas."
+      padding="section"
+      action={
+        <SegmentedControl<WeeklyTrendMetric>
+          options={[
+            { value: 'volume', label: 'Volume' },
+            { value: 'category', label: 'By Muscle' },
+            { value: 'sets', label: 'Sets' },
+            { value: 'sessions', label: 'Sessions' }
+          ]}
+          value={weeklyTrendMetric}
+          onChange={(m) => {
+            haptics.selection();
+            onChangeWeeklyTrendMetric(m);
+          }}
+          accent="emerald"
+          size="sm"
+        />
+      }
+    >
+      <Stack spacing="lg">
+        {weeklyChartRows.length > 0 ? (
+          <div
+            className="h-64 w-full"
+            role="img"
+            aria-label={`Weekly training trends bar chart by ${weeklyTrendMetric} across ${weeklyChartRows.length} calendar weeks`}
+          >
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={weeklyChartRows} margin={{ top: 10, right: 16, left: -4, bottom: 6 }}>
+                <CartesianGrid {...CHART_GRID_PROPS} vertical={false} />
+                <XAxis dataKey="label" {...CHART_AXIS_PROPS} interval="preserveStartEnd" minTickGap={20} />
+                <YAxis
+                  {...CHART_AXIS_PROPS}
+                  width={48}
+                  tickFormatter={(v) =>
+                    weeklyTrendMetric === 'volume' || weeklyTrendMetric === 'category'
+                      ? `${Math.round(v / 1000)}k`
+                      : `${Math.round(v)}`
+                  }
+                />
+                <Tooltip
+                  isAnimationActive={false}
+                  animationDuration={0}
+                  content={({ active, payload }) => {
+                    if (active && payload && payload.length) {
+                      const d = payload[0].payload;
+                      return (
+                        <ChartTooltip>
+                          <p className="text-zinc-300 font-bold">
+                            {d.weekStartDate} – {d.weekEndDate}
+                          </p>
+                          <p className={cn(TYPOGRAPHY.caption, d.status === 'complete' ? 'text-emerald-400' : 'text-amber-400')}>
+                            {d.status === 'complete' ? 'Complete Mon–Sun week' : 'Partial / In-progress week'}
+                          </p>
+                          {weeklyTrendMetric === 'category' ? (
+                            <div className="space-y-0.5 pt-1">
+                              {(d.categoryDistributionGroups || []).map((grp: any) => (
+                                <p key={grp.label} className={cn(TYPOGRAPHY.caption, "tabular-nums text-zinc-200")}>
+                                  {grp.label}: {Math.round(grp.volume).toLocaleString()} kg
+                                </p>
+                              ))}
+                              <p className={cn(TYPOGRAPHY.caption, "text-emerald-400 font-bold tabular-nums")}>
+                                Total: {Math.round(d.volume).toLocaleString()} kg
+                              </p>
+                            </div>
+                          ) : (
+                            <>
+                              <p className="text-emerald-400 font-bold text-sm tabular-nums">
+                                {weeklyTrendMetric === 'volume'
+                                  ? `${Math.round(d.volume).toLocaleString()} kg`
+                                  : weeklyTrendMetric === 'sets'
+                                  ? `${d.completedSets} completed sets`
+                                  : `${d.completedSessions} completed sessions`}
+                              </p>
+                              {d.status === 'complete' && d.volumeWoWPct !== null && weeklyTrendMetric === 'volume' && (
+                                <p className={cn(TYPOGRAPHY.caption, "tabular-nums")}>
+                                  WoW vs prior complete week: {d.volumeWoWPct > 0 ? `+${d.volumeWoWPct}%` : `${d.volumeWoWPct}%`}
+                                </p>
+                              )}
+                            </>
+                          )}
+                        </ChartTooltip>
+                      );
+                    }
+                    return null;
+                  }}
+                />
+                {weeklyTrendMetric === 'category' && weeklyCategorySeriesKeys.length > 0 ? (
+                  weeklyCategorySeriesKeys.map((key, idx) => (
+                    <Bar
+                      key={key}
+                      isAnimationActive={false}
+                      dataKey={`cat_${key}`}
+                      stackId="primaryCats"
+                      fill={CATEGORY_STACK_COLORS[idx % CATEGORY_STACK_COLORS.length]}
+                      name={key}
+                    />
+                  ))
+                ) : (
+                  <Bar isAnimationActive={false} dataKey="chartValue" radius={[6, 6, 0, 0]}>
+                    {weeklyChartRows.map((row) => (
+                      <Cell
+                        key={row.weekStartDate}
+                        fill={CHART_THEME.emerald}
+                        fillOpacity={row.status === 'complete' ? 1 : 0.35}
+                      />
+                    ))}
+                  </Bar>
+                )}
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        ) : (
+          <EmptyState
+            size="compact"
+            title="No weekly trend data"
+            description="Complete sessions to chart Monday–Sunday weekly training volume and workload."
+          />
+        )}
+
+        {weeklyTrendMetric === 'category' && weeklyCategorySeriesKeys.length > 0 && (
+          <div className={cn("flex flex-wrap items-center pt-1", GAP.xs)}>
+            <span className={cn(TYPOGRAPHY.helperText)}>Primary muscle tonnage:</span>
+            {weeklyCategorySeriesKeys.map((key, idx) => (
+              <Badge
+                key={key}
+                label={key}
+                colorOverride={CATEGORY_STACK_COLORS[idx % CATEGORY_STACK_COLORS.length]}
+                variant="subtle"
+                size="sm"
+              />
+            ))}
+          </div>
+        )}
+
+        {/* Secondary Period Comparison Breakdown behind progressive disclosure */}
+        {periodComparison ? (
+          <div className={cn("p-3 border space-y-2", SURFACE.recessed, BORDER.subtle, RADIUS.button)}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className={cn(TYPOGRAPHY.eyebrow, "text-zinc-400 block")}>
+                  Equal-Period Comparison ({periodComparison.currentRange.start} → {periodComparison.currentRange.end} vs {periodComparison.previousRange.start} → {periodComparison.previousRange.end})
+                </span>
+                {!showPeriodComparison && (
+                  <p className={cn(TYPOGRAPHY.helperText, "tabular-nums mt-0.5")}>
+                    {Math.round(periodComparison.current.volume).toLocaleString()} kg ({periodComparison.volume.label}) ·{' '}
+                    {periodComparison.current.completedSets} sets · {periodComparison.current.completedSessions} sessions
+                  </p>
+                )}
+              </div>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  haptics.selection();
+                  setShowPeriodComparison((prev) => !prev);
+                }}
+                aria-expanded={showPeriodComparison}
+                icon={showPeriodComparison ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                iconPosition="right"
+              >
+                {showPeriodComparison ? 'Hide Comparison' : 'Period Breakdown'}
+              </Button>
+            </div>
+            {showPeriodComparison && (
+              <Grid cols={2} colsLg={4} gap="xs">
+                <div className={cn("p-2.5 border", SURFACE.default, BORDER.subtle, RADIUS.badge)}>
+                  <span className={cn(TYPOGRAPHY.label, "block")}>External Tonnage</span>
+                  <span className={cn(TYPOGRAPHY.listValue, "block mt-0.5")}>
+                    {Math.round(periodComparison.current.volume).toLocaleString()} kg
+                  </span>
+                  <span className={cn(TYPOGRAPHY.helperText)}>
+                    Prior: {Math.round(periodComparison.previous.volume).toLocaleString()} kg ({periodComparison.volume.label})
+                  </span>
+                </div>
+                <div className={cn("p-2.5 border", SURFACE.default, BORDER.subtle, RADIUS.badge)}>
+                  <span className={cn(TYPOGRAPHY.label, "block")}>Completed Sets</span>
+                  <span className={cn(TYPOGRAPHY.listValue, "block mt-0.5")}>
+                    {periodComparison.current.completedSets}
+                  </span>
+                  <span className={cn(TYPOGRAPHY.helperText)}>
+                    Prior: {periodComparison.previous.completedSets} ({periodComparison.completedSets.label})
+                  </span>
+                </div>
+                <div className={cn("p-2.5 border", SURFACE.default, BORDER.subtle, RADIUS.badge)}>
+                  <span className={cn(TYPOGRAPHY.label, "block")}>Sessions / Active Days</span>
+                  <span className={cn(TYPOGRAPHY.listValue, "block mt-0.5")}>
+                    {periodComparison.current.completedSessions} / {periodComparison.current.activeDays}d
+                  </span>
+                  <span className={cn(TYPOGRAPHY.helperText)}>
+                    Prior: {periodComparison.previous.completedSessions} / {periodComparison.previous.activeDays}d
+                  </span>
+                </div>
+                <div className={cn("p-2.5 border", SURFACE.default, BORDER.subtle, RADIUS.badge)}>
+                  <span className={cn(TYPOGRAPHY.label, "block")}>Attributed WSE</span>
+                  <span className={cn(TYPOGRAPHY.listValue, "block mt-0.5")}>
+                    {periodComparison.current.muscleBalance.totalAttributedWSE}
+                  </span>
+                  <span className={cn(TYPOGRAPHY.helperText)}>
+                    Prior: {periodComparison.previous.muscleBalance.totalAttributedWSE} ({periodComparison.muscleWSE.label})
+                  </span>
+                </div>
+              </Grid>
+            )}
+          </div>
+        ) : (
+          <p className={cn(TYPOGRAPHY.helperText)}>
+            ALL time range shows cumulative history and has no preceding equal-length comparison window.
+          </p>
+        )}
+      </Stack>
+    </Section>
+  );
+};

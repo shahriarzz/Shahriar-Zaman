@@ -159,7 +159,6 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
     // Performance score must return Unavailable (not synthetic 70+) when insufficient samples exist
     const perf = calculatePerformanceScore({
       adherence,
-      completionRate: 1.0,
       strengthTrend: { percentChange: 0, confidence: 'low', comparableExercises: 0, currentValue: null, previousValue: null, exerciseBreakdown: [] },
       index: emptyIndex,
       now: testNow
@@ -329,7 +328,6 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
     const indexNoStrength = buildFitnessIndex(logsNoStrength, defsMap, testNow);
     const unavailablePerf = calculatePerformanceScore({
       adherence: adherenceMock,
-      completionRate: 1.0,
       strengthTrend: {
         percentChange: 0,
         confidence: 'low',
@@ -346,10 +344,9 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
     expect(unavailablePerf.status).toBe('Unavailable');
     expect(unavailablePerf.confidence).toBe('low');
 
-    // When strengthProgression meets >= 3 comparable exercises (sum >= 0.85), score computes cleanly with medium/high confidence
+    // When all 4 core components meet minimums (100% weight), score computes cleanly as Custom Index and Previous Session stays 0% diagnostic
     const strongPerf = calculatePerformanceScore({
       adherence: adherenceMock,
-      completionRate: 1.0,
       strengthTrend: {
         percentChange: 4,
         confidence: 'high',
@@ -364,9 +361,15 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
 
     expect(strongPerf.score).not.toBeNull();
     expect(strongPerf.confidence).not.toBe('low');
-    expect(strongPerf.availableComponentsCount).toBeGreaterThanOrEqual(4);
-    expect(strongPerf.availableWeightSum).toBeGreaterThanOrEqual(0.85);
-    expect(['Good', 'Strong', 'Excellent']).toContain(strongPerf.status);
+    expect(strongPerf.availableComponentsCount).toBe(4);
+    expect(strongPerf.availableWeightSum).toBe(1);
+    expect(strongPerf.components.adherence.baseWeight).toBe(0.30);
+    expect(strongPerf.components.completion.baseWeight).toBe(0.15);
+    expect(strongPerf.components.strengthProgression.baseWeight).toBe(0.35);
+    expect(strongPerf.components.volumeConsistency.baseWeight).toBe(0.20);
+    expect(strongPerf.components.performanceVsPrevious.baseWeight).toBe(0);
+    expect(strongPerf.components.performanceVsPrevious.weight).toBe(0);
+    expect(strongPerf.status).toBe('Custom Index');
   });
 
   // 7. Training streak & frequency

@@ -48,7 +48,6 @@ import {
   MOVEMENT_PATTERN_LABELS,
   ResolvedExerciseMeta
 } from './exerciseResolver';
-import { WeeklySetTargetRange } from '../types/tabViewState';
 import { calculateAdherence, calculateTrainingStreak } from './trainingIntelligence';
 import {
   MuscleGroup,
@@ -368,23 +367,6 @@ export interface MovementPatternBalanceResult {
     available: boolean;
     note: string;
   };
-}
-
-export type WeeklyTargetEvaluationStatus =
-  | 'no_target'
-  | 'in_progress'
-  | 'below'
-  | 'within'
-  | 'above';
-
-export interface WeeklyCategoryTargetEvaluation {
-  category: MuscleCategory;
-  weekStartDate: string;
-  weekStatus: WeeklyBucketStatus;
-  sets: number;
-  target: WeeklySetTargetRange | null;
-  status: WeeklyTargetEvaluationStatus;
-  label: string;
 }
 
 export interface WindowCadenceSummary {
@@ -2385,99 +2367,6 @@ export function selectMovementPatternBalance(
   };
 }
 
-export function isValidWeeklySetTarget(
-  target: WeeklySetTargetRange | null | undefined
-): target is WeeklySetTargetRange {
-  if (!target || typeof target !== 'object') return false;
-  return (
-    Number.isInteger(target.min) &&
-    Number.isInteger(target.max) &&
-    target.min >= 0 &&
-    target.max >= target.min &&
-    target.max <= 100
-  );
-}
-
-/**
- * Phase D4: Evaluates weekly primary-category completed sets strictly against user-defined min/max targets.
- * Partial weeks remain 'in_progress' and are never flagged as below target.
- */
-export function evaluateWeeklySetTargets(
-  weeklyTrends: WeeklyAnalyticsTrendsResult,
-  weeklySetTargets: Partial<Record<MuscleCategory, WeeklySetTargetRange>> | undefined | null
-): WeeklyCategoryTargetEvaluation[] {
-  if (!weeklyTrends.weeks.length || !weeklySetTargets) return [];
-  const results: WeeklyCategoryTargetEvaluation[] = [];
-
-  for (const cat of MUSCLE_CATEGORIES) {
-    const rawTarget = weeklySetTargets[cat];
-    const validTarget = isValidWeeklySetTarget(rawTarget) ? rawTarget : null;
-
-    for (const week of weeklyTrends.weeks) {
-      const sets = week.setsByCategory[cat] || 0;
-      if (!validTarget) {
-        results.push({
-          category: cat,
-          weekStartDate: week.weekStartDate,
-          weekStatus: week.status,
-          sets,
-          target: null,
-          status: 'no_target',
-          label: 'No target set'
-        });
-        continue;
-      }
-
-      if (week.status !== 'complete') {
-        results.push({
-          category: cat,
-          weekStartDate: week.weekStartDate,
-          weekStatus: week.status,
-          sets,
-          target: validTarget,
-          status: 'in_progress',
-          label: 'Week in progress'
-        });
-        continue;
-      }
-
-      if (sets < validTarget.min) {
-        results.push({
-          category: cat,
-          weekStartDate: week.weekStartDate,
-          weekStatus: week.status,
-          sets,
-          target: validTarget,
-          status: 'below',
-          label: 'Below entered target'
-        });
-      } else if (sets > validTarget.max) {
-        results.push({
-          category: cat,
-          weekStartDate: week.weekStartDate,
-          weekStatus: week.status,
-          sets,
-          target: validTarget,
-          status: 'above',
-          label: 'Above entered target'
-        });
-      } else {
-        results.push({
-          category: cat,
-          weekStartDate: week.weekStartDate,
-          weekStatus: week.status,
-          sets,
-          target: validTarget,
-          status: 'within',
-          label: 'Within entered target'
-        });
-      }
-    }
-  }
-
-  return results;
-}
-
 /**
  * Phase D1: Selects canonical rep-range personal records (1-5, 6-10, 11-15, 16-20)
  * for external-load exercises sorted by most recent achievement.
@@ -2591,13 +2480,45 @@ export function selectNonExternalExerciseProgressions(
           improved = null;
         }
       } else if (meta.resolvedLoadMode === 'added_load') {
-        if (latest.bestAddedLoad !== null && prev.bestAddedLoad !== null && latest.bestAddedLoad !== prev.bestAddedLoad) {
+        if (latest.bestAddedLoad !== null && prev.bestAddedLoad !== null) {
           const diff = Math.round((latest.bestAddedLoad - prev.bestAddedLoad) * 10) / 10;
-          progressDeltaLabel = `${diff > 0 ? '+' : ''}${diff}kg added load`;
-          improved = diff > 0;
+          if (diff > 0) {
+            if (latest.repsAtBestAddedLoad >= prev.repsAtBestAddedLoad) {
+              progressDeltaLabel = `+${diff}kg added at ${latest.repsAtBestAddedLoad} reps`;
+              improved = true;
+            } else {
+              // Heavier added load with fewer reps is a load/rep tradeoff, never unconditionally improved
+              progressDeltaLabel = `+${diff}kg added (${latest.repsAtBestAddedLoad} vs ${prev.repsAtBestAddedLoad} reps)`;
+              improved = null;
+            }
+          } else if (diff < 0) {
+            if (latest.repsAtBestAddedLoad <= prev.repsAtBestAddedLoad) {
+              progressDeltaLabel = `${diff}kg added at ${latest.repsAtBestAddedLoad} reps`;
+              improved = false;
+            } else {
+              progressDeltaLabel = `${diff}kg added (${latest.repsAtBestAddedLoad} vs ${prev.repsAtBestAddedLoad} reps)`;
+              improved = null;
+            }
+          } else if (latest.repsAtBestAddedLoad !== prev.repsAtBestAddedLoad) {
+            const repDiff = latest.repsAtBestAddedLoad - prev.repsAtBestAddedLoad;
+            progressDeltaLabel = `${repDiff > 0 ? '+' : ''}${repDiff} reps at +${latest.bestAddedLoad}kg added`;
+            improved = repDiff > 0;
+          } else if (latest.bestSetReps !== prev.bestSetReps) {
+            const repDiff = latest.bestSetReps - prev.bestSetReps;
+            progressDeltaLabel = `${repDiff > 0 ? '+' : ''}${repDiff} best reps`;
+            improved = repDiff > 0;
+          }
         } else if (latest.bestAddedLoad !== null && prev.bestAddedLoad === null) {
-          progressDeltaLabel = `+${latest.bestAddedLoad}kg added load recorded`;
-          improved = true;
+          if (latest.repsAtBestAddedLoad >= prev.bestSetReps) {
+            progressDeltaLabel = `+${latest.bestAddedLoad}kg added at ${latest.repsAtBestAddedLoad} reps`;
+            improved = true;
+          } else {
+            progressDeltaLabel = `+${latest.bestAddedLoad}kg added (${latest.repsAtBestAddedLoad} vs ${prev.bestSetReps} BW reps)`;
+            improved = null;
+          }
+        } else if (latest.bestAddedLoad === null && prev.bestAddedLoad !== null) {
+          progressDeltaLabel = `${latest.bestSetReps} BW reps (prev +${prev.bestAddedLoad}kg)`;
+          improved = null;
         } else if (latest.bestSetReps !== prev.bestSetReps) {
           const diff = latest.bestSetReps - prev.bestSetReps;
           progressDeltaLabel = `${diff > 0 ? '+' : ''}${diff} best reps`;

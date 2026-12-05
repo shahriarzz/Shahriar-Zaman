@@ -1,7 +1,7 @@
 import React from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import { TrendingUp, Calendar as CalendarIcon, Repeat, ChevronRight, Trash2, Dumbbell, CheckCircle2 } from 'lucide-react';
-import { WORKOUT_COLORS, formatCompactWeight } from '../utils/fitnessHelpers';
+import { formatCompactWeight } from '../utils/fitnessHelpers';
 import { formatDateStr, computeBodyWeightSparklinePoints } from '../utils/dashboardSelectors';
 import { Calendar } from './Calendar';
 import { haptics } from '../utils/haptics';
@@ -365,7 +365,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   {focusBadgeLabel && (
                     <Badge
                       label={focusBadgeLabel}
-                      colorOverride={WORKOUT_COLORS[todayWorkout.type]}
+                      color={todayWorkout.type}
                       variant="subtle"
                     />
                   )}

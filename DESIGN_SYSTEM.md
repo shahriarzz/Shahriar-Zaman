@@ -84,9 +84,9 @@ Current mapping:
 |---|---|
 | `push` | `#facc15` |
 | `pull` | `#38bdf8` |
-| `hybrid` | `#c026d3` |
+| `hybrid` | `#e879f9` |
 | `rest` | `#22c55e` |
-| `date` | `#f43f8e` |
+| `date` | `#fb7185` |
 | `upper` | `#fb923c` |
 | `lower` | `#84cc16` |
 | `custom` | `#a78bfa` |
@@ -221,9 +221,9 @@ Use and extend existing primitives before creating alternatives. The current `sr
 | `Card` | Shared surface, border, radius, padding, and state/accent styling (`standard`, `elevated`, `interactive`, `recessed`, `selected`, `warning`, `destructive` variants; `'left' | 'top'` accent variants; no default elevation on standard) |
 | `Section` | Card-based section composition with optional `SectionHeader` |
 | `SectionHeader` | Reusable section heading, supporting description, and action |
-| `StatCard` | Compact metric presentation; defaults to neutral `'zinc'` accent unless status requires semantic color |
+| `StatCard` | Compact metric presentation with optional `info` explanation modal (`info.details` supports structured component breakdowns); defaults to neutral `'zinc'` accent unless status requires semantic color |
 | `AchievementCard` | Achievement/record-specific presentation; keep its role narrow |
-| `Badge` | Compact status or category label (workout identity must use `WORKOUT_COLORS`, never a generic emerald `'workout'` tone) |
+| `Badge` | Compact status or category label (workout identity must use `WORKOUT_COLORS`, never a generic emerald `'workout'` tone; `subtle`/`outline` dark-surface text enforces `>= 4.6:1` WCAG contrast) |
 | `Button` | Standardized button variants, sizes (`sm`, `md`, `lg`, `icon` at 44px min), focus/disabled states |
 | `Input`, `Textarea` | Shared text-entry controls |
 | `Banner` | Inline notice/alert variants (non-elevated by default; distinct semantic borders & subtle fills; no gradients or ping dots) |

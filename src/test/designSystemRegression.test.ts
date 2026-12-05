@@ -110,11 +110,12 @@ describe('Design System Consolidation & Token Contracts', () => {
       // Workout categories have distinct visual meaning and must not be blindly recolored
       expect(WORKOUT_COLORS.push).toBe('#facc15');
       expect(WORKOUT_COLORS.pull).toBe('#38bdf8');
-      expect(WORKOUT_COLORS.hybrid).toBe('#c026d3');
+      expect(WORKOUT_COLORS.hybrid).toBe('#e879f9');
       expect(WORKOUT_COLORS.rest).toBe('#22c55e');
       expect(WORKOUT_COLORS.upper).toBe('#fb923c');
       expect(WORKOUT_COLORS.lower).toBe('#84cc16');
       expect(WORKOUT_COLORS.custom).toBe('#a78bfa');
+      expect(WORKOUT_COLORS.date).toBe('#fb7185');
     });
   });
 
