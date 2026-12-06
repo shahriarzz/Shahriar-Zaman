@@ -44,7 +44,11 @@ export const PerformanceInsights: React.FC<PerformanceInsightsProps> = ({
   const visibleInsights = showAllInsights ? unifiedInsights : unifiedInsights.slice(0, 3);
 
   return (
-    <Grid cols={1} colsLg={3} gap="lg">
+    <>
+      <div className={cn("pt-2 border-t", BORDER.subtle)}>
+        <p className={cn(TYPOGRAPHY.eyebrow, "text-zinc-400")}>04 · Training Patterns & Insights</p>
+      </div>
+      <Grid cols={1} colsLg={3} gap="lg">
       {/* Performance Insights as one unified deduplicated, priority-sorted list */}
       <Section
         eyebrow="Evidence-Backed Findings"
@@ -193,6 +197,7 @@ export const PerformanceInsights: React.FC<PerformanceInsightsProps> = ({
           )}
         </div>
       </Section>
-    </Grid>
+      </Grid>
+    </>
   );
 };

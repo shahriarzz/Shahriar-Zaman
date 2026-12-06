@@ -117,13 +117,15 @@ const FitnessProviderInner: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const resetPromise = (async () => {
       try {
+        // Synchronously clear account-owned local state before awaiting async IndexedDB cleanup
+        data.resetToDefaultData();
+        clearActiveSession();
+        clearDeletedIdsTracker();
+
         const clearRes = await clearAutoBackupsForResetRef.current();
         if (!clearRes || !clearRes.success) {
           throw new Error(clearRes?.message || 'Failed to clear previous account backups cleanly.');
         }
-        data.resetToDefaultData();
-        clearActiveSession();
-        clearDeletedIdsTracker();
       } catch (err) {
         console.error("Account boundary reset coordinator error:", err);
         throw err;

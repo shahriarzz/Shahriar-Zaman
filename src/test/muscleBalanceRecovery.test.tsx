@@ -154,29 +154,46 @@ describe('MuscleBalanceRecovery Component UI & Interaction Suite', () => {
     const index = buildFitnessIndex([log], defsMap, '2026-04-14');
     renderWithIndex(index, { startDate: '2026-04-01', endDate: '2026-04-14', referenceDate: '2026-04-14' });
 
-    // Initial state: top 6 visible
+    // Initial state: top 6 visible on both Stimulus and Recent Workload cards
     expect(container.textContent).toContain('View All (15 Anatomical Groups)');
+    expect(container.textContent).toContain('View All (15)');
+    expect(container.textContent).toContain('Percentages show each muscle’s share of total attributed WSE; WSE is an estimate; one completed set can contribute to multiple muscles.');
+    expect(container.textContent).toContain('Recency-weighted workload indicator only (not physiological recovery, readiness, fatigue, or injury risk).');
 
-    // Toggle to view all 15
+    // Toggle to view all 15 in Estimated Muscle Stimulus card ONLY
     const viewAllBtn = Array.from(container.querySelectorAll('button')).find(b =>
       b.textContent?.includes('View All (15 Anatomical Groups)')
     ) as HTMLButtonElement;
     expect(viewAllBtn).toBeDefined();
 
+    const residualToggleBtn = Array.from(container.querySelectorAll('button')).find(b =>
+      b.textContent?.trim() === 'View All (15)'
+    ) as HTMLButtonElement;
+    expect(residualToggleBtn).toBeDefined();
+
     act(() => {
       viewAllBtn.click();
     });
 
-    // All 15 groups displayed, including 0-exposure groups with tag
+    // Stimulus card expanded; Recent Workload Estimate stays independently collapsed at Top 6
     expect(container.textContent).toContain('Show Top 6');
     expect(container.textContent).toContain('(0 exposure)');
     expect(container.textContent).toContain('Calves');
+    expect(residualToggleBtn.getAttribute('aria-expanded')).toBe('false');
 
-    // Toggle back to Top 6
+    // Expand Recent Workload Estimate independently -> shows all 15 residual muscles (ranked #1..#15)
+    act(() => {
+      residualToggleBtn.click();
+    });
+    expect(residualToggleBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(container.textContent).toContain('#15');
+
+    // Toggle Stimulus card back to Top 6 -> Recent Workload remains expanded independently
     act(() => {
       viewAllBtn.click();
     });
     expect(container.textContent).toContain('View All (15 Anatomical Groups)');
+    expect(residualToggleBtn.getAttribute('aria-expanded')).toBe('true');
   });
 
   it('displays residual stimulus with 2-decimal precision and authoritative peak label', () => {

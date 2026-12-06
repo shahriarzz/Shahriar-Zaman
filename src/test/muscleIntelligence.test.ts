@@ -778,6 +778,9 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
       expect(balance.allGroups).toHaveLength(15);
       // groups is exactly the top 6 slice of allGroups
       expect(balance.groups).toEqual(balance.allGroups.slice(0, 6));
+      // sharePercent across all 15 groups represents distribution summing to ~100%
+      const totalShare = balance.allGroups.reduce((sum, g) => sum + g.sharePercent, 0);
+      expect(totalShare).toBeCloseTo(100, 0);
     });
   });
 

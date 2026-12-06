@@ -1435,6 +1435,12 @@ describe('Design System Consolidation & Token Contracts', () => {
 
       const analyticsSrc = fs.readFileSync(path.join(rootDir, 'src/components/AnalyticsView.tsx'), 'utf8');
       expect(analyticsSrc).not.toContain('accentGlowStyle');
+      const analyticsDir = path.join(rootDir, 'src/components/analytics');
+      for (const file of fs.readdirSync(analyticsDir)) {
+        if (!file.endsWith('.tsx')) continue;
+        const src = fs.readFileSync(path.join(analyticsDir, file), 'utf8');
+        expect(src, `${file} must not use accentGlowStyle`).not.toContain('accentGlowStyle');
+      }
 
       act(() => {
         root.render(
@@ -3065,6 +3071,12 @@ describe('Design System Consolidation & Token Contracts', () => {
 
       expect(historySrc).not.toMatch(/\banimateValue\b/);
       expect(analyticsSrc).not.toMatch(/\banimateValue\b/);
+      const analyticsDir = path.join(rootDir, 'src/components/analytics');
+      for (const file of fs.readdirSync(analyticsDir)) {
+        if (!file.endsWith('.tsx')) continue;
+        const subSrc = fs.readFileSync(path.join(analyticsDir, file), 'utf8');
+        expect(subSrc, `${file} must not enable animateValue`).not.toMatch(/\banimateValue\b/);
+      }
       // Session completion hero Total Volume remains animated
       const sessionCards = sessionSrc.match(/<StatCard[\s\S]*?\/>/g) || [];
       const sessionAnimated = sessionCards

@@ -116,23 +116,29 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
   // -------------------------------------------------------------
   describe('2. Estimated 1RM (e1RM)', () => {
     it('returns exact weight for 1 rep', () => {
-      expect(calculateE1RM(100, 1)).toBe(100);
+      expect(calculateE1RM(100, 1)).toBe(100.0);
     });
 
-    it('calculates standard Epley for multi-rep sets', () => {
+    it('calculates standard Epley for multi-rep sets (100x5 and 100x10)', () => {
+      expect(calculateE1RM(100, 5)).toBe(116.7);
       // 100 * (1 + 10/30) = 133.333... -> 133.3
       expect(calculateE1RM(100, 10)).toBe(133.3);
     });
 
-    it('caps effective reps at 30 reps', () => {
-      // 100 * (1 + 30/30) = 200
-      expect(calculateE1RM(100, 50)).toBe(200);
+    it('caps effective reps at 30 reps (100x30 == 100x40 == 200.0)', () => {
+      // 100 * (1 + 30/30) = 200.0
+      expect(calculateE1RM(100, 30)).toBe(200.0);
+      expect(calculateE1RM(100, 40)).toBe(200.0);
+      expect(calculateE1RM(100, 50)).toBe(200.0);
     });
 
     it('handles zero or invalid inputs safely', () => {
       expect(calculateE1RM(0, 10)).toBe(0);
       expect(calculateE1RM(100, 0)).toBe(0);
       expect(calculateE1RM(-50, 10)).toBe(0);
+      expect(calculateE1RM(100, -1)).toBe(0);
+      expect(calculateE1RM(Number.NaN, 10)).toBe(0);
+      expect(calculateE1RM(100, Number.POSITIVE_INFINITY)).toBe(0);
     });
   });
 

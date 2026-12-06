@@ -32,23 +32,28 @@ export const MovementPatternBalance: React.FC<MovementPatternBalanceProps> = ({
       eyebrow={`Biomechanical Patterns · ${timeRangeLabel}`}
       eyebrowColor="zinc"
       title="Movement Pattern Balance"
-      description="Distribution of completed sets across assigned movement patterns. Upper-body push/pull and horizontal/vertical splits omit lower-body, core, and rotation patterns."
+      description="Completed sets by assigned pattern (push/pull & horizontal/vertical cover upper-body sets only)."
       padding="section"
     >
       <Stack spacing="md">
         {movementPatternBalance && movementPatternBalance.totalEligibleSets > 0 ? (
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Badge
-                label={`Pattern coverage: ${movementPatternBalance.coveragePercent ?? 0}% (${movementPatternBalance.classifiedSets}/${movementPatternBalance.totalEligibleSets} sets)`}
-                color={
-                  movementPatternBalance.coveragePercent !== null && movementPatternBalance.coveragePercent >= 50
-                    ? 'emerald'
-                    : 'amber'
-                }
-                size="sm"
-                dot={false}
-              />
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge
+                  label={`Pattern coverage: ${movementPatternBalance.coveragePercent ?? 0}% (${movementPatternBalance.classifiedSets}/${movementPatternBalance.totalEligibleSets} sets)`}
+                  color={
+                    movementPatternBalance.coveragePercent !== null && movementPatternBalance.coveragePercent >= 50
+                      ? 'emerald'
+                      : 'amber'
+                  }
+                  size="sm"
+                  dot={false}
+                />
+                <span className={cn(TYPOGRAPHY.helperText, "tabular-nums")}>
+                  {movementPatternBalance.unclassifiedSets} unclassified
+                </span>
+              </div>
               <Button
                 variant="ghost"
                 size="sm"

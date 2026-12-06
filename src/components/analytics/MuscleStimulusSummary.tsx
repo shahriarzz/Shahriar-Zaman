@@ -36,6 +36,7 @@ export const MuscleStimulusSummary: React.FC<MuscleStimulusSummaryProps> = ({
 }) => {
   const { index } = useFitnessDerivedData();
   const [showAllGroups, setShowAllGroups] = useState<boolean>(false);
+  const [showAllResidual, setShowAllResidual] = useState<boolean>(false);
   const [showMethodDetails, setShowMethodDetails] = useState<boolean>(false);
 
   // Compute Muscle Balance for the active time window
@@ -55,6 +56,9 @@ export const MuscleStimulusSummary: React.FC<MuscleStimulusSummaryProps> = ({
 
   const { allGroups, totalAttributedWSE, coverage } = balanceResult;
   const visibleGroups: MuscleGroupBalance[] = showAllGroups ? allGroups : allGroups.slice(0, 6);
+  const visibleResidualItems = showAllResidual
+    ? recoveryResult.items
+    : recoveryResult.items.slice(0, 6);
 
   const maxResidual = recoveryResult.maxResidualStimulus;
   const hasAnyResidual = maxResidual > 0;
@@ -111,7 +115,7 @@ export const MuscleStimulusSummary: React.FC<MuscleStimulusSummaryProps> = ({
                 </span>
               </div>
               <p className={cn(TYPOGRAPHY.helperText)}>
-                WSE is an estimate; one completed set can contribute to multiple muscles.
+                Percentages show each muscle’s share of total attributed WSE; WSE is an estimate; one completed set can contribute to multiple muscles.
               </p>
             </div>
 
@@ -240,7 +244,7 @@ export const MuscleStimulusSummary: React.FC<MuscleStimulusSummaryProps> = ({
             </div>
 
             <p className={cn(TYPOGRAPHY.helperText, "mb-4")}>
-              Bars scaled relative to highest residual
+              Bars scaled relative to highest residual · Recency-weighted workload indicator only (not physiological recovery, readiness, fatigue, or injury risk).
             </p>
 
             {/* Residual Item List or Empty State */}
@@ -250,7 +254,7 @@ export const MuscleStimulusSummary: React.FC<MuscleStimulusSummaryProps> = ({
               </div>
             ) : (
               <div className="space-y-3">
-                {recoveryResult.items.slice(0, 6).map((item, idx) => {
+                {visibleResidualItems.map((item, idx) => {
                   const hasRecent = item.lastTrainedInWindow !== null;
                   const fillPercent = maxResidual > 0 ? (item.residualStimulus / maxResidual) * 100 : 0;
 
@@ -298,12 +302,34 @@ export const MuscleStimulusSummary: React.FC<MuscleStimulusSummaryProps> = ({
             )}
           </div>
 
-          {/* Footer Peak Summary */}
-          <div className={cn("mt-4 pt-3 border-t flex items-center justify-between", TYPOGRAPHY.caption, BORDER.subtle)}>
-            <span>Peak 14D residual</span>
-            <span className="font-mono text-zinc-300">
-              {hasAnyResidual ? `Peak: ${recoveryResult.items[0]?.label}` : 'No recent stimulus'}
-            </span>
+          <div>
+            {/* Independent View All (15) / Show Top 6 Toggle */}
+            {hasAnyResidual && recoveryResult.items.length > 6 && (
+              <div className={cn("mt-4 pt-3 border-t flex justify-center", BORDER.subtle)}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    haptics.selection();
+                    setShowAllResidual((prev) => !prev);
+                  }}
+                  aria-expanded={showAllResidual}
+                  icon={showAllResidual ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                  iconPosition="right"
+                  className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0 text-xs text-zinc-400 hover:text-white")}
+                >
+                  {showAllResidual ? 'Show Top 6' : `View All (${recoveryResult.items.length})`}
+                </Button>
+              </div>
+            )}
+
+            {/* Footer Peak Summary */}
+            <div className={cn("mt-4 pt-3 border-t flex items-center justify-between", TYPOGRAPHY.caption, BORDER.subtle)}>
+              <span>Peak 14D residual</span>
+              <span className="font-mono text-zinc-300">
+                {hasAnyResidual ? `Peak: ${recoveryResult.items[0]?.label}` : 'No recent stimulus'}
+              </span>
+            </div>
           </div>
         </Card>
       </div>
@@ -348,7 +374,7 @@ export const MuscleStimulusSummary: React.FC<MuscleStimulusSummaryProps> = ({
                 Mapped-set coverage measures how many eligible sets could be mapped to muscles; it does not measure the accuracy of the underlying biomechanical mapping.
               </p>
               <p className={cn(TYPOGRAPHY.helperText, "leading-relaxed")}>
-                Residual WSE uses a 2-day half-life exponential decay (t½ = 2d) over the last 14 days to summarize recency-weighted workload.
+                Residual WSE uses a 2-day half-life exponential decay (t½ = 2d) over 14 days to summarize recent workload only — it does not measure physiological recovery, readiness, fatigue, or injury risk.
               </p>
             </div>
 

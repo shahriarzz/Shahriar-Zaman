@@ -168,6 +168,14 @@ describe('Issue #4 — Android Deep Linking', () => {
         tab: 'analytics',
         focusSection: 'consistency',
       });
+      expect(parseDeepLinkUrl('https://gainlog.app/analytics/weekly-trends')).toEqual({
+        tab: 'analytics',
+        focusSection: 'weekly-trends',
+      });
+      expect(parseDeepLinkUrl('https://gainlog.app/analytics?section=insights')).toEqual({
+        tab: 'analytics',
+        focusSection: 'insights',
+      });
       expect(
         parseDeepLinkUrl('https://gainlog.app/history?date=2026-10-12&logId=log_42&exerciseDefinitionId=e1')
       ).toEqual({

@@ -33,6 +33,7 @@ export interface StatCardInfo {
 export interface StatCardDetailAction {
   label: string;
   onClick: () => void;
+  actionText?: string;
 }
 
 export interface StatCardProps {
@@ -457,7 +458,7 @@ export const StatCard: React.FC<StatCardProps> = ({
                   detailAction.onClick();
                 }}
               >
-                Open Analytics
+                {detailAction.actionText || 'Open Analytics'}
               </Button>
             )}
             <Button

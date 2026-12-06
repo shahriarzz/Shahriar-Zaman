@@ -18,7 +18,12 @@ export interface HistoryNavigationTarget {
   view?: HistoryViewMode;
 }
 
-export type AnalyticsFocusSection = 'consistency' | 'frequency' | 'strength';
+export type AnalyticsFocusSection =
+  | 'consistency'
+  | 'frequency'
+  | 'strength'
+  | 'weekly-trends'
+  | 'insights';
 
 export interface HistoryTabState {
   search: string;

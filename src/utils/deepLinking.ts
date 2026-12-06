@@ -16,6 +16,8 @@ const VALID_ANALYTICS_SECTIONS = new Set<AnalyticsFocusSection>([
   'consistency',
   'frequency',
   'strength',
+  'weekly-trends',
+  'insights',
 ]);
 
 function sanitizeSafeParam(raw: string | null | undefined, maxLen = MAX_ID_LENGTH): string | undefined {

@@ -446,13 +446,65 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
     expect(bwPerf.components.volumeConsistency.sampleCount).toBe(3); // excludes bw2 week cleanly
     expect(bwPerf.components.volumeConsistency.score).toBe(90);
 
-    // Default rolling 28D window from Sep 01 starts Aug 05, so Aug 03-09 week is outside evalWindow and excluded
+    // Default rolling 28D window from Sep 01 still evaluates the latest 4 elapsed Mon-Sun weeks (including Aug 03-09)
     const defaultWindowPerf = calculatePerformanceScore({
       adherence: bwAdherence,
       index: bwIndex,
       now: testNow
     });
-    expect(defaultWindowPerf.components.volumeConsistency.sampleCount).toBe(2);
-    expect(defaultWindowPerf.components.volumeConsistency.available).toBe(false);
+    expect(defaultWindowPerf.components.volumeConsistency.sampleCount).toBe(3);
+    expect(defaultWindowPerf.components.volumeConsistency.available).toBe(true);
+    expect(defaultWindowPerf.components.volumeConsistency.score).toBe(90);
+    expect(defaultWindowPerf.components.volumeConsistency.dateRange).toEqual({
+      start: '2026-08-03',
+      end: '2026-08-30'
+    });
+    expect(defaultWindowPerf.components.volumeConsistency.windowDescription).toContain('2026-08-03');
+    expect(defaultWindowPerf.components.volumeConsistency.windowDescription).toContain('2026-08-30');
+  });
+
+  // Test 11: 7-weekday stability across Mon-Sun for default rolling 28D Performance Score
+  it('11. Keeps Volume Consistency available across all 7 weekdays without rolling-28D start drift and exposes exact Mon-Sun range', () => {
+    // 4 elapsed Mon-Sun calendar weeks: Aug 03-09, Aug 10-16, Aug 17-23, Aug 24-30
+    // Evaluated across 7 consecutive weekdays in the following week (Mon Aug 31 .. Sun Sep 06)
+    const logs: SessionLog[] = [
+      createTestLog({ id: 'wk1', workoutId: 'wo_push_a', date: '2026-08-05', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'wk2', workoutId: 'wo_pull_a', date: '2026-08-12', complete: true, sets: { bench: [{ id: '2', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'wk3', workoutId: 'wo_hybrid_a', date: '2026-08-19', complete: true, sets: { squat: [{ id: '3', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'wk4', workoutId: 'wo_push_b', date: '2026-08-26', complete: true, sets: { bench: [{ id: '4', weight: '100', reps: '10', done: true }] } })
+    ];
+
+    const weekdays = [
+      '2026-08-31', // Mon -> current incomplete week is Aug 31..Sep 06 -> latest 4 elapsed are Aug 03..Aug 30
+      '2026-09-01', // Tue
+      '2026-09-02', // Wed
+      '2026-09-03', // Thu
+      '2026-09-04', // Fri
+      '2026-09-05', // Sat
+      '2026-09-06'  // Sun -> still ends within Aug 31..Sep 06, so Aug 31 week is current incomplete & excluded!
+    ];
+
+    weekdays.forEach((dateStr) => {
+      const [y, m, d] = dateStr.split('-').map(Number);
+      const dayNow = new Date(y, m - 1, d, 12, 0, 0);
+      // Include a log in the incomplete week (2026-08-31) to prove current partial week is always excluded even on Sunday
+      const dayLogs: SessionLog[] = [
+        ...logs,
+        createTestLog({ id: 'partial-cur', workoutId: 'wo_push_a', date: '2026-08-31', complete: true, sets: { bench: [{ id: 'p', weight: '200', reps: '10', done: true }] } })
+      ];
+      const idx = buildFitnessIndex(dayLogs, defsMap, dayNow);
+      const adherence = calculateAdherence({ index: idx, coreWorkoutByCycleDayMap, cycleStart: '2026-08-01', now: dayNow });
+      const perf = calculatePerformanceScore({ adherence, index: idx, now: dayNow });
+
+      expect(perf.components.volumeConsistency.available, `Expected available on ${dateStr}`).toBe(true);
+      expect(perf.components.volumeConsistency.sampleCount, `Expected 4 weeks on ${dateStr}`).toBe(4);
+      expect(perf.components.volumeConsistency.score, `Expected score 90 on ${dateStr}`).toBe(90);
+      expect(perf.components.volumeConsistency.dateRange).toEqual({
+        start: '2026-08-03',
+        end: '2026-08-30'
+      });
+      expect(perf.components.volumeConsistency.windowDescription).toContain('2026-08-03');
+      expect(perf.components.volumeConsistency.windowDescription).toContain('2026-08-30');
+    });
   });
 });

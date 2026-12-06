@@ -189,10 +189,14 @@ export function useFitnessSync({
       const needsReset = Boolean((prevCommittedUid && prevCommittedUid !== nextUid) || resetFencedRef.current);
 
       if (needsReset && resetToDefaultDataRef.current) {
-        // Fence React user until isolation reset succeeds
+        // Fence React user until isolation reset succeeds.
+        // On logout (u === null), defer publishing user=null until reset completes so observers
+        // waiting for user === null never inspect pre-reset account logs.
         resetFencedRef.current = true;
         pendingAuthUserRef.current = u;
-        setUser(null);
+        if (u !== null) {
+          setUser(null);
+        }
         setAccountResetStatus('resetting');
         setAccountResetError(null);
 

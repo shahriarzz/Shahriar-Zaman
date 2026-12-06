@@ -2716,5 +2716,106 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       expect(appStateRef.current.weightLog['2026-04-10']).toBe(80.5);
       expect(commitSpy).toHaveBeenCalledTimes(1);
     });
+
+    it('P3 — A->B->A sign-out defers user=null publication until async reset finishes and clears local logs/snapshot synchronously before IDB resolves', async () => {
+      const uidA = 'user-a-reset-race';
+      let authCb: any;
+      let resolveReset!: () => void;
+      const resetEvents: string[] = [];
+
+      const exerciseDefsRef = { current: [...INITIAL_EXERCISE_DEFINITIONS] };
+      const workoutsRef = { current: [...dummyWorkouts] };
+      const logsRef = {
+        current: {
+          log_a: { id: 'log_a', workoutId: 'w1', date: '2026-04-10', complete: true, durationMinutes: 30, sets: {} }
+        } as Record<string, SessionLog>
+      };
+      const appStateRef = { current: { cycleStart: '2026-04-01', updatedAt: 100 } as AppState };
+
+      vi.spyOn(await import('../lib/firebase'), 'onAuthStateChanged').mockImplementation((_auth, cb: any) => {
+        authCb = cb;
+        return vi.fn();
+      });
+      vi.spyOn(firestoreService, 'getExerciseDefinitions').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getWorkouts').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getLogs').mockResolvedValue({});
+      vi.spyOn(firestoreService, 'getAppState').mockResolvedValue(null);
+      vi.spyOn(firestoreService, 'saveAppState').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveExerciseDefinitionsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveWorkoutsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveLogsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'subscribeExerciseDefinitions').mockImplementation(() => vi.fn());
+      vi.spyOn(firestoreService, 'subscribeWorkouts').mockImplementation(() => vi.fn());
+      vi.spyOn(firestoreService, 'subscribeLogs').mockImplementation(() => vi.fn());
+      vi.spyOn(firestoreService, 'subscribeAppState').mockImplementation(() => vi.fn());
+
+      const asyncReset = vi.fn(() => {
+        // Mirror resetAccountCoordinator: clear logs synchronously before awaiting IDB clear
+        logsRef.current = {};
+        resetEvents.push('logs_cleared_sync');
+        return new Promise<void>((resolve) => {
+          resolveReset = () => {
+            resetEvents.push('idb_resolved');
+            resolve();
+          };
+        });
+      });
+
+      let syncHook: any;
+      const SyncResetRaceHarness = () => {
+        syncHook = useFitnessSync({
+          exerciseDefsRef,
+          workoutsRef,
+          logsRef,
+          appStateRef,
+          commitFitnessSnapshot: vi.fn((partial: any) => ({
+            success: true,
+            snapshot: {
+              exerciseDefinitions: partial.exerciseDefinitions ?? exerciseDefsRef.current,
+              workouts: partial.workouts ?? workoutsRef.current,
+              logs: partial.logs ?? logsRef.current,
+              appState: partial.appState ?? appStateRef.current
+            }
+          })),
+          resetToDefaultData: asyncReset
+        });
+        return null;
+      };
+
+      root = createRoot(container);
+      await act(async () => {
+        root!.render(React.createElement(SyncResetRaceHarness));
+      });
+      await act(async () => {
+        await authCb({ uid: uidA, email: 'a@example.com' });
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      expect(syncHook.user?.uid).toBe(uidA);
+
+      // Sign out -> triggers async reset. While IDB clear is pending, user must NOT prematurely flip to null
+      let signOutDone = false;
+      let signOutPromise!: Promise<void>;
+      act(() => {
+        signOutPromise = Promise.resolve(authCb(null)).then(() => {
+          signOutDone = true;
+        });
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(asyncReset).toHaveBeenCalledTimes(1);
+      expect(resetEvents).toEqual(['logs_cleared_sync']);
+      expect(Object.keys(logsRef.current)).toHaveLength(0);
+      expect(signOutDone).toBe(false);
+      expect(syncHook.user?.uid).toBe(uidA);
+
+      // Resolve async IDB clear -> now user flips cleanly to null
+      await act(async () => {
+        resolveReset();
+        await signOutPromise;
+      });
+      expect(signOutDone).toBe(true);
+      expect(syncHook.user).toBeNull();
+    });
   });
 });

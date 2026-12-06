@@ -343,17 +343,22 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
     expect(cautionItem?.badgeColor).toBe('amber');
   });
 
-  it('backfills built-in exercise movementPattern & loadMode for existing users without overwriting customized definitions or lifecycle markers', () => {
+  it('backfills built-in exercise movementPattern & loadMode across all 6 cases and remains idempotent without overwriting logs/workouts/lifecycle markers', () => {
     const builtInE1 = INITIAL_EXERCISE_DEFINITIONS.find((d) => d.id === 'e1')!;
+    const builtInE3 = INITIAL_EXERCISE_DEFINITIONS.find((d) => d.id === 'e3')!;
     const legacyDefs: ExerciseDefinition[] = [
-      // Unmodified built-in missing movementPattern & loadMode -> should backfill from canonical INITIAL_EXERCISE_DEFINITIONS
+      // 1. Unmodified built-in missing movementPattern & loadMode -> should backfill from canonical INITIAL_EXERCISE_DEFINITIONS
       { id: builtInE1.id, name: builtInE1.name, target: builtInE1.target, equipment: builtInE1.equipment },
-      // Renamed built-in -> must NOT inherit defaults for the original movement
+      // 2. Renamed built-in -> must NOT inherit defaults for the original movement
       { id: 'e2', name: 'My Custom Overhead Press', target: 'Shoulders', equipment: 'Barbell' },
-      // Valid explicit user override -> must NOT be overwritten
+      // 3. Retargeted built-in (same ID/name, changed target) -> must NOT inherit defaults
+      { id: builtInE3.id, name: builtInE3.name, target: 'Rear Delts Isolation', equipment: builtInE3.equipment },
+      // 4. Valid explicit user override -> must NOT be overwritten
       { id: 'e7', name: 'Wide-Grip Pull-Ups', target: 'Lats', equipment: 'Bodyweight', loadMode: 'added_load', movementPattern: 'vertical_pull' },
-      // Brand new custom exercise -> untouched
+      // 5. Brand new custom exercise -> stays unclassified unless explicitly assigned
       { id: 'cust_1', name: 'Sled Drag', target: 'Quads', equipment: 'Other' },
+      // 5b. Custom exercise with explicit user-assigned pattern -> preserved
+      { id: 'cust_2', name: 'Farmer Carry', target: 'Forearms', equipment: 'Dumbbell', movementPattern: 'carry', loadMode: 'external' },
     ];
 
     const backfilled = backfillBuiltInExerciseDefinitions(legacyDefs, INITIAL_EXERCISE_DEFINITIONS);
@@ -361,14 +366,34 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
     expect(backfilled.defs[0].movementPattern).toBe(builtInE1.movementPattern);
     expect(backfilled.defs[0].loadMode).toBe(builtInE1.loadMode);
     expect(backfilled.defs[1].movementPattern).toBeUndefined();
-    expect(backfilled.defs[2].loadMode).toBe('added_load');
-    expect(backfilled.defs[3].movementPattern).toBeUndefined();
+    expect(backfilled.defs[2].movementPattern).toBeUndefined();
+    expect(backfilled.defs[3].loadMode).toBe('added_load');
+    expect(backfilled.defs[4].movementPattern).toBeUndefined();
+    expect(backfilled.defs[5].movementPattern).toBe('carry');
 
-    // Resolver helper handles single definition identically
+    // Resolver helper handles single definitions identically
     expect(resolveMovementPattern(legacyDefs[0])).toBe(builtInE1.movementPattern);
     expect(applyBuiltInExerciseDefaults(legacyDefs[1], INITIAL_EXERCISE_DEFINITIONS).def.movementPattern).toBeUndefined();
+    expect(applyBuiltInExerciseDefaults(legacyDefs[2], INITIAL_EXERCISE_DEFINITIONS).def.movementPattern).toBeUndefined();
+    expect(resolveMovementPattern(legacyDefs[4])).toBe('unclassified');
 
-    // End-to-end loadInitialFitnessData snapshot backfill preserves lifecycle markers
+    // 6. End-to-end loadInitialFitnessData repeated calls are idempotent & preserve logs/workouts/appState/lifecycle markers
+    const preservedWorkout: Workout = {
+      id: 'w-custom-keep',
+      name: 'Preserved Custom',
+      badge: 'Keep',
+      type: 'custom',
+      isCore: false,
+      exercises: [{ exerciseDefinitionId: 'e1', sets: 3, reps: '8' }],
+    };
+    const preservedLog: SessionLog = {
+      id: 'log-keep-1',
+      workoutId: 'w-custom-keep',
+      date: '2026-10-05',
+      complete: true,
+      durationMinutes: 42,
+      sets: { e1: [{ id: 's1', weight: '80', reps: '8', done: true }] },
+    };
     window.localStorage.setItem('gl_database_snapshot', JSON.stringify({
       schemaVersion: 2,
       timestamp: Date.now(),
@@ -376,22 +401,82 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
       resetOrigin: true,
       data: {
         exerciseDefinitions: legacyDefs,
-        workouts: [],
-        logs: {},
+        workouts: [preservedWorkout],
+        logs: { 'log-keep-1': preservedLog },
         appState: {
           cycleStart: '2026-10-01',
         },
       },
     }));
 
-    const loaded = loadInitialFitnessData();
-    expect(loaded.defs.find((d) => d.id === 'e1')?.movementPattern).toBe(builtInE1.movementPattern);
-    expect(loaded.defs.find((d) => d.id === 'e2')?.movementPattern).toBeUndefined();
+    const loadedFirst = loadInitialFitnessData();
+    const loadedSecond = loadInitialFitnessData();
+    expect(loadedFirst.defs).toEqual(loadedSecond.defs);
+    expect(loadedFirst.defs.find((d) => d.id === 'e1')?.movementPattern).toBe(builtInE1.movementPattern);
+    expect(loadedFirst.defs.find((d) => d.id === 'e2')?.movementPattern).toBeUndefined();
+    expect(loadedFirst.defs.find((d) => d.id === builtInE3.id)?.movementPattern).toBeUndefined();
+    expect(loadedFirst.workouts).toHaveLength(1);
+    expect(loadedFirst.workouts[0].id).toBe('w-custom-keep');
+    expect(loadedFirst.logs['log-keep-1']?.durationMinutes).toBe(42);
+    expect(loadedFirst.appState.cycleStart).toBe('2026-10-01');
     const envelope = readCanonicalSnapshotEnvelope();
     expect(envelope.status).toBe('ok');
     if (envelope.status === 'ok') {
       expect(envelope.lastReconciliationOperationId).toBe('op-keep-123');
       expect(envelope.resetOrigin).toBe(true);
     }
+  });
+
+  it('computes movement-pattern coverage accurately for 0 sets, all-unclassified sets, and mixed sets', () => {
+    const today = '2026-10-15';
+    // Case 1: 0 eligible sets -> coveragePercent null
+    const emptyMp = selectMovementPatternBalance(buildFitnessIndex([], defsMap, today), '2026-10-01', today);
+    expect(emptyMp.totalEligibleSets).toBe(0);
+    expect(emptyMp.classifiedSets).toBe(0);
+    expect(emptyMp.unclassifiedSets).toBe(0);
+    expect(emptyMp.coveragePercent).toBeNull();
+
+    // Case 2: All unclassified sets -> coveragePercent 0, unclassifiedSets === totalEligibleSets
+    const unclassLogs: SessionLog[] = [{
+      id: 'u-only',
+      workoutId: 'w1',
+      date: '2026-10-10',
+      complete: true,
+      durationMinutes: 25,
+      sets: {
+        unclassified_move: [
+          { id: 'u1', weight: '40', reps: '10', done: true },
+          { id: 'u2', weight: '40', reps: '10', done: true },
+        ],
+      },
+    }];
+    const unclassMp = selectMovementPatternBalance(buildFitnessIndex(unclassLogs, defsMap, today), '2026-10-01', today);
+    expect(unclassMp.totalEligibleSets).toBe(2);
+    expect(unclassMp.classifiedSets).toBe(0);
+    expect(unclassMp.unclassifiedSets).toBe(2);
+    expect(unclassMp.coveragePercent).toBe(0);
+
+    // Case 3: Mixed classified + unclassified -> invariant classifiedSets + unclassifiedSets === totalEligibleSets
+    const mixedLogs: SessionLog[] = [{
+      id: 'mix',
+      workoutId: 'w1',
+      date: '2026-10-10',
+      complete: true,
+      durationMinutes: 30,
+      sets: {
+        bench: [{ id: 'm1', weight: '100', reps: '5', done: true }],
+        unclassified_move: [
+          { id: 'm2', weight: '40', reps: '10', done: true },
+          { id: 'm3', weight: '40', reps: '10', done: true },
+          { id: 'm4', weight: '40', reps: '10', done: true },
+        ],
+      },
+    }];
+    const mixedMp = selectMovementPatternBalance(buildFitnessIndex(mixedLogs, defsMap, today), '2026-10-01', today);
+    expect(mixedMp.totalEligibleSets).toBe(4);
+    expect(mixedMp.classifiedSets).toBe(1);
+    expect(mixedMp.unclassifiedSets).toBe(3);
+    expect(mixedMp.classifiedSets + mixedMp.unclassifiedSets).toBe(mixedMp.totalEligibleSets);
+    expect(mixedMp.coveragePercent).toBe(25);
   });
 });

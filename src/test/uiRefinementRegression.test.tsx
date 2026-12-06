@@ -1912,5 +1912,162 @@ describe('Targeted UI Refinement Regression Suite', () => {
       expect(unresolvedBadgeHtml).not.toMatch(/(?:^|[;"'])color:#71717a\b/);
       expect(unresolvedBadgeHtml).toMatch(/;color:#(?!71717a)[0-9a-f]{6}\b/);
     });
+
+    it('uses neutral/indigo accents for Performance Score across score tiers, wires all 4 Analytics hero KPI detailActions, collapses Prior Comparisons, and shows unclassified movement-pattern count', () => {
+      const mockFitness = createMockFitnessContext();
+      const scrollSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+
+      const renderScore = (score: number | null) => {
+        vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue({
+          trainingStreak: { currentStreak: 4, longestStreak: 6 },
+          adherenceInsight: { percent: 88, completedScheduled: 8, evaluatedScheduledWorkouts: 9, pendingScheduledWorkouts: 0 },
+          performanceScore: {
+            score,
+            status: score === null ? 'Unavailable' : 'Custom Index',
+            confidence: 'medium',
+            availableComponentsCount: score === null ? 2 : 4,
+            availableWeightSum: score === null ? 0.45 : 1,
+            evaluationWindow: {
+              currentRange: { start: '2026-09-29', end: '2026-10-26' },
+              previousRange: { start: '2026-09-01', end: '2026-09-28' },
+            },
+            components: {
+              adherence: { available: true, score: 88, baseWeight: 0.3, weight: 0.3, sampleCount: 9, minimumSampleCount: 4, windowType: 'current_window', windowDescription: 'Rolling 28D' },
+              completion: { available: true, score: 95, baseWeight: 0.15, weight: 0.15, sampleCount: 20, minimumSampleCount: 10, windowType: 'current_window', windowDescription: 'Rolling 28D' },
+              strengthProgression: { available: true, score: 75, baseWeight: 0.35, weight: 0.35, sampleCount: 4, minimumSampleCount: 3, windowType: 'previous_window', windowDescription: 'vs Prior 28D' },
+              volumeConsistency: {
+                available: true,
+                score: 80,
+                baseWeight: 0.2,
+                weight: 0.2,
+                sampleCount: 4,
+                minimumSampleCount: 3,
+                windowType: 'current_window',
+                dateRange: { start: '2026-09-28', end: '2026-10-25' },
+                windowDescription: '4 elapsed Mon–Sun weeks (2026-09-28 to 2026-10-25)',
+              },
+            },
+          },
+          currentDate: new Date('2026-10-26T12:00:00Z'),
+          todayStr: '2026-10-26',
+          index: buildFitnessIndex({}),
+        } as any);
+
+        const fixture = createAnalyticsFixture();
+        fixture.exerciseProgressions = [
+          {
+            exerciseDefinitionId: 'ex-bench',
+            exerciseName: 'Barbell Bench Press',
+            previousBestE1RM: 110,
+            currentBestE1RM: 116.7,
+            previousSamples: 2,
+            currentSamples: 3,
+            percentChange: 6.1,
+            status: 'improving',
+          },
+        ];
+        fixture.movementPatternBalance = {
+          totalEligibleSets: 10,
+          classifiedSets: 7,
+          unclassifiedSets: 3,
+          coveragePercent: 70,
+          pushPullSummary: { pushSets: 4, pullSets: 3, available: true, note: 'Upper-body classified sets only.' },
+          horizontalVerticalSummary: { horizontalSets: 5, verticalSets: 2, available: true, note: 'Upper-body classified sets only.' },
+          patterns: [{ pattern: 'horizontal_push', label: 'Horizontal Push', sets: 4, shareOfClassifiedPct: 57 }],
+        };
+        vi.spyOn(useAnalyticsDataModule, 'useAnalyticsData').mockReturnValue(fixture);
+
+        act(() => {
+          root.render(
+            <FitnessContext.Provider value={mockFitness}>
+              <AnalyticsView />
+            </FitnessContext.Provider>
+          );
+        });
+      };
+
+      // Score < 60, 60-79, >= 80 never apply emerald/amber/red threshold colors; neutral/indigo is used cleanly
+      const heroSrc = fs.readFileSync(path.join(rootDir, 'src/components/analytics/AnalyticsOverviewHero.tsx'), 'utf8');
+      expect(heroSrc).not.toMatch(/performanceScore\.score\s*>=\s*80/);
+      expect(heroSrc).not.toMatch(/performanceScore\.score\s*>=\s*60/);
+      expect(heroSrc).toContain("performanceScore.score === null ? 'zinc' : 'indigo'");
+
+      for (const s of [45, 70, 92]) {
+        renderScore(s);
+        const perfLabel = Array.from(container.querySelectorAll('span')).find(
+          (el) => el.textContent?.trim() === 'Performance Score'
+        )!;
+        const perfCard = perfLabel.closest('[class*="rounded"]') as HTMLElement;
+        expect(perfCard.className).not.toContain('border-emerald-500');
+        expect(perfCard.className).not.toContain('border-amber-500');
+        expect(perfCard.className).not.toContain('border-red-500');
+        expect(perfCard.textContent).toContain('Custom Index');
+      }
+
+      // Score null -> zinc unavailable state
+      renderScore(null);
+      const unavailableLabel = Array.from(container.querySelectorAll('span')).find(
+        (el) => el.textContent?.trim() === 'Performance Score'
+      )!;
+      const unavailableCard = unavailableLabel.closest('[class*="rounded"]') as HTMLElement;
+      expect(unavailableCard.textContent).toContain('—');
+
+      // Re-render available score for interactive checks
+      renderScore(84);
+
+      // Performance Score info dialog stays separate, renders indigo component badges, and shows Volume Consistency Mon-Sun range
+      const explainPerfBtn = container.querySelector('button[aria-label="Explain Performance Score"]') as HTMLButtonElement;
+      expect(explainPerfBtn).toBeTruthy();
+      act(() => {
+        explainPerfBtn.click();
+      });
+      expect(document.body.textContent).toContain('4 elapsed Mon–Sun weeks (2026-09-28 to 2026-10-25)');
+      expect(document.body.textContent).toContain('View Performance Insights');
+      expect(document.body.innerHTML).toContain('bg-indigo-500/15');
+      const closeBtn = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Close') as HTMLButtonElement;
+      act(() => {
+        closeBtn.click();
+      });
+
+      // All 4 hero KPI detailAction buttons scroll to their target Analytics sections
+      const kpiTargets: Array<{ cardLabel: string; hintText: string; selector: string }> = [
+        { cardLabel: 'Scheduled Training Streak', hintText: 'Jump to Training Cadence', selector: '[data-analytics-section="frequency"]' },
+        { cardLabel: 'Adherence Rate', hintText: 'Jump to Activity and Consistency', selector: '[data-analytics-section="consistency"]' },
+        { cardLabel: 'Window Volume', hintText: 'Jump to Weekly Training Trends', selector: '[data-analytics-section="weekly-trends"]' },
+        { cardLabel: 'Performance Score', hintText: 'Jump to Performance Insights', selector: '[data-analytics-section="insights"]' },
+      ];
+      kpiTargets.forEach(({ cardLabel, hintText, selector }) => {
+        const targetEl = container.querySelector(selector) as HTMLElement;
+        expect(targetEl).toBeTruthy();
+        vi.spyOn(targetEl, 'getBoundingClientRect').mockReturnValue({ top: 640 } as DOMRect);
+        const cardLabelEl = Array.from(container.querySelectorAll('span')).find(
+          (el) => el.textContent?.trim() === cardLabel
+        )!;
+        const cardEl = cardLabelEl.closest('[class*="rounded"]') as HTMLElement;
+        expect(cardEl.textContent).toContain(hintText);
+        const btn = cardEl.querySelector('button[aria-labelledby]') as HTMLButtonElement;
+        expect(btn).toBeTruthy();
+        act(() => {
+          btn.click();
+        });
+      });
+      expect(scrollSpy).toHaveBeenCalledTimes(4);
+
+      // Prior Equal Window Comparisons collapsed by default; expands on click
+      expect(container.textContent).toContain('Prior Equal Window Comparisons (30D)');
+      expect(container.textContent).not.toContain('e1RM: 110kg → 116.7kg');
+      const showCompBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Show Comparisons (1)')
+      ) as HTMLButtonElement;
+      expect(showCompBtn).toBeTruthy();
+      act(() => {
+        showCompBtn.click();
+      });
+      expect(container.textContent).toContain('e1RM: 110kg → 116.7kg');
+
+      // MovementPatternBalance shows explicit unclassified count beside coverage badge even while collapsed
+      expect(container.textContent).toContain('Pattern coverage: 70% (7/10 sets)');
+      expect(container.textContent).toContain('3 unclassified');
+    });
   });
 });
