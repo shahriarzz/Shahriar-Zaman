@@ -40,6 +40,8 @@ import { AchievementCard } from '../components/ui/AchievementCard';
 import { ListRow } from '../components/ui/ListRow';
 import { Input } from '../components/ui/Input';
 import { Textarea } from '../components/ui/Textarea';
+import { Checkbox } from '../components/ui/Checkbox';
+import { Tooltip } from '../components/ui/Tooltip';
 import { Layout } from '../components/Layout';
 import { Calendar } from '../components/Calendar';
 import { SessionView, ExerciseCard } from '../components/SessionView';
@@ -301,11 +303,11 @@ describe('Design System Consolidation & Token Contracts', () => {
   });
 
   describe('6. Motion Tokens & DESIGN_SYSTEM.md Integration Invariants', () => {
-    it('exports canonical DURATION scale (fast, standard, relaxed, slow)', () => {
-      expect(DURATION.fast).toBe(150);
-      expect(DURATION.standard).toBe(200);
-      expect(DURATION.relaxed).toBe(250);
-      expect(DURATION.slow).toBe(300);
+    it('exports canonical DURATION scale (fast, standard, slow) without relaxed alias', () => {
+      expect(DURATION.fast).toBe(120);
+      expect(DURATION.standard).toBe(160);
+      expect(DURATION.slow).toBe(220);
+      expect((DURATION as Record<string, unknown>).relaxed).toBeUndefined();
     });
 
     it('exports MOTION_CONFIG as the canonical preset object without unused entrance or stagger helpers', () => {
@@ -330,21 +332,21 @@ describe('Design System Consolidation & Token Contracts', () => {
       expect(INTERACTIVE.hover).not.toContain('transition-');
       expect(INTERACTIVE.active).not.toContain('transition-');
       expect(INTERACTIVE.hover).toBe('hover:bg-zinc-800/60 hover:text-white');
-      expect(INTERACTIVE.active).toBe('active:scale-[0.99]');
+      expect(INTERACTIVE.active).toBe('active:scale-[0.98]');
 
       // Combined button classes must preserve TRANSITION.button without dropping its multi-property definition
       const mergedButton = cn(TRANSITION.button, INTERACTIVE.hover, INTERACTIVE.active);
       expect(mergedButton).toContain('transition-[background-color,border-color,color,transform]');
-      expect(mergedButton).toContain('duration-200');
+      expect(mergedButton).toContain('duration-[120ms]');
       expect(mergedButton).toContain('motion-reduce:transition-none');
       expect(mergedButton).toContain('hover:bg-zinc-800/60');
       expect(mergedButton).toContain('hover:text-white');
-      expect(mergedButton).toContain('active:scale-[0.99]');
+      expect(mergedButton).toContain('active:scale-[0.98]');
 
       // Interactive rows and cards combining TRANSITION.interactive and INTERACTIVE.hover
       const mergedInteractive = cn(TRANSITION.interactive, INTERACTIVE.hover);
       expect(mergedInteractive).toContain('transition-[background-color,border-color,color]');
-      expect(mergedInteractive).toContain('duration-200');
+      expect(mergedInteractive).toContain('duration-[160ms]');
       expect(mergedInteractive).toContain('motion-reduce:transition-none');
       expect(mergedInteractive).toContain('hover:bg-zinc-800/60');
     });
@@ -1794,9 +1796,9 @@ describe('Design System Consolidation & Token Contracts', () => {
       expect(stdCard.className).toContain('cursor-pointer');
       expect(stdCard.className).toContain('focus-visible:ring-2');
       expect(stdCard.className).not.toContain('transition-');
-      expect(stdCard.className).not.toContain('active:scale-[0.99]');
+      expect(stdCard.className).not.toContain('active:scale-');
 
-      // 2. Interactive Card (actionable): active scale feedback, hover colors, and TRANSITION.button
+      // 2. Interactive Card (actionable): hover colors and TRANSITION.interactive without press-scaling
       act(() => {
         root.render(
           React.createElement(
@@ -1807,14 +1809,15 @@ describe('Design System Consolidation & Token Contracts', () => {
         );
       });
       const interactiveCard = container.firstElementChild as HTMLDivElement;
-      expect(interactiveCard.className).toContain('transition-[background-color,border-color,color,transform]');
-      expect(interactiveCard.className).toContain('duration-200');
+      expect(interactiveCard.className).toContain('transition-[background-color,border-color,color]');
+      expect(interactiveCard.className).not.toContain('transition-[background-color,border-color,color,transform]');
+      expect(interactiveCard.className).toContain('duration-[160ms]');
       expect(interactiveCard.className).toContain('motion-reduce:transition-none');
       expect(interactiveCard.className).toContain('hover:bg-zinc-800/60');
       expect(interactiveCard.className).toContain('hover:text-white');
-      expect(interactiveCard.className).toContain('active:scale-[0.99]');
+      expect(interactiveCard.className).not.toContain('active:scale-');
 
-      // 3. Interactive + hoverable Card: TRANSITION.button survives and is NOT overridden by TRANSITION.interactive
+      // 3. Interactive + hoverable Card: TRANSITION.interactive without press-scaling
       act(() => {
         root.render(
           React.createElement(
@@ -1825,14 +1828,14 @@ describe('Design System Consolidation & Token Contracts', () => {
         );
       });
       const interactiveHoverableCard = container.firstElementChild as HTMLDivElement;
-      expect(interactiveHoverableCard.className).toContain('transition-[background-color,border-color,color,transform]');
-      expect(interactiveHoverableCard.className).toContain('duration-200');
+      expect(interactiveHoverableCard.className).toContain('transition-[background-color,border-color,color]');
+      expect(interactiveHoverableCard.className).toContain('duration-[160ms]');
       expect(interactiveHoverableCard.className).toContain('motion-reduce:transition-none');
       expect(interactiveHoverableCard.className).toContain('hover:bg-zinc-800/60');
       expect(interactiveHoverableCard.className).toContain('hover:text-white');
-      expect(interactiveHoverableCard.className).toContain('active:scale-[0.99]');
+      expect(interactiveHoverableCard.className).not.toContain('active:scale-');
 
-      // 4. Clickable ListRow: TRANSITION.button, hover states, active scale feedback
+      // 4. Clickable ListRow: TRANSITION.interactive and hover states without press-scaling
       act(() => {
         root.render(
           React.createElement(
@@ -1843,12 +1846,13 @@ describe('Design System Consolidation & Token Contracts', () => {
         );
       });
       const clickableRow = container.firstElementChild as HTMLDivElement;
-      expect(clickableRow.className).toContain('transition-[background-color,border-color,color,transform]');
-      expect(clickableRow.className).toContain('duration-200');
+      expect(clickableRow.className).toContain('transition-[background-color,border-color,color]');
+      expect(clickableRow.className).not.toContain('transition-[background-color,border-color,color,transform]');
+      expect(clickableRow.className).toContain('duration-[160ms]');
       expect(clickableRow.className).toContain('motion-reduce:transition-none');
       expect(clickableRow.className).toContain('hover:bg-zinc-800/60');
       expect(clickableRow.className).toContain('hover:text-white');
-      expect(clickableRow.className).toContain('active:scale-[0.99]');
+      expect(clickableRow.className).not.toContain('active:scale-');
       expect(clickableRow.className).toContain('cursor-pointer');
 
       // 5. Non-clickable ListRow: TRANSITION.interactive, no active scale, no cursor-pointer
@@ -1864,9 +1868,9 @@ describe('Design System Consolidation & Token Contracts', () => {
       const nonClickableRow = container.firstElementChild as HTMLDivElement;
       expect(nonClickableRow.className).toContain('transition-[background-color,border-color,color]');
       expect(nonClickableRow.className).not.toContain('transition-[background-color,border-color,color,transform]');
-      expect(nonClickableRow.className).toContain('duration-200');
+      expect(nonClickableRow.className).toContain('duration-[160ms]');
       expect(nonClickableRow.className).toContain('motion-reduce:transition-none');
-      expect(nonClickableRow.className).not.toContain('active:scale-[0.99]');
+      expect(nonClickableRow.className).not.toContain('active:scale-');
       expect(nonClickableRow.className).not.toContain('cursor-pointer');
     });
 
@@ -3104,6 +3108,155 @@ describe('Design System Consolidation & Token Contracts', () => {
       expect(sessionSrc).toContain('after:-inset-0.5');
       expect(sessionSrc).toContain('after:-inset-y-1');
       expect(workoutEditorSrc).toContain('after:-inset-y-0.5');
+    });
+  });
+
+  // =========================================================================
+  // 20. Global UI Refinement Contracts (Button Loading, Checkbox, Tooltip, CSS SegmentedControl, Card Featured)
+  // =========================================================================
+  describe('20. Global UI Refinement Contracts', () => {
+    let container: HTMLDivElement;
+    let root: Root;
+
+    beforeEach(() => {
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+    });
+
+    afterEach(() => {
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+      vi.useRealTimers();
+    });
+
+    it('preserves Button width and sets aria-busy when loading is true', () => {
+      const onClick = vi.fn();
+      act(() => {
+        root.render(
+          React.createElement(Button, { loading: true, onClick }, 'Confirm Save')
+        );
+      });
+
+      const btn = container.querySelector('button') as HTMLButtonElement;
+      expect(btn).toBeTruthy();
+      expect(btn.getAttribute('aria-busy')).toBe('true');
+      expect(btn.disabled).toBe(true);
+      const hiddenLabelWrap = btn.querySelector('.invisible');
+      expect(hiddenLabelWrap?.textContent).toContain('Confirm Save');
+      expect(btn.querySelector('[class*="animate-spin"]')).toBeTruthy();
+
+      act(() => {
+        btn.click();
+      });
+      expect(onClick).not.toHaveBeenCalled();
+    });
+
+    it('renders Checkbox with accessible label, token styling, and toggled state', () => {
+      const onChange = vi.fn();
+      act(() => {
+        root.render(
+          React.createElement(Checkbox, {
+            checked: false,
+            onChange,
+            label: 'Confirm edits',
+          })
+        );
+      });
+
+      const input = container.querySelector('input[type="checkbox"]') as HTMLInputElement;
+      const label = container.querySelector('label') as HTMLLabelElement;
+      expect(input).toBeTruthy();
+      expect(label).toBeTruthy();
+      expect(label.getAttribute('for')).toBe(input.id);
+      expect(input.checked).toBe(false);
+
+      act(() => {
+        input.click();
+      });
+      expect(onChange).toHaveBeenCalledTimes(1);
+    });
+
+    it('renders Tooltip with hover delay, immediate focus open, aria-describedby, and Escape dismissal', () => {
+      vi.useFakeTimers();
+      act(() => {
+        root.render(
+          React.createElement(
+            Tooltip,
+            { content: 'Delete entry hint', delayMs: 200 },
+            React.createElement('button', { type: 'button', 'aria-label': 'Delete' }, 'X')
+          )
+        );
+      });
+
+      const trigger = container.querySelector('button') as HTMLButtonElement;
+      const tooltipEl = container.querySelector('[role="tooltip"]') as HTMLElement;
+      expect(tooltipEl.getAttribute('aria-hidden')).toBe('true');
+      expect(trigger.getAttribute('aria-describedby')).toBeNull();
+
+      // Hover opens only after delayMs
+      act(() => {
+        trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      });
+      expect(tooltipEl.getAttribute('aria-hidden')).toBe('true');
+
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(tooltipEl.getAttribute('aria-hidden')).toBe('false');
+      expect(trigger.getAttribute('aria-describedby')).toBe(tooltipEl.id);
+
+      // Escape dismisses tooltip
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      expect(tooltipEl.getAttribute('aria-hidden')).toBe('true');
+      expect(trigger.getAttribute('aria-describedby')).toBeNull();
+
+      // Focus opens immediately
+      act(() => {
+        trigger.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      });
+      expect(tooltipEl.getAttribute('aria-hidden')).toBe('false');
+    });
+
+    it('renders SegmentedControl with CSS opacity indicator and zero layoutId motion dependency', () => {
+      const segSrc = fs.readFileSync(path.join(rootDir, 'src/components/ui/SegmentedControl.tsx'), 'utf8');
+      expect(segSrc).not.toContain('layoutId');
+      expect(segSrc).not.toContain('motion/react');
+
+      act(() => {
+        root.render(
+          React.createElement(SegmentedControl, {
+            options: [
+              { value: 'a', label: 'Alpha' },
+              { value: 'b', label: 'Beta' },
+            ],
+            value: 'a',
+            onChange: () => {},
+          })
+        );
+      });
+
+      const buttons = container.querySelectorAll('button');
+      expect(buttons[0].querySelector('[aria-hidden="true"]')?.className).toContain('opacity-100');
+      expect(buttons[1].querySelector('[aria-hidden="true"]')?.className).toContain('opacity-0');
+    });
+
+    it('supports Card variant="featured" using SURFACE.featured and removes backdrop-blur globally', () => {
+      act(() => {
+        root.render(
+          React.createElement(Card, { variant: 'featured' }, 'PR Summary')
+        );
+      });
+      const featuredCard = container.firstElementChild as HTMLDivElement;
+      expect(featuredCard.className).toContain(SURFACE.featured);
+      expect(featuredCard.className).toContain(SEMANTIC_PALETTE.orange.borderSubtle);
+
+      const tokensSrc = fs.readFileSync(path.join(rootDir, 'src/styles/tokens.ts'), 'utf8');
+      expect(tokensSrc).not.toContain('backdrop-blur');
     });
   });
 });

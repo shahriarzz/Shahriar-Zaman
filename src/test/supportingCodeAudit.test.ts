@@ -531,7 +531,7 @@ describe('GAINLOG Supporting-Code Audit Test Suite', () => {
   });
 
   describe('8. Toast Timer Cleanup & Eviction Safeguards', () => {
-    it('mounts ToastContainer, caps visible toasts at 4, and clears auto-dismiss timers cleanly on unmount', async () => {
+    it('mounts ToastContainer, caps visible toasts at 3, persists errors until dismissed, and clears auto-dismiss timers cleanly on unmount', async () => {
       vi.useFakeTimers();
       const origMatchMedia = window.matchMedia;
       window.matchMedia = vi.fn().mockImplementation((query: string) => ({
@@ -564,24 +564,47 @@ describe('GAINLOG Supporting-Code Audit Test Suite', () => {
         });
 
         expect(container.textContent).not.toContain('Toast One');
-        expect(container.textContent).toContain('Toast Two');
+        expect(container.textContent).not.toContain('Toast Two');
+        expect(container.textContent).toContain('Toast Three');
+        expect(container.textContent).toContain('Toast Four');
         expect(container.textContent).toContain('Toast Five');
 
         const dismissBtns = container.querySelectorAll('button[aria-label="Dismiss notification"]');
-        expect(dismissBtns).toHaveLength(4);
+        expect(dismissBtns).toHaveLength(3);
         const clearsAfterEviction = clearTimeoutSpy.mock.calls.length;
-        expect(clearsAfterEviction).toBeGreaterThanOrEqual(1);
+        expect(clearsAfterEviction).toBeGreaterThanOrEqual(2);
+
+        // Noncritical toasts auto-dismiss after 4000ms while error toast remains until dismissed
+        await act(async () => {
+          vi.advanceTimersByTime(4050);
+        });
+        await act(async () => {
+          vi.advanceTimersByTime(250);
+        });
+        expect(container.textContent).not.toContain('Toast Three');
+        expect(container.textContent).not.toContain('Toast Five');
+        expect(container.textContent).toContain('Toast Four');
+
+        const remainingDismissBtn = container.querySelector('button[aria-label="Dismiss notification"]') as HTMLButtonElement;
+        expect(remainingDismissBtn).toBeTruthy();
 
         await act(async () => {
-          dismissBtns[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          remainingDismissBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         });
-        expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(clearsAfterEviction);
+        await act(async () => {
+          vi.advanceTimersByTime(250);
+        });
+        expect(container.textContent).not.toContain('Toast Four');
 
+        // Re-seed an auto-dismissing toast to verify unmount cleans up pending timer
+        await act(async () => {
+          showToast({ message: 'Toast Six', tone: 'info' });
+        });
         const clearsBeforeUnmount = clearTimeoutSpy.mock.calls.length;
         act(() => {
           root.unmount();
         });
-        expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThanOrEqual(clearsBeforeUnmount + 3);
+        expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(clearsBeforeUnmount);
       } finally {
         act(() => {
           root.unmount();

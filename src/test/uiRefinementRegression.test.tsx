@@ -308,12 +308,13 @@ describe('Targeted UI Refinement Regression Suite', () => {
       expect(TYPOGRAPHY.bodySecondary).toContain('text-xs');
     });
 
-    it('keeps Layout mobile active nav label opacity transition at 150ms with reduced-motion guard and zero layout/scale animation', () => {
+    it('keeps Layout mobile active nav label CSS opacity transition with reduced-motion guard and zero Framer Motion layout/scale animation', () => {
       const layoutSrc = fs.readFileSync(path.join(rootDir, 'src/components/Layout.tsx'), 'utf8');
       expect(layoutSrc).toContain('TRANSITION.opacity');
       expect(layoutSrc).toContain('DURATION.fast / 1000');
       expect(layoutSrc).not.toContain('layoutId=');
       expect(layoutSrc).not.toContain('width: 0');
+      expect(layoutSrc).not.toContain('<motion.span');
     });
   });
 
@@ -484,7 +485,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
   });
 
   describe('4. Complete Chart System Coverage (Analytics, History, Dashboard)', () => {
-    it('renders Analytics Estimated 1RM AreaChart with unique useId() gradient, indigo trend, accessible label, dense points, and empty state', () => {
+    it('renders Analytics Estimated 1RM AreaChart with flat indigo fill, orange activeDot, shared cursor, accessible label, dense points, and empty state', () => {
       const mockFitness = createMockFitnessContext();
       vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue({
         trainingStreak: { currentStreak: 3, longestStreak: 5 },
@@ -506,26 +507,26 @@ describe('Targeted UI Refinement Regression Suite', () => {
         createAnalyticsFixture({ active1RMTrend: dense1RM })
       );
 
-      // Render two instances side-by-side to prove React useId() emits distinct SVG gradient IDs
       act(() => {
         root.render(
           <FitnessContext.Provider value={mockFitness}>
-            <AnalyticsView />
             <AnalyticsView />
           </FitnessContext.Provider>
         );
       });
 
-      const gradients = Array.from(container.querySelectorAll('linearGradient[id^="e1rmAreaFill-"]'));
-      expect(gradients).toHaveLength(2);
-      const id0 = gradients[0].getAttribute('id')!;
-      const id1 = gradients[1].getAttribute('id')!;
-      expect(id0).not.toBe(id1);
+      const gradients = Array.from(container.querySelectorAll('linearGradient'));
+      expect(gradients).toHaveLength(0);
 
       const areaPaths = Array.from(container.querySelectorAll('.recharts-area-curve'));
       expect(areaPaths[0]?.getAttribute('stroke')).toBe(CHART_THEME.indigo);
       const areaFills = Array.from(container.querySelectorAll('.recharts-area-area'));
-      expect(areaFills[0]?.getAttribute('fill')).toBe(`url(#${id0})`);
+      expect(areaFills[0]?.getAttribute('fill')).toBe(CHART_THEME.indigo);
+      expect(areaFills[0]?.getAttribute('fill-opacity')).toBe('0.08');
+
+      const e1rmSrc = fs.readFileSync(path.join(rootDir, 'src/components/analytics/Estimated1RMProgressionSection.tsx'), 'utf8');
+      expect(e1rmSrc).toContain('CHART_TOOLTIP_CURSOR');
+      expect(e1rmSrc).toContain('fill: CHART_THEME.orange');
 
       const e1rmChartWrapper = container.querySelector('[role="img"][aria-label*="Estimated 1RM progression chart"]');
       expect(e1rmChartWrapper?.getAttribute('aria-label')).toContain('Barbell Bench Press');
@@ -983,7 +984,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
       expect(sessionSrc).not.toContain('SHADOW.amberWarning');
       expect(sessionSrc).toContain('bg-emerald-500 border-emerald-400 text-black');
       expect(sessionSrc).toContain('border-amber-500/80 text-amber-400');
-      expect(DURATION.slow).toBe(300);
+      expect(DURATION.slow).toBe(220);
     });
 
     it('ensures internal Paste brief does not remain in public/assets', () => {

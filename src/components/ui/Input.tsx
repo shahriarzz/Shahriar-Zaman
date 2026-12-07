@@ -100,8 +100,8 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(({
               FOCUS.ring
             ),
             variant === 'flush' && cn("bg-transparent border-b rounded-none", BORDER.standard, FOCUS.ring),
-            isError && "border-red-500/70 focus:border-red-500 text-red-200",
-            isSuccess && "border-emerald-500/70 focus:border-emerald-500 text-emerald-200",
+            isError && "border-red-500/70 focus:border-red-500 focus:ring-red-500/40 text-red-200",
+            isSuccess && "border-emerald-500/70 focus:border-emerald-500 focus:ring-emerald-500/40 text-emerald-200",
             disabled && cn("opacity-40 cursor-not-allowed", SURFACE.subtle),
             className
           )}

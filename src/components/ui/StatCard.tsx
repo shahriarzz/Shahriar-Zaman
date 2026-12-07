@@ -1,11 +1,11 @@
-import React, { useId, useMemo, useState } from 'react';
-import { useReducedMotion } from 'motion/react';
+import React, { useContext, useId, useMemo, useState } from 'react';
+import { MotionConfigContext, useReducedMotion } from 'motion/react';
 import { Info, ArrowUpRight } from 'lucide-react';
 import { Card, CardProps } from './Card';
 import { Badge } from './Badge';
 import { Button } from './Button';
 import { Dialog, DialogHeader, DialogBody, DialogFooter } from './Dialog';
-import { cn, prefersReducedMotion, DEFAULT_COUNT_UP_DURATION_MS } from '../../lib/utils';
+import { cn, prefersReducedMotion } from '../../lib/utils';
 import {
   SemanticColor,
   SEMANTIC_COLORS,
@@ -18,7 +18,6 @@ import {
   SURFACE
 } from '../../styles/tokens';
 import { renderIcon, IconProp } from './renderIcon';
-import { useCountUp } from '../../hooks/useCountUp';
 
 export interface StatCardInfo {
   title: string;
@@ -43,6 +42,7 @@ export interface StatCardProps {
   formatValue?: (val: number) => string;
   animateValue?: boolean;
   disableAnimation?: boolean;
+  /** @deprecated Numeric transitions now use a fixed 160ms CSS opacity reveal. */
   animationDuration?: number;
   icon?: IconProp;
   accent?: SemanticColor;
@@ -175,7 +175,7 @@ export const StatCard: React.FC<StatCardProps> = ({
   formatValue,
   animateValue = false,
   disableAnimation = false,
-  animationDuration = DEFAULT_COUNT_UP_DURATION_MS,
+  animationDuration: _animationDuration,
   icon,
   accent = 'zinc',
   colorOverride,
@@ -208,32 +208,16 @@ export const StatCard: React.FC<StatCardProps> = ({
 
   const parsed = useMemo(() => parseStatValue(value, formatValue), [value, formatValue]);
 
+  const motionConfig = useContext(MotionConfigContext);
   const motionReduced = useReducedMotion();
-  const shouldReduceMotion = motionReduced ?? prefersReducedMotion();
-  const shouldAnimate = Boolean(animateValue) && !disableAnimation;
-
-  const animatedNumber = useCountUp(parsed.target, {
-    duration: animationDuration,
-    disabled: !shouldAnimate || !parsed.isNumeric || effectiveUnavailable,
-    reducedMotion: shouldReduceMotion,
-  });
-
-  const isCountingUp =
-    shouldAnimate &&
-    !shouldReduceMotion &&
-    parsed.isNumeric &&
-    !effectiveUnavailable &&
-    parsed.target !== 0 &&
-    animatedNumber !== parsed.target;
+  const shouldReduceMotion = motionConfig?.reducedMotion === 'always' || (motionReduced ?? prefersReducedMotion());
+  const shouldAnimate = Boolean(animateValue) && !disableAnimation && !shouldReduceMotion && !effectiveUnavailable;
 
   const displayString = useMemo(() => {
     if (effectiveUnavailable) return '—';
     if (!parsed.isNumeric) return String(value ?? '—');
-    if (!shouldAnimate) {
-      return formatAnimatedValue(parsed.target, parsed);
-    }
-    return formatAnimatedValue(animatedNumber, parsed);
-  }, [effectiveUnavailable, parsed, animatedNumber, shouldAnimate, value]);
+    return formatAnimatedValue(parsed.target, parsed);
+  }, [effectiveUnavailable, parsed, value]);
 
   const prevTargetRef = React.useRef<string | number | null | undefined>(null);
   const isFirstMountRef = React.useRef(true);
@@ -247,12 +231,12 @@ export const StatCard: React.FC<StatCardProps> = ({
     }
     if (prevTargetRef.current !== value) {
       prevTargetRef.current = value;
-      if (shouldReduceMotion) return;
+      if (shouldReduceMotion || disableAnimation) return;
       setIsValueChanging(true);
-      const timer = setTimeout(() => setIsValueChanging(false), DURATION.fast);
+      const timer = setTimeout(() => setIsValueChanging(false), DURATION.standard);
       return () => clearTimeout(timer);
     }
-  }, [value, shouldReduceMotion]);
+  }, [value, shouldReduceMotion, disableAnimation]);
 
   const trendColorClass = trendDirection === 'positive'
     ? 'text-emerald-400'
@@ -284,12 +268,13 @@ export const StatCard: React.FC<StatCardProps> = ({
   const valueContent = (
     <>
       <span
-        data-countup-animating={isCountingUp ? 'true' : undefined}
+        data-stat-transition={shouldAnimate ? 'opacity' : undefined}
         className={cn(
           STAT_NUMBER_VARIANTS[size],
-          "min-w-0 max-w-full break-words whitespace-normal",
-          TRANSITION.opacity,
-          isValueChanging && !shouldReduceMotion && "opacity-50",
+          "inline-block min-w-0 max-w-full break-words whitespace-normal",
+          TRANSITION.statReveal,
+          shouldAnimate && "animate-stat-reveal",
+          isValueChanging && !shouldReduceMotion && !disableAnimation && "opacity-50 translate-y-0.5",
           effectiveUnavailable && "text-zinc-500 font-mono tracking-normal"
         )}
       >

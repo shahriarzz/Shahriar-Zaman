@@ -101,13 +101,14 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(({
     <button
       ref={ref}
       disabled={disabled || loading}
+      aria-busy={loading || undefined}
       onClick={handleClick}
       style={{
         ...(resolvedColor && (variant === 'primary' || colorOverride) ? { backgroundColor: resolvedColor } : {}),
         ...style
       }}
       className={cn(
-        "inline-flex items-center justify-center select-none cursor-pointer",
+        "relative inline-flex items-center justify-center select-none cursor-pointer",
         TRANSITION.button,
         FOCUS.visible,
         RADIUS.button,
@@ -120,26 +121,54 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(({
       )}
       {...props}
     >
-      {loading ? (
-        <Loader2 className="motion-safe:animate-spin shrink-0" size={iconSizes[size]} />
+      {size === 'icon' ? (
+        <>
+          {loading ? (
+            <Loader2 className="motion-safe:animate-spin shrink-0" size={iconSizes[size]} aria-hidden="true" />
+          ) : (
+            effectiveLeftIcon && (
+              <span className="shrink-0 flex items-center">
+                {renderIcon(effectiveLeftIcon, { size: iconSizes[size] })}
+              </span>
+            )
+          )}
+          {children && (
+            <span className="sr-only">
+              {children}
+            </span>
+          )}
+        </>
       ) : (
-        effectiveLeftIcon && (
-          <span className="shrink-0 flex items-center">
-            {renderIcon(effectiveLeftIcon, { size: iconSizes[size] })}
+        <>
+          <span
+            className={cn(
+              "inline-flex items-center justify-center min-w-0",
+              size === 'sm' ? GAP.xs : size === 'lg' ? GAP.sm : 'gap-2',
+              loading && "invisible"
+            )}
+          >
+            {effectiveLeftIcon && (
+              <span className="shrink-0 flex items-center">
+                {renderIcon(effectiveLeftIcon, { size: iconSizes[size] })}
+              </span>
+            )}
+            {children && (
+              <span>
+                {children}
+              </span>
+            )}
+            {effectiveRightIcon && (
+              <span className="shrink-0 flex items-center">
+                {renderIcon(effectiveRightIcon, { size: iconSizes[size] })}
+              </span>
+            )}
           </span>
-        )
-      )}
-
-      {children && (
-        <span className={cn(size === 'icon' && "sr-only")}>
-          {children}
-        </span>
-      )}
-
-      {!loading && effectiveRightIcon && (
-        <span className="shrink-0 flex items-center">
-          {renderIcon(effectiveRightIcon, { size: iconSizes[size] })}
-        </span>
+          {loading && (
+            <span className="absolute inset-0 flex items-center justify-center" aria-hidden="true">
+              <Loader2 className="motion-safe:animate-spin shrink-0" size={iconSizes[size]} />
+            </span>
+          )}
+        </>
       )}
     </button>
   );

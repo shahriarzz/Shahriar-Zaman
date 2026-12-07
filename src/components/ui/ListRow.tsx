@@ -95,7 +95,7 @@ export const ListRow: React.FC<ListRowProps> = ({
       onBlur={handleBlur}
       className={cn(
         "border flex items-center justify-between gap-3 text-xs text-zinc-200",
-        isClickable ? TRANSITION.button : TRANSITION.interactive,
+        TRANSITION.interactive,
         RADIUS.button,
         SPACING.compact,
         variant === 'subtle' && SURFACE.subtle,
@@ -103,7 +103,7 @@ export const ListRow: React.FC<ListRowProps> = ({
         variant === 'standard' && SURFACE.default,
         BORDER.standard,
         disabled && cn(INTERACTIVE.disabled, "cursor-not-allowed pointer-events-none select-none"),
-        !disabled && isClickable && cn(INTERACTIVE.hover, INTERACTIVE.active, "cursor-pointer select-none", FOCUS.visible),
+        !disabled && isClickable && cn(INTERACTIVE.hover, "cursor-pointer select-none", FOCUS.visible),
         selected && "border-orange-500 bg-orange-500/10 text-white",
         className
       )}

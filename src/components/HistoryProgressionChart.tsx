@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import { ChartTooltip, CHART_THEME, CHART_GRID_PROPS, CHART_AXIS_PROPS, TYPOGRAPHY } from './ui';
+import { ChartTooltip, CHART_THEME, CHART_GRID_PROPS, CHART_AXIS_PROPS, CHART_TOOLTIP_CURSOR, TYPOGRAPHY } from './ui';
 import { ExerciseChartPoint, HistoryMetricConfig } from '../utils/historySelectors';
 import { cn } from '../lib/utils';
 
@@ -54,6 +54,7 @@ export const HistoryProgressionChart: React.FC<HistoryProgressionChartProps> = (
             }
           />
           <Tooltip
+            cursor={CHART_TOOLTIP_CURSOR}
             isAnimationActive={false}
             animationDuration={0}
             content={({ active, payload }) => {
@@ -88,7 +89,7 @@ export const HistoryProgressionChart: React.FC<HistoryProgressionChartProps> = (
             stroke={CHART_THEME.indigo}
             strokeWidth={2}
             dot={{ r: 3, fill: CHART_THEME.indigo, strokeWidth: 0 }}
-            activeDot={{ r: 4.5, fill: CHART_THEME.indigo, stroke: CHART_THEME.text, strokeWidth: 1.5 }}
+            activeDot={{ r: 5, fill: CHART_THEME.orange, stroke: CHART_THEME.text, strokeWidth: 1.5 }}
           />
         </LineChart>
       </ResponsiveContainer>

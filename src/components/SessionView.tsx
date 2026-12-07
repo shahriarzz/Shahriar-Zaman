@@ -1726,10 +1726,10 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
 
           {sessionPRs.length > 0 && (
             <Card
-              variant="standard"
+              variant="featured"
               accent="orange"
-              padding="md"
-              className="col-span-2 space-y-3 text-left border-orange-500/30 bg-orange-500/5"
+              padding="standard"
+              className="col-span-2 space-y-3 text-left"
             >
               <div className="flex items-center gap-2">
                 <Trophy className="text-orange-500" size={16} />

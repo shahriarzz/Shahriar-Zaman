@@ -26,7 +26,8 @@ import {
   TYPOGRAPHY,
   CHART_THEME,
   CHART_GRID_PROPS,
-  CHART_AXIS_PROPS
+  CHART_AXIS_PROPS,
+  CHART_TOOLTIP_CURSOR
 } from '../ui';
 
 export interface MuscleGroupTargetingSectionProps {
@@ -93,6 +94,7 @@ export const MuscleGroupTargetingSection: React.FC<MuscleGroupTargetingSectionPr
                     tickFormatter={(val: string) => (val && val.length > 13 ? `${val.slice(0, 12)}…` : val)}
                   />
                   <Tooltip
+                    cursor={CHART_TOOLTIP_CURSOR}
                     isAnimationActive={false}
                     animationDuration={0}
                     content={({ active, payload }) => {

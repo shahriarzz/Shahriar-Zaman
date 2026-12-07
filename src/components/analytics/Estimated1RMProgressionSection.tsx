@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useState } from 'react';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -29,6 +29,7 @@ import {
   CHART_THEME,
   CHART_GRID_PROPS,
   CHART_AXIS_PROPS,
+  CHART_TOOLTIP_CURSOR,
   SEMANTIC_PALETTE
 } from '../ui';
 
@@ -60,8 +61,6 @@ export const Estimated1RMProgressionSection: React.FC<Estimated1RMProgressionSec
 }) => {
   const [showPriorComparisons, setShowPriorComparisons] = useState<boolean>(false);
   const [showAllPriorComparisons, setShowAllPriorComparisons] = useState<boolean>(false);
-  const rawE1rmGradientId = useId();
-  const e1rmGradientId = `e1rmAreaFill-${rawE1rmGradientId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
   const visibleComparisons = showAllPriorComparisons
     ? exerciseProgressions
@@ -110,12 +109,6 @@ export const Estimated1RMProgressionSection: React.FC<Estimated1RMProgressionSec
           >
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={active1RMTrend} margin={{ top: 12, right: 16, left: -4, bottom: 8 }}>
-                <defs>
-                  <linearGradient id={e1rmGradientId} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={CHART_THEME.indigo} stopOpacity={0.22} />
-                    <stop offset="100%" stopColor={CHART_THEME.indigo} stopOpacity={0} />
-                  </linearGradient>
-                </defs>
                 <CartesianGrid {...CHART_GRID_PROPS} vertical={false} />
                 <XAxis
                   dataKey="displayDate"
@@ -131,6 +124,7 @@ export const Estimated1RMProgressionSection: React.FC<Estimated1RMProgressionSec
                   domain={['dataMin - 5', 'dataMax + 5']}
                 />
                 <Tooltip
+                  cursor={CHART_TOOLTIP_CURSOR}
                   isAnimationActive={false}
                   animationDuration={0}
                   content={({ active, payload }) => {
@@ -155,10 +149,10 @@ export const Estimated1RMProgressionSection: React.FC<Estimated1RMProgressionSec
                   dataKey="epley1RM"
                   stroke={CHART_THEME.indigo}
                   strokeWidth={2.5}
-                  fill={`url(#${e1rmGradientId})`}
-                  fillOpacity={1}
+                  fill={CHART_THEME.indigo}
+                  fillOpacity={0.08}
                   dot={{ fill: CHART_THEME.indigo, r: 4, stroke: CHART_THEME.background, strokeWidth: 2 }}
-                  activeDot={{ r: 6, fill: CHART_THEME.indigo, stroke: CHART_THEME.text, strokeWidth: 2 }}
+                  activeDot={{ r: 6, fill: CHART_THEME.orange, stroke: CHART_THEME.text, strokeWidth: 2 }}
                 />
               </AreaChart>
             </ResponsiveContainer>

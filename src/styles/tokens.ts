@@ -9,10 +9,11 @@ export const SURFACE = {
   elevated: 'bg-zinc-900/90', // elevated floating menus/dropdowns
   recessed: 'bg-zinc-950/80', // recessed/nested content
   panel: 'bg-[#0e0e15]',      // dialogs and prominent floating panels
-  overlay: 'bg-zinc-950/95 backdrop-blur-xl', // modal popovers / sheets
-  backdrop: 'bg-[#040409]/80 backdrop-blur-md', // modal dialog backdrops
+  overlay: 'bg-zinc-950', // modal popovers / sheets
+  backdrop: 'bg-[#040409]/85', // modal dialog backdrops
   canvas: 'bg-[#09090e]',     // primary application root canvas
-  canvasHeader: 'bg-[#09090e]/95 backdrop-blur-md', // sticky header canvas
+  canvasHeader: 'bg-[#09090e]', // opaque sticky header & bottom navigation canvas
+  featured: 'bg-orange-500/5', // restrained featured highlight surface (e.g., PR summary)
 } as const;
 
 export const BORDER = {
@@ -78,36 +79,35 @@ export const ICON_SIZE = {
 
 /**
  * Canonical duration scale in milliseconds.
- * - fast (150ms): Micro-interactions, value opacity transitions
- * - standard (200ms): Interactive hovers, color transitions, accordion collapses
- * - relaxed (250ms): View entrances, modal surfaces, completion pulses
- * - slow (300ms): Smooth transform and progress-bar transitions (matches Tailwind duration-300)
+ * - fast (120ms): Micro-interactions, button feedback, opacity reveals
+ * - standard (160ms): Interactive hovers, dialog surfaces, accordion collapses, stat reveals
+ * - slow (220ms): View entrances, smooth transforms, and progress-bar transitions
  */
 export const DURATION = {
-  fast: 150,
-  standard: 200,
-  relaxed: 250,
-  slow: 300,
+  fast: 120,
+  standard: 160,
+  slow: 220,
 } as const;
 
 // Reusable Tailwind CSS transition utility tokens.
 // Standardized on property-specific transitions with motion-reduce:transition-none for accessibility.
 export const TRANSITION = {
-  colors: 'transition-colors duration-200 motion-reduce:transition-none',
-  transform: 'transition-transform duration-300 motion-reduce:transition-none', // matches DURATION.slow
-  opacity: 'transition-opacity duration-150 motion-reduce:transition-none',
-  interactive: 'transition-[background-color,border-color,color] duration-200 motion-reduce:transition-none',
-  button: 'transition-[background-color,border-color,color,transform] duration-200 motion-reduce:transition-none',
-  progressBar: 'transition-[width,background-color] duration-300 motion-reduce:transition-none', // matches DURATION.slow
+  colors: 'transition-colors duration-[160ms] ease-out motion-reduce:transition-none',
+  transform: 'transition-transform duration-[220ms] ease-out motion-reduce:transition-none',
+  opacity: 'transition-opacity duration-[120ms] ease-out motion-reduce:transition-none',
+  interactive: 'transition-[background-color,border-color,color] duration-[160ms] ease-out motion-reduce:transition-none',
+  button: 'transition-[background-color,border-color,color,transform] duration-[120ms] ease-out motion-reduce:transition-none',
+  progressBar: 'transition-[width,background-color] duration-[220ms] ease-out motion-reduce:transition-none',
+  statReveal: 'transition-[opacity,transform] duration-[160ms] ease-out motion-reduce:transition-none',
 } as const;
 
 /**
  * Reusable Motion configurations.
- * 
+ *
  * Architecture Note on Compositor Performance vs Layout Reflow:
  * 1. Compositor-friendly entrances:
  *    - `viewEntrance`, `dialogSurface`, `calendarPanel`: operate strictly on GPU-accelerated
- *      properties (opacity, translateY, scale) with small displacements (6-10px) to prevent layout reflow.
+ *      properties (opacity, translateY, scale) with small displacements (<=6px) to prevent layout reflow.
  * 2. Layout-affecting accordion collapses:
  *    - `collapse`: animates `height: 0` to `height: 'auto'` with overflow clipping. Reserved exclusively
  *      for progressive drawer disclosure where content layout expansion is functionally required.
@@ -115,42 +115,42 @@ export const TRANSITION = {
 export const MOTION_CONFIG = {
   // View/modal drill-down entrance (e.g. Program Editor, Fullscreen views)
   viewEntrance: {
-    initial: { opacity: 0, y: 8 },
-    animate: { opacity: 1, y: 0 },
-    exit: { opacity: 0, y: 8 },
-    transition: { duration: DURATION.relaxed / 1000, ease: 'easeOut' },
-  },
-  // Dialog modal surface entrance (spring with subtle scale & rise)
-  dialogSurface: {
-    initial: { opacity: 0, scale: 0.95, y: 10 },
-    animate: { opacity: 1, scale: 1, y: 0 },
-    exit: { opacity: 0, scale: 0.95, y: 10 },
-    transition: { type: 'spring' as const, damping: 25, stiffness: 350 },
-  },
-  // Calendar day detail side-panel entrance
-  calendarPanel: {
     initial: { opacity: 0, y: 6 },
     animate: { opacity: 1, y: 0 },
     exit: { opacity: 0, y: 6 },
+    transition: { duration: DURATION.slow / 1000, ease: 'easeOut' },
+  },
+  // Dialog modal surface entrance (clean opacity + <=4px vertical move, no bouncy spring)
+  dialogSurface: {
+    initial: { opacity: 0, y: 4 },
+    animate: { opacity: 1, y: 0 },
+    exit: { opacity: 0, y: 4 },
+    transition: { duration: DURATION.standard / 1000, ease: 'easeOut' },
+  },
+  // Calendar day detail side-panel entrance
+  calendarPanel: {
+    initial: { opacity: 0, y: 4 },
+    animate: { opacity: 1, y: 0 },
+    exit: { opacity: 0, y: 4 },
     transition: { duration: DURATION.fast / 1000, ease: 'easeOut' },
   },
-  // Accordion drawer expansion (200ms standard)
+  // Accordion drawer expansion (160ms standard)
   collapse: {
     initial: { height: 0, opacity: 0 },
     animate: { height: 'auto', opacity: 1 },
     exit: { height: 0, opacity: 0 },
-    transition: { duration: DURATION.standard / 1000, ease: 'easeInOut' },
+    transition: { duration: DURATION.standard / 1000, ease: 'easeOut' },
   },
   // Subtle completion celebration / pulse
   pulseSubtle: {
     scale: [1, 1.015, 1],
-    transition: { duration: DURATION.relaxed / 1000, ease: 'easeOut' },
+    transition: { duration: DURATION.slow / 1000, ease: 'easeOut' },
   },
 } as const;
 
 export const INTERACTIVE = {
   hover: 'hover:bg-zinc-800/60 hover:text-white',
-  active: 'active:scale-[0.99]',
+  active: 'active:scale-[0.98]',
   disabled: 'opacity-40 cursor-not-allowed pointer-events-none select-none',
 } as const;
 
@@ -293,6 +293,12 @@ export const CHART_AXIS_PROPS = {
   axisLine: false,
 } as const;
 
+export const CHART_TOOLTIP_CURSOR = {
+  stroke: CHART_THEME.grid,
+  strokeWidth: 1,
+  fill: 'rgba(39, 39, 42, 0.25)',
+} as const;
+
 export function getAccentColor(accent?: SemanticColor | null): string | undefined {
   if (!accent) return undefined;
   if (accent in SEMANTIC_COLORS) {
@@ -377,6 +383,8 @@ export type StackSpacing = keyof typeof STACK_SPACING;
  * appearance values due to distinct semantic roles.
  */
 export const DOCUMENTED_SEMANTIC_TOKEN_ALLOWLIST = {
+  'SURFACE.canvas === SURFACE.canvasHeader':
+    'Root canvas and sticky navigation bars share the exact #09090e opaque surface to prevent text bleed without backdrop blur.',
   'SHADOW.panel === SHADOW.modal':
     'Floating slide-over panels and centered modal dialogs share the topmost shadow-2xl elevation tier.',
   'TYPOGRAPHY.titleSubsection === TYPOGRAPHY.cardTitle':

@@ -31,7 +31,6 @@ interface NavItemProps {
 }
 
 const NavigationItem: React.FC<NavItemProps> = ({ id, label, icon, active, onClick, onPointerDown, isMobile = false }) => {
-  const shouldReduceMotion = useReducedMotion();
   const handleClick = () => {
     haptics.selection();
     onClick();
@@ -85,6 +84,7 @@ const NavigationItem: React.FC<NavItemProps> = ({ id, label, icon, active, onCli
       <div
         className={cn(
           "flex items-center justify-center rounded-full",
+          TRANSITION.interactive,
           active
             ? "bg-zinc-900/90 border border-orange-500/40 text-orange-500 px-3 py-1.5"
             : "text-zinc-400 hover:text-zinc-200 p-2 border border-transparent"
@@ -95,19 +95,16 @@ const NavigationItem: React.FC<NavItemProps> = ({ id, label, icon, active, onCli
         </div>
 
         {active && (
-          <motion.span
-            initial={shouldReduceMotion ? false : { opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: shouldReduceMotion ? 0 : DURATION.fast / 1000, ease: 'easeOut' }}
+          <span
             className={cn(
               TYPOGRAPHY.navLabel,
               TRANSITION.opacity,
-              "overflow-hidden whitespace-nowrap text-orange-500 font-bold pl-1.5 leading-none uppercase tracking-wider"
+              "whitespace-nowrap text-orange-500 font-bold pl-1.5 leading-none uppercase tracking-wider"
             )}
             aria-hidden="true"
           >
             {label}
-          </motion.span>
+          </span>
         )}
       </div>
     </button>
@@ -338,9 +335,9 @@ export const Layout: React.FC<LayoutProps> = ({ activeTab, onTabChange, onPrewar
                   <motion.div
                     id="cloud-status-popover"
                     role="status"
-                    initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.95 }}
-                    animate={shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
-                    exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.95 }}
+                    initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
+                    animate={shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 }}
+                    exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
                     transition={{ duration: shouldReduceMotion ? 0 : DURATION.fast / 1000, ease: 'easeOut' }}
                     className={cn(
                       "absolute right-0 top-12 z-50 w-52 p-4 text-left pointer-events-auto border",

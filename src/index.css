@@ -42,6 +42,27 @@
   .mb-safe {
     margin-bottom: env(safe-area-inset-bottom, 0px);
   }
+
+  @keyframes gainlog-stat-reveal {
+    from {
+      opacity: 0.45;
+      transform: translateY(2px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .animate-stat-reveal {
+    animation: gainlog-stat-reveal 160ms ease-out both;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .animate-stat-reveal {
+      animation: none;
+    }
+  }
 }
 
 :root {

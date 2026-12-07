@@ -44,6 +44,7 @@ import {
   EmptyState,
   ProgressBar,
   SegmentedControl,
+  Checkbox,
   SEMANTIC_COLORS,
   SEMANTIC_PALETTE,
   getAccentColor,
@@ -1475,12 +1476,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                     htmlFor={editVerifyCheckboxId}
                                     className={cn("flex items-center gap-3 cursor-pointer text-xs select-none", CONTROL_HEIGHT.touchTarget)}
                                   >
-                                    <input
+                                    <Checkbox
                                       id={editVerifyCheckboxId}
-                                      type="checkbox"
                                       checked={editVerified}
                                       onChange={(e) => setEditVerified(e.target.checked)}
-                                      className="shrink-0 rounded border-zinc-700 bg-zinc-950 text-orange-500 focus:ring-orange-500 w-5 h-5 cursor-pointer"
                                     />
                                     <span>
                                       I verify that these data alterations are{' '}

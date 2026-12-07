@@ -33,7 +33,8 @@ import {
   TYPOGRAPHY,
   CHART_THEME,
   CHART_GRID_PROPS,
-  CHART_AXIS_PROPS
+  CHART_AXIS_PROPS,
+  CHART_TOOLTIP_CURSOR
 } from '../ui';
 
 const CATEGORY_STACK_COLORS = [
@@ -209,6 +210,7 @@ export const WeeklyTrainingTrends: React.FC<WeeklyTrainingTrendsProps> = ({
                   }}
                 />
                 <Tooltip
+                  cursor={CHART_TOOLTIP_CURSOR}
                   isAnimationActive={false}
                   animationDuration={0}
                   content={({ active, payload }) => {

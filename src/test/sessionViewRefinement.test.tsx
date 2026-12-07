@@ -3,6 +3,7 @@
 
 import React, { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
+import { MotionConfig } from 'motion/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { SessionView } from '../components/SessionView';
 import { FitnessContext, FitnessContextType } from '../context/FitnessContext';
@@ -889,7 +890,25 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     })) as any;
 
     try {
-      renderSession();
+      act(() => {
+        root.render(
+          <MotionConfig reducedMotion="always">
+            <FitnessContext.Provider value={createMockFitnessContext()}>
+              <FitnessDerivedProvider>
+                <ActiveSessionProvider>
+                  <ConfirmProvider>
+                    <SessionView
+                      workoutId={testWorkout.id}
+                      onExit={vi.fn()}
+                      onFinish={vi.fn()}
+                    />
+                  </ConfirmProvider>
+                </ActiveSessionProvider>
+              </FitnessDerivedProvider>
+            </FitnessContext.Provider>
+          </MotionConfig>
+        );
+      });
       const finishBtn = container.querySelector('[data-testid="session-finish-button"]') as HTMLButtonElement;
       act(() => {
         finishBtn.click();
@@ -900,6 +919,7 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
           .click();
       });
       expect(container.textContent).toContain('Session Cleared');
+      expect(container.querySelectorAll('.animate-stat-reveal').length).toBe(0);
       expect(container.querySelectorAll('[data-countup-animating="true"]').length).toBe(0);
     } finally {
       window.matchMedia = origMatchMedia;

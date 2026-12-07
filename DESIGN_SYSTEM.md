@@ -176,9 +176,9 @@ Do not add another spacing or radius scale without proving the current system ca
 
 - Reuse `RADIUS` role tokens rather than inventing arbitrary rounded values.
 - **Zero-pill badge & control discipline:** All `Badge` components, metadata chips, and interactive controls use `RADIUS.badge` (`rounded-lg`) or `RADIUS.button` (`rounded-xl`). Reserve `RADIUS.pill` (`rounded-full`) exclusively for truly circular indicators (status dots, circular markers, avatar shapes) and the preserved active mobile bottom-navigation item treatment (`#mobile-nav-item-*` in `Layout.tsx`).
-- **Card surface discipline:** Standard cards (`variant="standard"`) do not receive default box shadows (`SHADOW.elevation`). Surfaces are separated by border (`BORDER.standard`) and background (`SURFACE.default` / `SURFACE.subtle`).
+- **Card surface discipline:** Standard cards (`variant="standard"`) do not receive default box shadows (`SHADOW.elevation`). Surfaces are separated by border (`BORDER.standard`) and background (`SURFACE.default` / `SURFACE.subtle`). Restrained featured cards (`variant="featured"`, e.g. post-session PR summary) use `SURFACE.featured` (`bg-orange-500/5`) and `SEMANTIC_PALETTE.orange.borderSubtle`.
 - Keep elevation levels limited. Elevation (`SHADOW.elevation`) is reserved for genuinely elevated surfaces (`variant="elevated"`, `Dialog`).
-- Do not introduce decorative glows, halos, blur, or glass effects as card or input styling (`Card` supports `'left' | 'top'` accent borders only).
+- Do not introduce decorative glows, halos, blur (`backdrop-blur`), or glass effects as card, overlay, header, toast, or input styling (`Card` supports `'left' | 'top'` accent borders only).
 
 ### 5.4 Touch targets
 
@@ -190,7 +190,7 @@ The canonical `CONTROL_HEIGHT` establishes `min-h-[32px]` (sm), `min-h-[40px]` (
 
 ### 6.1 Use the real motion API
 
-The token module exports `DURATION` (`fast`, `standard`, `relaxed`, `slow`), `TRANSITION`, and `MOTION_CONFIG`. `MOTION_CONFIG` is the sole canonical preset object in `src/styles/tokens.ts` (`viewEntrance`, `dialogSurface`, `calendarPanel`, `collapse`, `pulseSubtle`). Do not introduce secondary alias objects.
+The token module exports `DURATION` (`fast` 120ms, `standard` 160ms, `slow` 220ms), `TRANSITION`, and `MOTION_CONFIG`. `MOTION_CONFIG` is the sole canonical preset object in `src/styles/tokens.ts` (`viewEntrance`, `dialogSurface`, `calendarPanel`, `collapse`, `pulseSubtle`). `dialogSurface` uses crisp opacity + `<=4px` vertical displacement without scale bounce.
 
 `TRANSITION` provides property-specific CSS transitions coupled with `motion-reduce:transition-none`; prefer these over untargeted `transition-all`. For Framer Motion components, always inspect reduced-motion preference via `useReducedMotion()` from `motion/react` to provide a zero-motion or static alternative for users who prefer reduced motion.
 
@@ -205,7 +205,7 @@ The token module exports `DURATION` (`fast`, `standard`, `relaxed`, `slow`), `TR
 - Use the established `MOTION_CONFIG` presets where appropriate rather than adding inline variants with slightly different timings.
 - Interaction states must remain clear without motion: hover, pressed, selected, disabled, loading, success, and error should have visible non-animated cues.
 
-- Selective `StatCard` count-up (`animateValue`, ~440ms via `DEFAULT_COUNT_UP_DURATION_MS`) is strictly opt-in (`false` by default) and enabled only on Dashboard `Scheduled Streak` and `Strength Progress`, plus `SessionView` completion summary `Total Volume`; other Dashboard KPIs, History, and Analytics cards render final numeric values immediately. Reduced-motion resolution uses `useReducedMotion() ?? prefersReducedMotion()` to avoid redundant media queries when the hook returns a boolean.
+- Selective `StatCard` value transition (`animateValue`, 160ms CSS opacity + 2px settle via `.animate-stat-reveal` and `TRANSITION.statReveal`, marked with `data-stat-transition="opacity"`) is strictly opt-in (`false` by default) and enabled only on Dashboard `Scheduled Streak` and `Strength Progress`, plus `SessionView` completion summary `Total Volume`. Final numeric values render immediately on mount without RAF counting loops; subsequent target updates settle cleanly over `DURATION.standard` (160ms) unless reduced-motion is active. Reduced-motion resolution uses `useReducedMotion() ?? prefersReducedMotion()` to avoid redundant media queries when the hook returns a boolean.
 - Main-tab switches in `App.tsx` render directly without an opacity route-fade wrapper inside `<main>`, avoiding CSS `opacity < 1` stacking contexts that would trap inline `<Dialog>` overlays behind `z-50` sticky headers and bottom navigation during transitions.
 
 **Current implementation caveat:** The existing token set contains more motion presets than every screen necessarily needs. Their existence is not a requirement to animate every component.
@@ -218,25 +218,28 @@ Use and extend existing primitives before creating alternatives. The current `sr
 
 | Primitive/helper | Contract |
 |---|---|
-| `Card` | Shared surface, border, radius, padding, and state/accent styling (`standard`, `elevated`, `interactive`, `recessed`, `selected`, `warning`, `destructive` variants; `'left' | 'top'` accent variants; no default elevation on standard) |
+| `Card` | Shared surface, border, radius, padding, and state/accent styling (`standard`, `elevated`, `interactive`, `recessed`, `selected`, `featured`, `warning`, `destructive` variants; `'left' | 'top'` accent variants; interactive cards highlight without press-scaling) |
 | `Section` | Card-based section composition with optional `SectionHeader` |
 | `SectionHeader` | Reusable section heading, supporting description, and action |
-| `StatCard` | Compact metric presentation with optional `info` explanation modal (`info.details` supports structured component breakdowns); defaults to neutral `'zinc'` accent unless status requires semantic color |
+| `StatCard` | Compact metric presentation with optional `info` explanation modal (`info.details` supports structured component breakdowns) and opt-in 160ms CSS opacity reveal (`animateValue`); defaults to neutral `'zinc'` accent unless status requires semantic color |
 | `AchievementCard` | Achievement/record-specific presentation; keep its role narrow |
 | `Badge` | Compact status or category label (workout identity must use `WORKOUT_COLORS`, never a generic emerald `'workout'` tone; `subtle`/`outline` dark-surface text enforces `>= 4.6:1` WCAG contrast) |
-| `Button` | Standardized button variants, sizes (`sm`, `md`, `lg`, `icon` at 44px min), focus/disabled states |
-| `Input`, `Textarea` | Shared text-entry controls |
+| `Button` | Standardized button variants, sizes (`sm`, `md`, `lg`, `icon` at 44px min), `loading` dimension preservation (`aria-busy`), focus/disabled states, and tactile button-only press scale (`active:scale-[0.98]`) |
+| `Input`, `Textarea` | Shared text-entry controls with semantic focus rings (`focus:ring-red-500/40` error, `focus:ring-emerald-500/40` success) |
+| `Checkbox` | Accessible checkbox primitive (`peer` focus ring, `Check` indicator, optional `<label>` binding) |
+| `Tooltip` | Accessible lightweight hover/focus hint (`role="tooltip"`, `aria-describedby`, 200ms hover delay, immediate focus open, `Escape` dismissal) |
+| `DropdownSelect` | Compact anchored dark listbox (`SURFACE.elevated`), keyboard navigation, focus restoration, and viewport clamping |
 | `Banner` | Inline notice/alert variants (non-elevated by default; distinct semantic borders & subtle fills; no gradients or ping dots) |
-| `Dialog` | Modal dialog surface with explicit accessible naming (`ariaLabel` / `aria-labelledby`) and focus trap |
+| `Dialog` | Modal dialog surface with explicit accessible naming (`ariaLabel` / `aria-labelledby`), focus trap, and crisp 160ms opacity + <=4px vertical entrance |
 | `EmptyState` | Shared no-content or no-results treatment |
-| `SegmentedControl` | Compact choice among a small set of options; not a universal replacement for every tab/navigation pattern |
+| `SegmentedControl` | Compact choice among a small set of options using pure CSS opacity active indicator (zero Framer Motion `layoutId`) |
 | `Grid`, `Stack` | Shared layout composition |
-| `ListRow` | Repeated list-row pattern |
+| `ListRow` | Repeated list-row pattern using `TRANSITION.interactive` without press-scaling |
 | `ProgressBar` | Accessible `role="progressbar"` meter with clamped 0–100 fill and semantic/custom color support |
 | `ToggleChip` | Interactive `aria-pressed` tag/attribute selector button with `44px` mobile hit target (separate from non-interactive `Badge`) |
 | `ChartTooltip` | Shared Recharts tooltip styling |
 | `WorkoutColorIndicator` | Workout-type color marker |
-| `Toast` | Transient feedback |
+| `Toast` | Transient notification queue (max 3 visible, ~4000ms auto-dismiss on noncritical tones, error/persistent toasts remain until dismissed) |
 | `ErrorFallback` | Error-boundary fallback |
 | `renderIcon` | Shared icon resolution helper |
 
@@ -276,11 +279,11 @@ A local-first app may still need loading, error, empty, offline, sync, and pendi
 
 Charts exist to explain training history and trends, not decorate the dashboard.
 
-- Reuse `CHART_THEME`, `CHART_GRID_PROPS`, `CHART_AXIS_PROPS`, and existing `ChartTooltip` patterns.
-- Give series colors stable meanings within a chart (`indigo` for Estimated 1RM & exercise strength progression, `emerald` for muscle targeting bars, weekly training trend bars, and volume heatmap intensity, `WORKOUT_COLORS` with neutral `zinc` fallback for `Session Type Distribution`, neutral `zinc` with optional `orange` latest-point marker for body weight trend without implying weight gain/loss is good or bad).
+- Reuse `CHART_THEME`, `CHART_GRID_PROPS`, `CHART_AXIS_PROPS`, `CHART_TOOLTIP_CURSOR`, and existing `ChartTooltip` patterns.
+- Give series colors stable meanings within a chart (`indigo` for Estimated 1RM & exercise strength progression with `CHART_THEME.orange` active point emphasis, `emerald` for muscle targeting bars, weekly training trend bars, and volume heatmap intensity, `WORKOUT_COLORS` with neutral `zinc` fallback for `Session Type Distribution`, neutral `zinc` with optional `orange` latest-point marker for body weight trend without implying weight gain/loss is good or bad).
 - Use direct labels, legends, units, `aria-label` descriptions, explicit window scopes, and non-color distinctions (such as dimming partial/in-progress Mon–Sun weeks alongside explicit `'Partial / In-progress week'` labels and distinguishing primary-category tonnage from 15-muscle weighted WSE) when they materially help interpretation.
 - Keep gridlines and axes visually subordinate to the data.
-- Avoid 3D charts, unnecessary gradients, heavy borders, excessive gridlines, and animation that delays interpretation. Exception: the primary Estimated 1RM Progression chart in `AnalyticsView` uses a subtle indigo-to-transparent Recharts SVG gradient fill (scoped via React `useId()`) beneath `CHART_THEME.indigo` to visually anchor strength-trend analysis without shadows or glow.
+- Avoid 3D charts, unnecessary gradients, heavy borders, excessive gridlines, and animation that delays interpretation. The primary Estimated 1RM Progression `AreaChart` uses a flat low-opacity indigo fill (`fillOpacity={0.08}`) without SVG gradients, shadows, or glow.
 - Use a clear empty state or explicit insufficient-baseline message (`Building baseline`, `Need 2+ active days in window`) when data is unavailable; do not imply zero when the correct state is unknown or not applicable.
 - Ensure charts remain interpretable without color alone and test tooltips/legends on touch devices.
 - Do not duplicate or recalculate domain metrics inside chart components. Consume canonical derived values.

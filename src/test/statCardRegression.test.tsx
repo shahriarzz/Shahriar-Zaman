@@ -404,7 +404,7 @@ describe('StatCard Architecture & Display Regression Suite', () => {
       vi.restoreAllMocks();
     });
 
-    it('renders final numeric value immediately by default without scheduling count-up animation', () => {
+    it('renders final numeric value immediately by default without scheduling RAF loops or reveal class', () => {
       const rafSpy = vi.spyOn(window, 'requestAnimationFrame');
       let renderCount = 0;
       act(() => {
@@ -415,54 +415,39 @@ describe('StatCard Architecture & Display Regression Suite', () => {
         );
       });
       expect(container!.textContent).toContain('100');
-      expect(container!.querySelector('[data-countup-animating="true"]')).toBeNull();
+      expect(container!.querySelector('[data-stat-transition="opacity"]')).toBeNull();
+      expect(container!.querySelector('.animate-stat-reveal')).toBeNull();
       expect(rafSpy).not.toHaveBeenCalled();
       expect(renderCount).toBe(1);
     });
 
-    it('numeric value animates when animateValue is enabled', () => {
+    it('renders target immediately with CSS opacity reveal metadata when animateValue is enabled (zero RAF loops)', () => {
+      const rafSpy = vi.spyOn(window, 'requestAnimationFrame');
       act(() => {
-        root!.render(<StatCard label="Volume" value={100} animateValue animationDuration={800} />);
-      });
-      // At t=0, starts at 0 and flags animation
-      expect(container!.textContent).toContain('0');
-      expect(container!.querySelector('[data-countup-animating="true"]')).not.toBeNull();
-      // Advance halfway
-      act(() => {
-        vi.advanceTimersByTime(400);
-      });
-      // At halfway, should be animated and not yet at 100
-      expect(container!.textContent).not.toContain('100');
-      // Advance to completion
-      act(() => {
-        vi.advanceTimersByTime(400);
+        root!.render(<StatCard label="Volume" value={100} animateValue />);
       });
       expect(container!.textContent).toContain('100');
-      expect(container!.querySelector('[data-countup-animating="true"]')).toBeNull();
+      expect(container!.querySelector('[data-stat-transition="opacity"]')).not.toBeNull();
+      expect(container!.querySelector('.animate-stat-reveal')).not.toBeNull();
+      expect(rafSpy).not.toHaveBeenCalled();
     });
 
-    it('decimal value animates when animateValue is enabled', () => {
+    it('decimal value renders immediately when animateValue is enabled', () => {
       act(() => {
-        root!.render(<StatCard label="Frequency" value={4.2} animateValue animationDuration={800} />);
-      });
-      act(() => {
-        vi.advanceTimersByTime(800);
+        root!.render(<StatCard label="Frequency" value={4.2} animateValue />);
       });
       expect(container!.textContent).toContain('4.2');
     });
 
-    it('formatted numeric value animates when animateValue is enabled', () => {
+    it('formatted numeric value renders immediately when animateValue is enabled', () => {
       act(() => {
-        root!.render(<StatCard label="Volume" value="124.6k" unit="kg" animateValue animationDuration={800} />);
-      });
-      act(() => {
-        vi.advanceTimersByTime(800);
+        root!.render(<StatCard label="Volume" value="124.6k" unit="kg" animateValue />);
       });
       expect(container!.textContent).toContain('124.6k');
       expect(container!.textContent).toContain('kg');
     });
 
-    it('formatValue receives animated numeric value when animateValue is enabled', () => {
+    it('formatValue receives target numeric value directly when animateValue is enabled', () => {
       const receivedValues: number[] = [];
       act(() => {
         root!.render(
@@ -470,7 +455,6 @@ describe('StatCard Architecture & Display Regression Suite', () => {
             label="Tonnage"
             value={500}
             animateValue
-            animationDuration={800}
             formatValue={(val) => {
               receivedValues.push(val);
               return `${Math.round(val)}kg`;
@@ -478,38 +462,36 @@ describe('StatCard Architecture & Display Regression Suite', () => {
           />
         );
       });
-      act(() => {
-        vi.advanceTimersByTime(800);
-      });
-      expect(receivedValues.length).toBeGreaterThan(0);
-      expect(typeof receivedValues[0]).toBe('number');
-      // Final call should receive target 500
-      expect(receivedValues[receivedValues.length - 1]).toBe(500);
+      expect(receivedValues).toEqual([500]);
       expect(container!.textContent).toContain('500kg');
     });
 
-    it('disableAnimation overrides animateValue and immediately renders target', () => {
+    it('disableAnimation overrides animateValue and omits CSS reveal class', () => {
       const rafSpy = vi.spyOn(window, 'requestAnimationFrame');
       act(() => {
         root!.render(<StatCard label="Volume" value={750} animateValue disableAnimation={true} />);
       });
-      // Immediately contains 750 without advancing timers
       expect(container!.textContent).toContain('750');
+      expect(container!.querySelector('.animate-stat-reveal')).toBeNull();
       expect(rafSpy).not.toHaveBeenCalled();
     });
 
-    it('cancels active requestAnimationFrame loop on unmount', () => {
-      const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame');
+    it('clears value-change settle timer cleanly on unmount', () => {
+      const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
       act(() => {
-        root!.render(<StatCard label="Volume" value={500} animateValue animationDuration={800} />);
+        root!.render(<StatCard label="Volume" value={500} animateValue />);
       });
-      expect(container!.querySelector('[data-countup-animating="true"]')).not.toBeNull();
+      act(() => {
+        root!.render(<StatCard label="Volume" value={600} animateValue />);
+      });
+      expect(container!.querySelector('.opacity-50')).not.toBeNull();
 
+      const clearsBeforeUnmount = clearTimeoutSpy.mock.calls.length;
       act(() => {
         root!.unmount();
       });
       root = null;
-      expect(cancelSpy).toHaveBeenCalledTimes(1);
+      expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(clearsBeforeUnmount);
     });
 
     it('unavailable value renders —', () => {
@@ -549,41 +531,40 @@ describe('StatCard Architecture & Display Regression Suite', () => {
       expect(container!.textContent).not.toContain('—');
     });
 
-    it('target change updates value', () => {
+    it('target change updates value immediately', () => {
       act(() => {
-        root!.render(<StatCard label="Streak" value={10} animateValue animationDuration={400} />);
-      });
-      act(() => {
-        vi.advanceTimersByTime(400);
+        root!.render(<StatCard label="Streak" value={10} animateValue />);
       });
       expect(container!.textContent).toContain('10');
 
       // Update target to 15
       act(() => {
-        root!.render(<StatCard label="Streak" value={15} animateValue animationDuration={400} />);
-      });
-      act(() => {
-        vi.advanceTimersByTime(400);
+        root!.render(<StatCard label="Streak" value={15} animateValue />);
       });
       expect(container!.textContent).toContain('15');
     });
 
-    it('uses ~440ms default count-up duration when animateValue is enabled', () => {
+    it('uses 160ms DURATION.standard settle window on value updates when animateValue is enabled', () => {
       act(() => {
         root!.render(<StatCard label="Streak" value={100} animateValue />);
       });
-      expect(container!.querySelector('[data-countup-animating="true"]')).not.toBeNull();
-      // Midway through ~440ms count-up, still animating
+      expect(container!.querySelector('[data-stat-transition="opacity"]')).not.toBeNull();
+
       act(() => {
-        vi.advanceTimersByTime(220);
+        root!.render(<StatCard label="Streak" value={120} animateValue />);
       });
-      expect(container!.querySelector('[data-countup-animating="true"]')).not.toBeNull();
-      // Completes cleanly well before legacy 800ms duration
+      expect(container!.querySelector('.opacity-50')).not.toBeNull();
+
       act(() => {
-        vi.advanceTimersByTime(250);
+        vi.advanceTimersByTime(100);
       });
-      expect(container!.textContent).toContain('100');
-      expect(container!.querySelector('[data-countup-animating="true"]')).toBeNull();
+      expect(container!.querySelector('.opacity-50')).not.toBeNull();
+
+      act(() => {
+        vi.advanceTimersByTime(60);
+      });
+      expect(container!.textContent).toContain('120');
+      expect(container!.querySelector('.opacity-50')).toBeNull();
     });
 
     it('uses useReducedMotion() directly when boolean without calling matchMedia fallback', () => {
@@ -598,7 +579,7 @@ describe('StatCard Architecture & Display Regression Suite', () => {
           root!.render(<StatCard label="Reduced Hook" value={88} animateValue />);
         });
         expect(container!.textContent).toContain('88');
-        expect(container!.querySelector('[data-countup-animating="true"]')).toBeNull();
+        expect(container!.querySelector('.animate-stat-reveal')).toBeNull();
         expect(rafSpy).not.toHaveBeenCalled();
         expect(matchMediaSpy).not.toHaveBeenCalled();
 
@@ -612,7 +593,7 @@ describe('StatCard Architecture & Display Regression Suite', () => {
       }
     });
 
-    it('falls back to matchMedia once when useReducedMotion() returns null and renders target immediately', () => {
+    it('falls back to matchMedia once when useReducedMotion() returns null and omits reveal class under reduced motion', () => {
       const originalMatchMedia = window.matchMedia;
       const matchMediaSpy = vi.fn().mockImplementation((query: string) => ({
         matches: query.includes('prefers-reduced-motion'),
@@ -633,7 +614,7 @@ describe('StatCard Architecture & Display Regression Suite', () => {
           root!.render(<StatCard label="Reduced" value={99} animateValue />);
         });
         expect(container!.textContent).toContain('99');
-        expect(container!.querySelector('[data-countup-animating="true"]')).toBeNull();
+        expect(container!.querySelector('.animate-stat-reveal')).toBeNull();
         expect(rafSpy).not.toHaveBeenCalled();
         expect(matchMediaSpy).toHaveBeenCalledTimes(1);
       } finally {
@@ -660,21 +641,15 @@ describe('StatCard Architecture & Display Regression Suite', () => {
       expect(container!.querySelector('#hook-val')!.textContent).toBe('0');
     });
 
-    it('renders and animates accurately in React.StrictMode without getting stuck at 0', () => {
+    it('renders accurately in React.StrictMode without getting stuck at 0', () => {
       act(() => {
         root!.render(
           <React.StrictMode>
-            <StatCard label="Total Volume" value="12,500" unit="kg" animateValue animationDuration={400} />
+            <StatCard label="Total Volume" value="12,500" unit="kg" animateValue />
           </React.StrictMode>
         );
       });
 
-      // Complete animation
-      act(() => {
-        vi.advanceTimersByTime(400);
-      });
-
-      // Must show the actual value, never stuck at 0
       expect(container!.textContent).toContain('12,500');
       expect(container!.textContent).toContain('kg');
     });
@@ -692,7 +667,6 @@ describe('StatCard Architecture & Display Regression Suite', () => {
         );
       });
       expect(container!.textContent).toContain('—');
-      // Unit is suppressed when unavailable
       expect(container!.textContent).not.toContain('min');
 
       // When available with raw number
@@ -704,12 +678,8 @@ describe('StatCard Architecture & Display Regression Suite', () => {
             unit="min"
             isUnavailable={false}
             animateValue
-            animationDuration={400}
           />
         );
-      });
-      act(() => {
-        vi.advanceTimersByTime(400);
       });
       expect(container!.textContent).toContain('45');
       expect(container!.textContent).toContain('min');
@@ -717,57 +687,47 @@ describe('StatCard Architecture & Display Regression Suite', () => {
 
     it('initial render is not dimmed (does not apply opacity-50)', () => {
       act(() => {
-        root!.render(<StatCard label="Streak" value={10} animateValue animationDuration={500} />);
+        root!.render(<StatCard label="Streak" value={10} animateValue />);
       });
       const dimmedEl = container!.querySelector('.opacity-50');
       expect(dimmedEl).toBeNull();
     });
 
-    it('stable target change triggers subtle effect and clears after duration', () => {
+    it('stable target change triggers subtle opacity+translate settle and clears after 160ms', () => {
       act(() => {
-        root!.render(<StatCard label="Streak" value={10} animateValue animationDuration={800} />);
+        root!.render(<StatCard label="Streak" value={10} animateValue />);
       });
       expect(container!.querySelector('.opacity-50')).toBeNull();
 
       // Change target value
       act(() => {
-        root!.render(<StatCard label="Streak" value={20} animateValue animationDuration={800} />);
+        root!.render(<StatCard label="Streak" value={20} animateValue />);
       });
-      expect(container!.querySelector('.opacity-50')).not.toBeNull();
+      const settlingEl = container!.querySelector('.opacity-50');
+      expect(settlingEl).not.toBeNull();
+      expect(settlingEl?.className).toContain('translate-y-0.5');
 
-      // After 150ms (DURATION.fast), opacity-50 is cleared
+      // After 160ms (DURATION.standard), opacity-50 is cleared
       act(() => {
-        vi.advanceTimersByTime(150);
+        vi.advanceTimersByTime(160);
       });
       expect(container!.querySelector('.opacity-50')).toBeNull();
     });
 
-    it('intermediate count-up frames do not retrigger the effect or keep it dim', () => {
+    it('non-animated value updates settle cleanly without scheduling extra RAF loops', () => {
+      const rafSpy = vi.spyOn(window, 'requestAnimationFrame');
       act(() => {
-        root!.render(<StatCard label="Volume" value={100} animateValue animationDuration={1000} />);
+        root!.render(<StatCard label="Volume" value={100} />);
       });
 
-      // Update to new target
       act(() => {
-        root!.render(<StatCard label="Volume" value={500} animateValue animationDuration={1000} />);
+        root!.render(<StatCard label="Volume" value={500} />);
       });
       expect(container!.querySelector('.opacity-50')).not.toBeNull();
+      expect(rafSpy).not.toHaveBeenCalled();
 
-      // Advance by 150ms: fade timeout expires
       act(() => {
-        vi.advanceTimersByTime(150);
-      });
-      expect(container!.querySelector('.opacity-50')).toBeNull();
-
-      // Advance timer further during count-up animation: frames tick, but value-fade does NOT re-trigger
-      act(() => {
-        vi.advanceTimersByTime(200);
-      });
-      expect(container!.querySelector('.opacity-50')).toBeNull();
-
-      // Complete the count-up animation
-      act(() => {
-        vi.advanceTimersByTime(650);
+        vi.advanceTimersByTime(160);
       });
       expect(container!.querySelector('.opacity-50')).toBeNull();
       expect(container!.textContent).toContain('500');

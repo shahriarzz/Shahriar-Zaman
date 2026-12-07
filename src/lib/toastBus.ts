@@ -5,6 +5,7 @@ export interface ToastItem {
   message: string;
   tone?: ToastTone;
   duration?: number;
+  persistent?: boolean;
 }
 
 type ToastListener = (toast: ToastItem) => void;

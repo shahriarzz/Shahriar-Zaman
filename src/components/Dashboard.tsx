@@ -20,6 +20,7 @@ import {
   Stack,
   Grid,
   ListRow,
+  Tooltip,
   WorkoutColorIndicator,
   SEMANTIC_COLORS,
   SURFACE,
@@ -775,25 +776,26 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       </div>
                     }
                     trailing={
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        icon={<Trash2 size={14} />}
-                        onClick={async () => {
-                          const proceed = await confirm({
-                            title: 'Delete Weight Log',
-                            message: `Are you sure you want to delete your weight log for ${formatDateStr(date)}?`,
-                            confirmText: 'Delete Entry',
-                            isDanger: true,
-                          });
-                          if (proceed) {
-                            await weightSummary.deleteWeight(date);
-                          }
-                        }}
-                        className="relative after:content-[''] after:absolute after:-inset-0.5 text-zinc-600 hover:text-red-400"
-                        aria-label={`Delete weight entry for ${formatDateStr(date)}`}
-                        title="Delete Entry"
-                      />
+                      <Tooltip content="Delete weight entry" placement="top">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          icon={<Trash2 size={14} />}
+                          onClick={async () => {
+                            const proceed = await confirm({
+                              title: 'Delete Weight Log',
+                              message: `Are you sure you want to delete your weight log for ${formatDateStr(date)}?`,
+                              confirmText: 'Delete Entry',
+                              isDanger: true,
+                            });
+                            if (proceed) {
+                              await weightSummary.deleteWeight(date);
+                            }
+                          }}
+                          className="relative after:content-[''] after:absolute after:-inset-0.5 text-zinc-600 hover:text-red-400"
+                          aria-label={`Delete weight entry for ${formatDateStr(date)}`}
+                        />
+                      </Tooltip>
                     }
                   />
                 ))}

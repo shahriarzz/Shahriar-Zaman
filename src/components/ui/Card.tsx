@@ -8,6 +8,7 @@ import {
   SpacingIntent,
   SHADOW,
   SemanticColor,
+  SEMANTIC_PALETTE,
   getAccentColor,
   INTERACTIVE,
   TRANSITION,
@@ -23,6 +24,7 @@ export type CardVariant =
   | 'interactive' 
   | 'recessed'
   | 'selected'
+  | 'featured'
   | 'warning'
   | 'destructive';
 
@@ -81,12 +83,9 @@ export const Card = React.forwardRef<HTMLDivElement, CardProps>(({
   const isInteractiveActionable = variant === 'interactive' && isActionable;
   const isHoverableActionable = hoverable && isActionable;
 
-  // Single authoritative transition token based on complete interaction state:
-  // Actionable interactive cards with active scale feedback retain TRANSITION.button.
-  // Hoverable-only actionable cards use TRANSITION.interactive.
-  const resolvedTransition = isInteractiveActionable
-    ? TRANSITION.button
-    : isHoverableActionable
+  // Single authoritative transition token based on interaction state:
+  // Cards never press-scale (button-only tactile press); interactive/hoverable actionable cards use TRANSITION.interactive.
+  const resolvedTransition = (isInteractiveActionable || isHoverableActionable)
     ? TRANSITION.interactive
     : undefined;
 
@@ -101,13 +100,18 @@ export const Card = React.forwardRef<HTMLDivElement, CardProps>(({
       isActionable && cn(
         BORDER.hover,
         INTERACTIVE.hover,
-        INTERACTIVE.active,
         'select-none cursor-pointer',
         FOCUS.visible
       )
     ),
     selected: cn(
       'border border-orange-500 bg-orange-500/10 text-white',
+      RADIUS.card
+    ),
+    featured: cn(
+      'border text-white',
+      SEMANTIC_PALETTE.orange.borderSubtle,
+      SURFACE.featured,
       RADIUS.card
     ),
     warning: cn(

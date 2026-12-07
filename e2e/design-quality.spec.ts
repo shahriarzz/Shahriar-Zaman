@@ -62,25 +62,6 @@ async function waitForAnimationsToSettle(page: Page, rootSelector?: string): Pro
       await Promise.allSettled(finiteFinishedPromises);
     }
 
-    const countUpTimeoutMs = 3000;
-    const countUpStart = performance.now();
-    while (true) {
-      const pendingCountUps = Array.from(
-        (scopeEl || document).querySelectorAll('[data-countup-animating="true"]')
-      );
-      if (pendingCountUps.length === 0) break;
-      if (performance.now() - countUpStart > countUpTimeoutMs) {
-        const sample = pendingCountUps
-          .slice(0, 3)
-          .map((el) => (el.textContent || '').trim())
-          .join(', ');
-        throw new Error(
-          `Timed out after ${countUpTimeoutMs}ms waiting for ${pendingCountUps.length} StatCard count-up animation(s) to settle (${sample || 'unknown'}).`
-        );
-      }
-      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    }
-
     await new Promise<void>((resolve) => {
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
     });
@@ -811,30 +792,29 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     await page.reload();
     await expect(page.getByRole('heading', { level: 1, name: 'Stay Aggressive' })).toBeVisible();
 
-    const kpiLabelsAfterLoad = await page.evaluate(async () => {
-      const seenAnimating = new Set<string>();
-      for (let frame = 0; frame < 35; frame++) {
-        document.querySelectorAll('[data-countup-animating="true"]').forEach((el) => {
-          const cardText = el.closest('[class*="border"]')?.textContent || el.parentElement?.textContent || '';
-          for (const lbl of ['Scheduled Streak', 'Training Frequency', 'Adherence', 'Strength Progress']) {
-            if (cardText.includes(lbl)) seenAnimating.add(lbl);
-          }
-        });
-        await new Promise<void>((r) => requestAnimationFrame(() => r()));
-      }
-      return Array.from(seenAnimating);
+    const kpiTransitionLabels = await page.evaluate(() => {
+      const labels: string[] = [];
+      document.querySelectorAll('[data-stat-transition="opacity"]').forEach((el) => {
+        const cardText = el.closest('[class*="border"]')?.textContent || el.parentElement?.textContent || '';
+        for (const lbl of ['Scheduled Streak', 'Training Frequency', 'Adherence', 'Strength Progress']) {
+          if (cardText.includes(lbl)) labels.push(lbl);
+        }
+      });
+      return labels;
     });
 
-    // Streak and Strength Progress may finish rapidly if target unchanged/cached or animate briefly;
-    // Training Frequency and Adherence MUST NEVER animate
-    expect(kpiLabelsAfterLoad).not.toContain('Training Frequency');
-    expect(kpiLabelsAfterLoad).not.toContain('Adherence');
+    expect(kpiTransitionLabels).toContain('Scheduled Streak');
+    expect(kpiTransitionLabels).toContain('Strength Progress');
+    expect(kpiTransitionLabels).not.toContain('Training Frequency');
+    expect(kpiTransitionLabels).not.toContain('Adherence');
     await waitForAnimationsToSettle(page);
 
     // 2 & 3. Sequential + rapid tab transitions stay responsive with zero blank frames and static History/Analytics StatCards
     for (const tab of ['history', 'analytics', 'manage', 'dashboard'] as const) {
       await clickPrimaryTab(page, tab);
-      expect(await page.locator('[data-countup-animating="true"]').count()).toBe(0);
+      if (tab === 'history' || tab === 'analytics') {
+        expect(await page.locator('[data-stat-transition="opacity"]').count()).toBe(0);
+      }
     }
 
     // Rapid repeated clicks without settling between tabs
@@ -986,11 +966,11 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     await page.getByRole('button', { name: /Dismiss Summary/i }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Stay Aggressive' })).toBeVisible();
 
-    // 8. Reduced-motion verification: reload with reducedMotion and ensure zero count-up animation frames
+    // 8. Reduced-motion verification: reload with reducedMotion and ensure zero StatCard reveal animations
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.reload();
     await expect(page.getByRole('heading', { level: 1, name: 'Stay Aggressive' })).toBeVisible();
-    expect(await page.locator('[data-countup-animating="true"]').count()).toBe(0);
+    expect(await page.locator('.animate-stat-reveal').count()).toBe(0);
   });
 
   test('captures deterministic visual regression baselines across desktop (1280x900) and mobile (390x844)', async ({

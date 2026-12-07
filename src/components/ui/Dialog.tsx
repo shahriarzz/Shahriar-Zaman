@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { cn } from '../../lib/utils';
-import { RADIUS, BORDER, SURFACE, SHADOW, SPACING, TYPOGRAPHY, MOTION_CONFIG } from '../../styles/tokens';
+import { RADIUS, BORDER, SURFACE, SHADOW, SPACING, TYPOGRAPHY, MOTION_CONFIG, DURATION } from '../../styles/tokens';
 
 export interface DialogContextValue {
   titleId: string;
@@ -165,7 +165,7 @@ export const Dialog: React.FC<DialogProps> = ({
             initial={shouldReduceMotion ? false : { opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={shouldReduceMotion ? undefined : { opacity: 0 }}
-            transition={shouldReduceMotion ? { duration: 0 } : { duration: 0.2 }}
+            transition={shouldReduceMotion ? { duration: 0 } : { duration: DURATION.standard / 1000, ease: 'easeOut' }}
             onClick={() => {
               if (closeOnBackdropClick && onClose) {
                 onClose();

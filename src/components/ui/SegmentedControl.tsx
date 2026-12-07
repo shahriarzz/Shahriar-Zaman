@@ -1,5 +1,4 @@
 import React from 'react';
-import { motion, useReducedMotion } from 'motion/react';
 import { cn } from '../../lib/utils';
 import { SemanticColor, getAccentColor, SEMANTIC_COLORS, RADIUS, SURFACE, BORDER, INTERACTIVE, TYPOGRAPHY, SPACING, GAP, FOCUS, TRANSITION, CONTROL_HEIGHT } from '../../styles/tokens';
 
@@ -31,8 +30,6 @@ export function SegmentedControl<T extends string>({
   className
 }: SegmentedControlProps<T>) {
   const accentHex = colorOverride || getAccentColor(accent) || SEMANTIC_COLORS.emerald;
-  const shouldReduceMotion = useReducedMotion();
-  const controlId = React.useId();
 
   return (
     <div
@@ -57,7 +54,7 @@ export function SegmentedControl<T extends string>({
             onClick={() => onChange(opt.value)}
             className={cn(
               "relative cursor-pointer select-none flex items-center justify-center",
-              TRANSITION.colors,
+              TRANSITION.interactive,
               GAP.xs,
               size === 'sm'
                 ? cn(SPACING.segmentedSm, TYPOGRAPHY.segmentedSm, CONTROL_HEIGHT.touchTarget, 'sm:min-h-[32px] sm:min-w-0')
@@ -69,19 +66,16 @@ export function SegmentedControl<T extends string>({
                 : cn("text-zinc-400 hover:text-zinc-200", INTERACTIVE.hover)
             )}
           >
-            {isSelected && (
-              shouldReduceMotion ? (
-                <div
-                  className={cn("absolute inset-0 bg-zinc-800 border -z-0", BORDER.standard, RADIUS.button)}
-                />
-              ) : (
-                <motion.div
-                  layoutId={`segmented-active-${controlId}`}
-                  className={cn("absolute inset-0 bg-zinc-800 border -z-0", BORDER.standard, RADIUS.button)}
-                  transition={{ type: "spring", stiffness: 500, damping: 35 }}
-                />
-              )
-            )}
+            <div
+              aria-hidden="true"
+              className={cn(
+                "absolute inset-0 bg-zinc-800 border -z-0",
+                BORDER.standard,
+                RADIUS.button,
+                TRANSITION.opacity,
+                isSelected ? "opacity-100" : "opacity-0 pointer-events-none"
+              )}
+            />
             <span className={cn("relative z-10 flex items-center", GAP.xs)}>
               {opt.icon && (
                 <span
