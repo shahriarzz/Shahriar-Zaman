@@ -19,7 +19,8 @@ import {
   BORDER,
   SURFACE,
   RADIUS,
-  EDITOR_HEADER
+  EDITOR_HEADER,
+  CONTROL_HEIGHT
 } from '../ui';
 import { cn } from '../../lib/utils';
 import { haptics } from '../../utils/haptics';
@@ -152,6 +153,7 @@ export const ExerciseEditor: React.FC<ExerciseEditorProps> = ({
             size="sm"
             onClick={onCancel}
             icon={<ChevronLeft size={16} />}
+            className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
           >
             {workout ? `Back to ${workout.name}` : 'Back to Library'}
           </Button>
@@ -370,6 +372,7 @@ export const ExerciseEditor: React.FC<ExerciseEditorProps> = ({
               onClick={() => {
                 void onDelete();
               }}
+              className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[40px] sm:min-w-0")}
             >
               Delete Exercise
             </Button>
@@ -380,6 +383,7 @@ export const ExerciseEditor: React.FC<ExerciseEditorProps> = ({
             variant="outline"
             size="md"
             onClick={onCancel}
+            className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[40px] sm:min-w-0")}
           >
             Cancel
           </Button>
@@ -389,6 +393,7 @@ export const ExerciseEditor: React.FC<ExerciseEditorProps> = ({
             icon={<Save size={14} />}
             disabled={!name.trim()}
             onClick={handleSave}
+            className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[40px] sm:min-w-0")}
           >
             Save Changes
           </Button>

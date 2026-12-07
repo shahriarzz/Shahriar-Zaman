@@ -321,6 +321,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
             size="sm"
             onClick={onBack}
             icon={<ChevronLeft size={16} />}
+            className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
           >
             Back to Program Cycle
           </Button>
@@ -339,6 +340,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
               setIsAddingExercise(true);
               setAddMode('pick');
             }}
+            className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
           >
             Add Exercise
           </Button>
@@ -360,10 +362,10 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
                     placeholder="Workout Name"
                   />
                   <div className="flex gap-2">
-                    <Button size="sm" variant="primary" onClick={handleSaveMeta}>
+                    <Button size="sm" variant="primary" onClick={handleSaveMeta} className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}>
                       Save
                     </Button>
-                    <Button size="sm" variant="ghost" onClick={() => setIsEditingMeta(false)}>
+                    <Button size="sm" variant="ghost" onClick={() => setIsEditingMeta(false)} className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}>
                       Cancel
                     </Button>
                   </div>
@@ -471,6 +473,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
                 size="sm"
                 onClick={handleAddRestNote}
                 disabled={!newRestNote.trim()}
+                className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
               >
                 Add
               </Button>
@@ -494,6 +497,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
                   setIsAddingExercise(true);
                   setAddMode('pick');
                 }}
+                className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
               >
                 Add Your First Exercise
               </Button>
@@ -706,6 +710,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
                               size="sm"
                               icon={<Edit3 size={12} />}
                               onClick={() => onOpenExerciseEditor(resolvedEx)}
+                              className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
                             >
                               Edit Prescription →
                             </Button>
@@ -714,7 +719,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
                               variant="ghost"
                               size="sm"
                               icon={<Trash2 size={13} />}
-                              className="text-zinc-500 hover:text-red-400"
+                              className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0 text-zinc-500 hover:text-red-400")}
                               onClick={() => handleDeleteExercise(index, resolvedEx.name)}
                             >
                               Remove
@@ -743,6 +748,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
               variant="ghost"
               size="sm"
               onClick={() => setIsAddingExercise(false)}
+              className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
             >
               Cancel
             </Button>
@@ -795,6 +801,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
                         size="sm"
                         icon={<Plus size={12} />}
                         onClick={() => handleAddExerciseFromLibrary(libEx)}
+                        className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
                       >
                         Add
                       </Button>
@@ -838,6 +845,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
                   variant="ghost"
                   size="sm"
                   onClick={() => setIsAddingExercise(false)}
+                  className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
                 >
                   Cancel
                 </Button>
@@ -846,6 +854,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
                   size="sm"
                   disabled={!newExName.trim()}
                   onClick={handleCreateNewExercise}
+                  className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
                 >
                   Add Exercise to Workout
                 </Button>

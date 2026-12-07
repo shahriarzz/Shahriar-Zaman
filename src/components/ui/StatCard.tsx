@@ -15,7 +15,8 @@ import {
   DURATION,
   BORDER,
   RADIUS,
-  SURFACE
+  SURFACE,
+  CONTROL_HEIGHT
 } from '../../styles/tokens';
 import { renderIcon, IconProp } from './renderIcon';
 
@@ -229,14 +230,18 @@ export const StatCard: React.FC<StatCardProps> = ({
       prevTargetRef.current = value;
       return;
     }
+    if (!shouldAnimate) {
+      prevTargetRef.current = value;
+      setIsValueChanging(false);
+      return;
+    }
     if (prevTargetRef.current !== value) {
       prevTargetRef.current = value;
-      if (shouldReduceMotion || disableAnimation) return;
       setIsValueChanging(true);
       const timer = setTimeout(() => setIsValueChanging(false), DURATION.standard);
       return () => clearTimeout(timer);
     }
-  }, [value, shouldReduceMotion, disableAnimation]);
+  }, [value, shouldAnimate]);
 
   const trendColorClass = trendDirection === 'positive'
     ? 'text-emerald-400'
@@ -274,7 +279,7 @@ export const StatCard: React.FC<StatCardProps> = ({
           "inline-block min-w-0 max-w-full break-words whitespace-normal",
           TRANSITION.statReveal,
           shouldAnimate && "animate-stat-reveal",
-          isValueChanging && !shouldReduceMotion && !disableAnimation && "opacity-50 translate-y-0.5",
+          isValueChanging && shouldAnimate && "opacity-50 translate-y-0.5",
           effectiveUnavailable && "text-zinc-500 font-mono tracking-normal"
         )}
       >
@@ -442,6 +447,7 @@ export const StatCard: React.FC<StatCardProps> = ({
                   setIsInfoOpen(false);
                   detailAction.onClick();
                 }}
+                className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
               >
                 {detailAction.actionText || 'Open Analytics'}
               </Button>
@@ -450,6 +456,7 @@ export const StatCard: React.FC<StatCardProps> = ({
               variant="primary"
               size="sm"
               onClick={() => setIsInfoOpen(false)}
+              className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
             >
               Close
             </Button>

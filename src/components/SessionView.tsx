@@ -1647,7 +1647,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
           <Card
             key={wo.id ? `wo-${wo.id}-${woIdx}` : `wo-${woIdx}`}
             variant="interactive"
-            padding="md"
+            padding="standard"
             onClick={async () => {
               if (activeSession && activeSession.workoutId !== wo.id) {
                 const proceed = await confirm({
@@ -2039,6 +2039,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
             variant="secondary"
             size="md"
             onClick={() => setIsIncompleteConfirmOpen(false)}
+            className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[40px] sm:min-w-0")}
           >
             Return to Session
           </Button>
@@ -2048,6 +2049,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
             disabled={isSubmitting || isFinishing}
             loading={isSubmitting}
             onClick={executeFinishSession}
+            className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[40px] sm:min-w-0")}
           >
             Finish Anyway
           </Button>

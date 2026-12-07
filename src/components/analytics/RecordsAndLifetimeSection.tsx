@@ -21,7 +21,8 @@ import {
   GAP,
   STACK_SPACING,
   TYPOGRAPHY,
-  TRANSITION
+  TRANSITION,
+  CONTROL_HEIGHT
 } from '../ui';
 
 export interface PersonalBestRecordItem {
@@ -87,6 +88,7 @@ export const RecordsAndLifetimeSection: React.FC<RecordsAndLifetimeSectionProps>
               aria-expanded={showAllRecords}
               icon={showAllRecords ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
               iconPosition="right"
+              className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
             >
               {showAllRecords ? 'Show Top 3' : `View All Records (${recordsList.length})`}
             </Button>
@@ -158,6 +160,7 @@ export const RecordsAndLifetimeSection: React.FC<RecordsAndLifetimeSectionProps>
                   aria-expanded={showSecondaryRecords}
                   icon={showSecondaryRecords ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                   iconPosition="right"
+                  className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
                 >
                   {showSecondaryRecords
                     ? 'Hide Secondary Records'
@@ -181,6 +184,7 @@ export const RecordsAndLifetimeSection: React.FC<RecordsAndLifetimeSectionProps>
                             aria-expanded={showAllRepBandPRs}
                             icon={showAllRepBandPRs ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                             iconPosition="right"
+                            className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
                           >
                             {showAllRepBandPRs ? 'Show Top 4' : `View All (${repBandPRs.length})`}
                           </Button>
@@ -232,6 +236,7 @@ export const RecordsAndLifetimeSection: React.FC<RecordsAndLifetimeSectionProps>
                             aria-expanded={showAllNonExternalProgressions}
                             icon={showAllNonExternalProgressions ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                             iconPosition="right"
+                            className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
                           >
                             {showAllNonExternalProgressions ? 'Show Top 6' : `View All (${nonExternalProgressions.length})`}
                           </Button>

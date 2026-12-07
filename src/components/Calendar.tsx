@@ -602,7 +602,7 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                             onClick={() => {
                               onStartWorkout(expectedWoForSelected.id);
                             }}
-                            className="mt-2"
+                            className={cn("mt-2", CONTROL_HEIGHT.touchTarget, "sm:min-h-[40px] sm:min-w-0")}
                           >
                             Start Scheduled Session
                           </Button>

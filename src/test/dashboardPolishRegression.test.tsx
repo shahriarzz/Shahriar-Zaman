@@ -24,9 +24,6 @@ vi.mock('../utils/haptics', () => ({
   }
 }));
 
-vi.mock('../hooks/useCountUp', () => ({
-  useCountUp: (target: number) => target
-}));
 
 const mockWorkouts: Workout[] = [
   {

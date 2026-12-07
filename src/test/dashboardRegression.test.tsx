@@ -41,9 +41,6 @@ vi.mock('../components/Calendar', () => ({
   )
 }));
 
-vi.mock('../hooks/useCountUp', () => ({
-  useCountUp: (target: number) => target
-}));
 
 function setInputValue(input: HTMLInputElement, value: string) {
   const nativeInputValueSetter = Object.getOwnPropertyDescriptor(

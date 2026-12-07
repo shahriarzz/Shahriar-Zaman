@@ -36,6 +36,13 @@ export const Section: React.FC<SectionProps> = ({
   children,
   ...cardProps
 }) => {
+  const headerBottomMargin =
+    padding === 'compact'
+      ? 'mb-3'
+      : padding === 'standard'
+        ? 'mb-4'
+        : 'mb-6';
+
   const combinedHeaderProps: SectionHeaderProps = {
     eyebrow,
     eyebrowColor,
@@ -46,7 +53,7 @@ export const Section: React.FC<SectionProps> = ({
     size,
     headingLevel,
     ...headerProps,
-    className: cn("mb-6", padding === 'none' && "px-6 pt-6", headerClassName, headerProps?.className),
+    className: cn(headerBottomMargin, padding === 'none' && "px-6 pt-6", headerClassName, headerProps?.className),
   };
 
   const hasHeader = Boolean(

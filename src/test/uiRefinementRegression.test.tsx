@@ -61,9 +61,6 @@ vi.mock('../utils/haptics', () => ({
   },
 }));
 
-vi.mock('../hooks/useCountUp', () => ({
-  useCountUp: (target: number) => target,
-}));
 
 let mockReducedMotion = false;
 vi.mock('motion/react', async () => {

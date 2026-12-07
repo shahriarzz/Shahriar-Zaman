@@ -21,7 +21,6 @@ export * from './ToggleChip';
 export * from './DropdownSelect';
 export * from './Toast';
 export * from './Checkbox';
-export * from './Tooltip';
 export * from './ErrorFallback';
 export * from './renderIcon';
 export * from '../../styles/tokens';

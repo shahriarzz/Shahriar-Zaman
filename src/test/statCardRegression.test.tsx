@@ -7,7 +7,6 @@ import { renderToString } from 'react-dom/server';
 import { StatCard } from '../components/ui/StatCard';
 import { Grid } from '../components/ui/Grid';
 import { formatCompactWeight } from '../utils/fitnessHelpers';
-import { useCountUp, UseCountUpOptions } from '../hooks/useCountUp';
 import { Banner } from '../components/ui/Banner';
 
 let mockUseReducedMotionValue: boolean | null = null;
@@ -379,7 +378,7 @@ describe('StatCard Architecture & Display Regression Suite', () => {
     });
   });
 
-  describe('StatCard & useCountUp Animation Pipeline Regression Suite', () => {
+  describe('StatCard Animation Pipeline Regression Suite', () => {
     let container: HTMLDivElement | null = null;
     let root: ReturnType<typeof createRoot> | null = null;
 
@@ -622,23 +621,32 @@ describe('StatCard Architecture & Display Regression Suite', () => {
       }
     });
 
-    it('regression test: fails if useCountUp receives incorrect options shape', () => {
-      function HookTest({ target, options }: { target: number; options?: UseCountUpOptions }) {
-        const val = useCountUp(target, options);
-        return <span id="hook-val">{val}</span>;
-      }
+    it('never triggers mount reveal, value-update settle classes, or timers when animateValue is false or isUnavailable is true', () => {
+      const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
 
-      // Disabled option should immediately return target without animation
       act(() => {
-        root!.render(<HookTest target={450} options={{ duration: 500, disabled: true }} />);
+        root!.render(<StatCard label="Adherence" value={80} animateValue={false} />);
       });
-      expect(container!.querySelector('#hook-val')!.textContent).toBe('450');
+      expect(container!.querySelector('.animate-stat-reveal')).toBeNull();
+      expect(container!.querySelector('[data-stat-transition]')).toBeNull();
+      expect(container!.querySelector('.opacity-80')).toBeNull();
 
-      // Zero target returns 0 immediately
       act(() => {
-        root!.render(<HookTest target={0} options={{ duration: 500 }} />);
+        root!.render(<StatCard label="Adherence" value={90} animateValue={false} />);
       });
-      expect(container!.querySelector('#hook-val')!.textContent).toBe('0');
+      expect(container!.textContent).toContain('90');
+      expect(container!.querySelector('.animate-stat-reveal')).toBeNull();
+      expect(container!.querySelector('.opacity-80')).toBeNull();
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
+
+      // When animateValue=true transitions to isUnavailable=true, animations must stay suppressed
+      act(() => {
+        root!.render(<StatCard label="Strength" value="—" isUnavailable animateValue />);
+      });
+      expect(container!.querySelector('.animate-stat-reveal')).toBeNull();
+      expect(container!.querySelector('[data-stat-transition]')).toBeNull();
+      expect(container!.querySelector('.opacity-80')).toBeNull();
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
     });
 
     it('renders accurately in React.StrictMode without getting stuck at 0', () => {
@@ -714,8 +722,9 @@ describe('StatCard Architecture & Display Regression Suite', () => {
       expect(container!.querySelector('.opacity-50')).toBeNull();
     });
 
-    it('non-animated value updates settle cleanly without scheduling extra RAF loops', () => {
+    it('non-animated value updates (animateValue=false) update immediately without opacity settle, timers, or RAF loops', () => {
       const rafSpy = vi.spyOn(window, 'requestAnimationFrame');
+      const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
       act(() => {
         root!.render(<StatCard label="Volume" value={100} />);
       });
@@ -723,17 +732,14 @@ describe('StatCard Architecture & Display Regression Suite', () => {
       act(() => {
         root!.render(<StatCard label="Volume" value={500} />);
       });
-      expect(container!.querySelector('.opacity-50')).not.toBeNull();
-      expect(rafSpy).not.toHaveBeenCalled();
-
-      act(() => {
-        vi.advanceTimersByTime(160);
-      });
       expect(container!.querySelector('.opacity-50')).toBeNull();
+      expect(container!.querySelector('.translate-y-0\\.5')).toBeNull();
+      expect(rafSpy).not.toHaveBeenCalled();
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
       expect(container!.textContent).toContain('500');
     });
 
-    it('reduced-motion mode skips the value-fade effect entirely', () => {
+    it('reduced-motion mode skips the value-fade effect entirely even when animateValue is enabled', () => {
       const originalMatchMedia = window.matchMedia;
       window.matchMedia = vi.fn().mockImplementation((query: string) => ({
         matches: query.includes('prefers-reduced-motion'),
@@ -748,13 +754,13 @@ describe('StatCard Architecture & Display Regression Suite', () => {
 
       try {
         act(() => {
-          root!.render(<StatCard label="Tonnage" value={100} />);
+          root!.render(<StatCard label="Tonnage" value={100} animateValue />);
         });
         expect(container!.querySelector('.opacity-50')).toBeNull();
 
         // Update target in reduced motion mode
         act(() => {
-          root!.render(<StatCard label="Tonnage" value={200} />);
+          root!.render(<StatCard label="Tonnage" value={200} animateValue />);
         });
         // Must skip opacity-50 completely
         expect(container!.querySelector('.opacity-50')).toBeNull();

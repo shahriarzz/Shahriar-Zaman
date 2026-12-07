@@ -65,6 +65,16 @@ export function DropdownSelect<T extends string = string>({
   const optionRefs = useRef<Array<HTMLDivElement | null>>([]);
   const wasOpenRef = useRef(false);
   const highlightedIndexRef = useRef<number>(-1);
+  const typeaheadQueryRef = useRef('');
+  const typeaheadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const resetTypeahead = React.useCallback(() => {
+    typeaheadQueryRef.current = '';
+    if (typeaheadTimerRef.current !== null) {
+      clearTimeout(typeaheadTimerRef.current);
+      typeaheadTimerRef.current = null;
+    }
+  }, []);
 
   const [isOpen, setIsOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
@@ -157,6 +167,7 @@ export function DropdownSelect<T extends string = string>({
   useEffect(() => {
     if (!isOpen) {
       wasOpenRef.current = false;
+      resetTypeahead();
       return;
     }
 
@@ -191,13 +202,17 @@ export function DropdownSelect<T extends string = string>({
     };
   }, [isOpen]);
 
+  useEffect(() => resetTypeahead, [resetTypeahead]);
+
   const closeAndRestoreFocus = () => {
+    resetTypeahead();
     setIsOpen(false);
     triggerRef.current?.focus();
   };
 
   const openMenu = (direction: 'first' | 'last' | 'selected' = 'selected') => {
     if (disabled || options.length === 0) return;
+    resetTypeahead();
     updateHighlightedIndex(getInitialHighlightIndex(direction));
     setIsOpen(true);
   };
@@ -207,6 +222,7 @@ export function DropdownSelect<T extends string = string>({
     if (opt.value !== value) {
       onChange(opt.value);
     }
+    resetTypeahead();
     setIsOpen(false);
     triggerRef.current?.focus();
   };
@@ -262,6 +278,28 @@ export function DropdownSelect<T extends string = string>({
       }
       case 'Enter':
       case ' ': {
+        if (event.key === ' ' && typeaheadQueryRef.current.length > 0) {
+          event.preventDefault();
+          const query = `${typeaheadQueryRef.current} `;
+          typeaheadQueryRef.current = query;
+          if (typeaheadTimerRef.current !== null) {
+            clearTimeout(typeaheadTimerRef.current);
+          }
+          typeaheadTimerRef.current = setTimeout(() => {
+            typeaheadQueryRef.current = '';
+            typeaheadTimerRef.current = null;
+          }, 500);
+          const start = highlightedIndexRef.current >= 0 ? highlightedIndexRef.current : -1;
+          for (let offset = 1; offset <= options.length; offset++) {
+            const idx = (start + offset) % options.length;
+            const opt = options[idx];
+            if (opt && !opt.disabled && opt.label.trim().toLowerCase().startsWith(query)) {
+              updateHighlightedIndex(idx);
+              break;
+            }
+          }
+          break;
+        }
         event.preventDefault();
         const activeIdx = highlightedIndexRef.current;
         const activeOpt = activeIdx >= 0 ? options[activeIdx] : selectedOption;
@@ -278,10 +316,49 @@ export function DropdownSelect<T extends string = string>({
         closeAndRestoreFocus();
         break;
       case 'Tab':
+        resetTypeahead();
         setIsOpen(false);
         break;
-      default:
+      default: {
+        if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          event.preventDefault();
+          const char = event.key.toLowerCase();
+          const nextQuery = `${typeaheadQueryRef.current}${char}`;
+          typeaheadQueryRef.current = nextQuery;
+          if (typeaheadTimerRef.current !== null) {
+            clearTimeout(typeaheadTimerRef.current);
+          }
+          typeaheadTimerRef.current = setTimeout(() => {
+            typeaheadQueryRef.current = '';
+            typeaheadTimerRef.current = null;
+          }, 500);
+
+          const start = highlightedIndexRef.current >= 0 ? highlightedIndexRef.current : -1;
+          let matchIdx = -1;
+          for (let offset = 1; offset <= options.length; offset++) {
+            const idx = (start + offset) % options.length;
+            const opt = options[idx];
+            if (opt && !opt.disabled && opt.label.trim().toLowerCase().startsWith(nextQuery)) {
+              matchIdx = idx;
+              break;
+            }
+          }
+          if (matchIdx === -1 && nextQuery.length > 1 && new Set(nextQuery).size === 1) {
+            for (let offset = 1; offset <= options.length; offset++) {
+              const idx = (start + offset) % options.length;
+              const opt = options[idx];
+              if (opt && !opt.disabled && opt.label.trim().toLowerCase().startsWith(char)) {
+                matchIdx = idx;
+                break;
+              }
+            }
+          }
+          if (matchIdx >= 0) {
+            updateHighlightedIndex(matchIdx);
+          }
+        }
         break;
+      }
     }
   };
 

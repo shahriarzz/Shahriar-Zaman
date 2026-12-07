@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useRef, useReducer, useEffect, useCallback, useMemo } from 'react';
 import { TriangleAlert, HelpCircle } from 'lucide-react';
-import { Button, Dialog, DialogHeader, DialogFooter } from '../components/ui';
+import { Button, Dialog, DialogHeader, DialogFooter, CONTROL_HEIGHT } from '../components/ui';
+import { cn } from '../lib/utils';
 import {
   initialConfirmationState,
   confirmationTransition,
@@ -146,6 +147,7 @@ export const ConfirmProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 type="button"
                 variant="outline"
                 size="md"
+                className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[40px] sm:min-w-0")}
                 onClick={() => handleClose(false)}
               >
                 {activeRequest.cancelText || 'ABORT'}
@@ -155,6 +157,7 @@ export const ConfirmProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 variant={activeRequest.isDanger ? "destructive" : "primary"}
                 color={activeRequest.isDanger ? "red" : "orange"}
                 size="md"
+                className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[40px] sm:min-w-0")}
                 onClick={() => handleClose(true)}
               >
                 {activeRequest.confirmText || 'EXECUTE'}

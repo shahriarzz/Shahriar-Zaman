@@ -30,7 +30,8 @@ import {
   CHART_GRID_PROPS,
   CHART_AXIS_PROPS,
   CHART_TOOLTIP_CURSOR,
-  SEMANTIC_PALETTE
+  SEMANTIC_PALETTE,
+  CONTROL_HEIGHT
 } from '../ui';
 
 export interface E1RMTrendPoint {
@@ -88,7 +89,8 @@ export const Estimated1RMProgressionSection: React.FC<Estimated1RMProgressionSec
                     onSelect1RMExercise(ex.id);
                   }}
                   className={cn(
-                    "whitespace-nowrap shrink-0",
+                    CONTROL_HEIGHT.touchTarget,
+                    "sm:min-h-[32px] sm:min-w-0 whitespace-nowrap shrink-0",
                     active1RMExerciseId === ex.id && SEMANTIC_PALETTE.indigo.compound
                   )}
                 >
@@ -189,6 +191,7 @@ export const Estimated1RMProgressionSection: React.FC<Estimated1RMProgressionSec
                 aria-expanded={showPriorComparisons}
                 icon={showPriorComparisons ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                 iconPosition="right"
+                className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
               >
                 {showPriorComparisons ? 'Hide Comparisons' : `Show Comparisons (${exerciseProgressions.length})`}
               </Button>
@@ -228,6 +231,7 @@ export const Estimated1RMProgressionSection: React.FC<Estimated1RMProgressionSec
                       aria-expanded={showAllPriorComparisons}
                       icon={showAllPriorComparisons ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                       iconPosition="right"
+                      className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
                     >
                       {showAllPriorComparisons ? 'Show Top 6' : `View All (${exerciseProgressions.length})`}
                     </Button>

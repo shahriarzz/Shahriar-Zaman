@@ -1,7 +1,7 @@
 import React from 'react';
 import { Check } from 'lucide-react';
 import { cn } from '../../lib/utils';
-import { BORDER, RADIUS, SURFACE, TRANSITION } from '../../styles/tokens';
+import { BORDER, CONTROL_HEIGHT, RADIUS, SURFACE, TRANSITION } from '../../styles/tokens';
 
 export interface CheckboxProps
   extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type' | 'size'> {
@@ -15,7 +15,13 @@ export const Checkbox = React.forwardRef<HTMLInputElement, CheckboxProps>(
     const resolvedId = id || (label ? `checkbox-${generatedId.replace(/:/g, '')}` : undefined);
 
     const box = (
-      <span className={cn('relative inline-flex items-center justify-center w-5 h-5 shrink-0', className)}>
+      <span
+        className={cn(
+          'relative inline-flex items-center justify-center shrink-0',
+          label ? 'w-5 h-5' : CONTROL_HEIGHT.touchTarget,
+          className
+        )}
+      >
         <input
           ref={ref}
           id={resolvedId}
@@ -59,6 +65,7 @@ export const Checkbox = React.forwardRef<HTMLInputElement, CheckboxProps>(
         htmlFor={resolvedId}
         className={cn(
           'inline-flex items-center gap-3 text-xs select-none',
+          CONTROL_HEIGHT.touchTarget,
           disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer',
           containerClassName
         )}

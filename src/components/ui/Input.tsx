@@ -34,15 +34,32 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(({
   className,
   id,
   disabled,
+  'aria-describedby': callerDescribedBy,
   ...props
 }, ref) => {
   const generatedId = React.useId();
+  const baseId = id || `input-${generatedId.replace(/:/g, '')}`;
   const inputId = id || (label ? generatedId : undefined);
+  const errorId = `${baseId}-error`;
+  const helperId = `${baseId}-helper`;
+  const successId = `${baseId}-success`;
   const effectiveLeftIcon = leftIcon || icon;
   const effectiveUnit = unit || suffix;
 
   const isError = Boolean(error);
   const isSuccess = Boolean(success) && !isError;
+  const hasErrorText = typeof error === 'string';
+  const hasHelperText = Boolean(helperText && !error);
+  const hasSuccessText = typeof success === 'string';
+
+  const describedByTokens = [
+    ...(callerDescribedBy ? callerDescribedBy.split(/\s+/).filter(Boolean) : []),
+    ...(hasErrorText ? [errorId] : []),
+    ...(hasHelperText ? [helperId] : []),
+    ...(hasSuccessText ? [successId] : []),
+  ];
+  const describedBy =
+    describedByTokens.length > 0 ? Array.from(new Set(describedByTokens)).join(' ') : undefined;
 
   const sizeClasses: Record<'sm' | 'md' | 'lg', { input: string; icon: number; text: string }> = {
     sm: { input: cn(CONTROL_HEIGHT.sm, 'px-2.5 text-xs'), icon: 13, text: 'text-xs' },
@@ -60,8 +77,8 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(({
           className={cn(TYPOGRAPHY.label, "select-none flex items-center justify-between")}
         >
           <span>{label}</span>
-          {typeof error === 'string' && (
-            <span role="alert" className={cn(TYPOGRAPHY.errorText, "normal-case font-normal")}>
+          {hasErrorText && (
+            <span id={errorId} role="alert" className={cn(TYPOGRAPHY.errorText, "normal-case font-normal")}>
               {error}
             </span>
           )}
@@ -80,6 +97,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(({
           id={inputId}
           disabled={disabled}
           aria-invalid={isError || undefined}
+          aria-describedby={describedBy}
           className={cn(
             "w-full font-mono text-white placeholder-zinc-600 outline-none",
             TRANSITION.colors,
@@ -121,18 +139,18 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(({
         )}
       </div>
 
-      {helperText && !error && (
-        <p className={TYPOGRAPHY.helperText}>
+      {hasHelperText && (
+        <p id={helperId} className={TYPOGRAPHY.helperText}>
           {helperText}
         </p>
       )}
-      {typeof error === 'string' && !label && (
-        <p role="alert" className={TYPOGRAPHY.errorText}>
+      {hasErrorText && !label && (
+        <p id={errorId} role="alert" className={TYPOGRAPHY.errorText}>
           {error}
         </p>
       )}
-      {typeof success === 'string' && (
-        <p className={TYPOGRAPHY.successText}>
+      {hasSuccessText && (
+        <p id={successId} className={TYPOGRAPHY.successText}>
           {success}
         </p>
       )}

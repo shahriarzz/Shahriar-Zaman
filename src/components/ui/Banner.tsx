@@ -23,32 +23,26 @@ export interface BannerProps {
 }
 
 const BANNER_CONFIG: Record<BannerVariant, {
-  accent: SemanticColor;
   containerClass: string;
   badgeColor: SemanticColor;
 }> = {
   warning: {
-    accent: 'amber',
     containerClass: 'border-amber-500/30 bg-amber-500/10 text-amber-200',
     badgeColor: 'amber',
   },
   success: {
-    accent: 'emerald',
     containerClass: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200',
     badgeColor: 'emerald',
   },
   destructive: {
-    accent: 'red',
     containerClass: 'border-red-500/30 bg-red-500/10 text-red-200',
     badgeColor: 'red',
   },
   info: {
-    accent: 'zinc',
     containerClass: cn(BORDER.standard, SURFACE.default, 'text-zinc-300'),
     badgeColor: 'zinc',
   },
   achievement: {
-    accent: 'orange',
     containerClass: 'border-orange-500/30 bg-orange-500/10 text-orange-200',
     badgeColor: 'orange',
   },

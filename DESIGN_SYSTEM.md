@@ -182,7 +182,7 @@ Do not add another spacing or radius scale without proving the current system ca
 
 ### 5.4 Touch targets
 
-The canonical `CONTROL_HEIGHT` establishes `min-h-[32px]` (sm), `min-h-[40px]` (md), and `min-h-[48px]` (lg), alongside `CONTROL_HEIGHT.touchTarget` (`min-h-[44px] min-w-[44px]`). On mobile, aim for a **44 × 44 CSS-pixel minimum interactive target where practical**, especially for primary actions, navigation items, and icon-only controls. Compact visual controls may retain a 32px, 40px, or 44px visual boundary while expanding their invisible hit region to at least 48dp (48 × 48 CSS pixels) on Android/mobile controls (such as mobile bottom navigation items, header sync trigger, `SessionView` set/exit/finish controls, and `WorkoutEditor` row actions) via `h-12 w-12` / `h-12` (`w-12` on icon-only mobile nav items) containers or `::after` hit-padding that preserves horizontal clearance between adjacent controls. Any deliberate exception to the 44px hit-target policy or raw-color rules requires an explicit architectural reason and automated test coverage. Do not reduce touch targets merely to increase density.
+The canonical `CONTROL_HEIGHT` establishes `min-h-[32px]` (sm), `min-h-[40px]` (md), and `min-h-[48px]` (lg), alongside `CONTROL_HEIGHT.touchTarget` (`min-h-[44px] min-w-[44px]`). On mobile (`< sm`), interactive action buttons, checkboxes, dropdowns, and dialog controls use `CONTROL_HEIGHT.touchTarget` (typically paired with `sm:min-h-[32px] sm:min-w-0` or `sm:min-h-[40px] sm:min-w-0` so desktop density stays unchanged) to enforce a **44 × 44 CSS-pixel minimum interactive target**. Compact visual controls may retain a 32px, 40px, or 44px visual boundary while expanding their invisible hit region to at least 48dp (48 × 48 CSS pixels) on Android/mobile controls (such as mobile bottom navigation items, header sync trigger, `SessionView` set/exit/finish controls, and `WorkoutEditor` row actions) via `h-12 w-12` / `h-12` containers or `::after` hit-padding that preserves horizontal clearance between adjacent controls. Deliberate compact exceptions (narrow 7-column `Calendar` day cells below `340px`, and `StatCard` 28px info trigger expanded via `after:-inset-2` to 44px) are explicitly documented and covered by regression tests. Do not reduce touch targets merely to increase density.
 
 ---
 
@@ -219,16 +219,15 @@ Use and extend existing primitives before creating alternatives. The current `sr
 | Primitive/helper | Contract |
 |---|---|
 | `Card` | Shared surface, border, radius, padding, and state/accent styling (`standard`, `elevated`, `interactive`, `recessed`, `selected`, `featured`, `warning`, `destructive` variants; `'left' | 'top'` accent variants; interactive cards highlight without press-scaling) |
-| `Section` | Card-based section composition with optional `SectionHeader` |
+| `Section` | Card-based section composition with optional `SectionHeader` whose bottom spacing (`mb-3`/`mb-4`/`mb-6`) scales with `padding` (`compact`/`standard`/`section`+) |
 | `SectionHeader` | Reusable section heading, supporting description, and action |
-| `StatCard` | Compact metric presentation with optional `info` explanation modal (`info.details` supports structured component breakdowns) and opt-in 160ms CSS opacity reveal (`animateValue`); defaults to neutral `'zinc'` accent unless status requires semantic color |
+| `StatCard` | Compact metric presentation with optional `info` explanation modal (`info.details` supports structured component breakdowns) and opt-in 160ms CSS opacity reveal & update settle (`animateValue`; disabled cleanly when `false`, `disableAnimation`, `isUnavailable`, or reduced-motion); defaults to neutral `'zinc'` accent unless status requires semantic color |
 | `AchievementCard` | Achievement/record-specific presentation; keep its role narrow |
-| `Badge` | Compact status or category label (workout identity must use `WORKOUT_COLORS`, never a generic emerald `'workout'` tone; `subtle`/`outline` dark-surface text enforces `>= 4.6:1` WCAG contrast) |
-| `Button` | Standardized button variants, sizes (`sm`, `md`, `lg`, `icon` at 44px min), `loading` dimension preservation (`aria-busy`), focus/disabled states, and tactile button-only press scale (`active:scale-[0.98]`) |
-| `Input`, `Textarea` | Shared text-entry controls with semantic focus rings (`focus:ring-red-500/40` error, `focus:ring-emerald-500/40` success) |
-| `Checkbox` | Accessible checkbox primitive (`peer` focus ring, `Check` indicator, optional `<label>` binding) |
-| `Tooltip` | Accessible lightweight hover/focus hint (`role="tooltip"`, `aria-describedby`, 200ms hover delay, immediate focus open, `Escape` dismissal) |
-| `DropdownSelect` | Compact anchored dark listbox (`SURFACE.elevated`), keyboard navigation, focus restoration, and viewport clamping |
+| `Badge` | Compact status or category label (workout identity must use `WORKOUT_COLORS`, never a generic emerald `'workout'` tone; `subtle`/`outline` dark-surface text enforces `>= 4.6:1` WCAG contrast; `solid` selects `#000000` or `#ffffff` via WCAG `getRelativeLuminance` contrast ratio) |
+| `Button` | Standardized button variants, sizes (`sm`, `md`, `lg`, `icon` at 44px min), `leftIcon`/`rightIcon`/`iconPosition` (supporting both left and right icons inside `size="icon"`), `loading` dimension preservation (`aria-busy`), focus/disabled states, and tactile button-only press scale (`active:scale-[0.98]`) |
+| `Input`, `Textarea` | Shared text-entry controls with semantic focus rings (`focus:ring-red-500/40` error, `focus:ring-emerald-500/40` success) and merged deduplicated `aria-describedby` wired strictly to rendered error/helper/success IDs |
+| `Checkbox` | Accessible checkbox primitive (`20×20` visual box, `CONTROL_HEIGHT.touchTarget` `44px` hit boundary in both labelled and unlabelled modes, `peer` focus ring, `Check` indicator, optional `<label>` binding) |
+| `DropdownSelect` | Compact anchored dark listbox (`SURFACE.elevated`), Arrow/Home/End/Escape + keyboard type-ahead matching, focus restoration, and viewport clamping |
 | `Banner` | Inline notice/alert variants (non-elevated by default; distinct semantic borders & subtle fills; no gradients or ping dots) |
 | `Dialog` | Modal dialog surface with explicit accessible naming (`ariaLabel` / `aria-labelledby`), focus trap, and crisp 160ms opacity + <=4px vertical entrance |
 | `EmptyState` | Shared no-content or no-results treatment |
@@ -239,7 +238,7 @@ Use and extend existing primitives before creating alternatives. The current `sr
 | `ToggleChip` | Interactive `aria-pressed` tag/attribute selector button with `44px` mobile hit target (separate from non-interactive `Badge`) |
 | `ChartTooltip` | Shared Recharts tooltip styling |
 | `WorkoutColorIndicator` | Workout-type color marker |
-| `Toast` | Transient notification queue (max 3 visible, ~4000ms auto-dismiss on noncritical tones, error/persistent toasts remain until dismissed) |
+| `Toast` | Transient notification queue (max 3 visible, FIFO pending queue that promotes on dismiss/expiry and never drops persistent or error toasts, ~4000ms auto-dismiss on noncritical tones, error/persistent toasts remain until dismissed) |
 | `ErrorFallback` | Error-boundary fallback |
 | `renderIcon` | Shared icon resolution helper |
 
@@ -264,7 +263,7 @@ A local-first app may still need loading, error, empty, offline, sync, and pendi
 
 - Preserve semantic HTML and correct heading hierarchy.
 - Every interactive control must be keyboard-operable, have a visible focus state, and expose an accessible name.
-- Icon-only controls require an accessible label; do not rely on tooltip text alone.
+- Icon-only controls require an accessible `aria-label`; do not rely on native `title` hints alone.
 - Keep focus visible and never remove outlines without an equivalent replacement.
 - Provide non-color cues for selected, error, success, and workout-type states.
 - Respect reduced motion and avoid interactions that require hover alone.

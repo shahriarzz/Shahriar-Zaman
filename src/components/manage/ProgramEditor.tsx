@@ -14,7 +14,8 @@ import {
   Stack,
   TYPOGRAPHY,
   BORDER,
-  EDITOR_HEADER
+  EDITOR_HEADER,
+  CONTROL_HEIGHT
 } from '../ui';
 import { cn } from '../../lib/utils';
 
@@ -208,6 +209,7 @@ export const ProgramEditor: React.FC<ProgramEditorProps> = ({ onBackToManage }) 
             size="sm"
             onClick={onBackToManage}
             icon={<ChevronLeft size={16} />}
+            className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
           >
             Back to Manage
           </Button>

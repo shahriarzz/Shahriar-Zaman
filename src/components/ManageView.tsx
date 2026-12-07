@@ -7,7 +7,7 @@ import { AccountSection } from './manage/AccountSection';
 import { DataMaintenanceSection } from './manage/DataMaintenanceSection';
 import { PrivacyPolicyModal } from './manage/PrivacyPolicyModal';
 import { ProgramEditor } from './manage/ProgramEditor';
-import { SectionHeader, Stack, Button, TYPOGRAPHY, MOTION_CONFIG } from './ui';
+import { SectionHeader, Stack, Button, TYPOGRAPHY, MOTION_CONFIG, CONTROL_HEIGHT } from './ui';
 import { cn } from '../lib/utils';
 
 export const ManageView: React.FC = () => {
@@ -66,7 +66,7 @@ export const ManageView: React.FC = () => {
                   size="sm"
                   onClick={() => setShowPrivacyPolicy(true)}
                   icon={<Shield size={14} className="text-emerald-400" />}
-                  className="text-zinc-400 hover:text-white"
+                  className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0 text-zinc-400 hover:text-white")}
                 >
                   Privacy Policy & Data Safety
                 </Button>

@@ -659,7 +659,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   variant="ghost"
                   size="sm"
                   onClick={clearFilter}
-                  className={cn(TYPOGRAPHY.eyebrow, "text-amber-400")}
+                  className={cn(TYPOGRAPHY.eyebrow, CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:h-8 sm:min-w-0 text-amber-400")}
                 >
                   Clear Filter
                 </Button>
@@ -711,6 +711,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                             key={summary.monthKey}
                             variant={isSelected ? 'selected' : 'interactive'}
                             surface={isSelected ? undefined : 'recessed'}
+                            hoverable={isSelected}
                             aria-pressed={isSelected}
                             onClick={() => {
                               haptics.selection();
@@ -1462,7 +1463,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                               return { ...prev, sets: newSets };
                                             });
                                           }}
-                                          className="py-2.5 border-dashed"
+                                          className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0 py-2.5 border-dashed")}
                                         >
                                           Add Set
                                         </Button>
@@ -1472,21 +1473,19 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                 </div>
 
                                 <div className={cn("p-3 sm:p-4 border text-zinc-300", SURFACE.recessed, BORDER.standard, RADIUS.card)}>
-                                  <label
-                                    htmlFor={editVerifyCheckboxId}
-                                    className={cn("flex items-center gap-3 cursor-pointer text-xs select-none", CONTROL_HEIGHT.touchTarget)}
-                                  >
-                                    <Checkbox
-                                      id={editVerifyCheckboxId}
-                                      checked={editVerified}
-                                      onChange={(e) => setEditVerified(e.target.checked)}
-                                    />
-                                    <span>
-                                      I verify that these data alterations are{' '}
-                                      <strong className="text-white">intentional, accurate, and correct</strong>. I want to sync
-                                      updates securely to my history archives.
-                                    </span>
-                                  </label>
+                                  <Checkbox
+                                    id={editVerifyCheckboxId}
+                                    checked={editVerified}
+                                    onChange={(e) => setEditVerified(e.target.checked)}
+                                    containerClassName="w-full"
+                                    label={
+                                      <span>
+                                        I verify that these data alterations are{' '}
+                                        <strong className="text-white">intentional, accurate, and correct</strong>. I want to sync
+                                        updates securely to my history archives.
+                                      </span>
+                                    }
+                                  />
                                 </div>
 
                                 <div className="flex items-center gap-3">

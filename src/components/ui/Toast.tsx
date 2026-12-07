@@ -38,45 +38,94 @@ const TONE_CONFIG: Record<ToastTone, {
   },
 };
 
+const isPersistentToast = (item: ToastItem): boolean => {
+  const tone = item.tone || 'info';
+  return (
+    item.persistent === true ||
+    item.duration === 0 ||
+    (tone === 'error' && item.duration === undefined)
+  );
+};
+
 export const ToastContainer: React.FC = () => {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const timersRef = React.useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const visibleRef = React.useRef<ToastItem[]>([]);
+  const pendingQueueRef = React.useRef<ToastItem[]>([]);
+
+  const clearToastTimer = React.useCallback((id: string) => {
+    const existing = timersRef.current.get(id);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      timersRef.current.delete(id);
+    }
+  }, []);
+
+  const dismissToast = React.useCallback(
+    (id: string) => {
+      clearToastTimer(id);
+      visibleRef.current = visibleRef.current.filter((t) => t.id !== id);
+      pendingQueueRef.current = pendingQueueRef.current.filter((t) => t.id !== id);
+
+      while (
+        visibleRef.current.length < MAX_VISIBLE_TOASTS &&
+        pendingQueueRef.current.length > 0
+      ) {
+        const nextToast = pendingQueueRef.current.shift()!;
+        visibleRef.current = [...visibleRef.current, nextToast];
+        if (!isPersistentToast(nextToast)) {
+          clearToastTimer(nextToast.id);
+          const timer = setTimeout(() => {
+            dismissToast(nextToast.id);
+          }, nextToast.duration ?? DEFAULT_TOAST_DURATION_MS);
+          timersRef.current.set(nextToast.id, timer);
+        }
+      }
+
+      setToasts([...visibleRef.current]);
+    },
+    [clearToastTimer]
+  );
+
+  const scheduleToastTimer = React.useCallback(
+    (item: ToastItem) => {
+      clearToastTimer(item.id);
+      if (!isPersistentToast(item)) {
+        const timer = setTimeout(() => {
+          dismissToast(item.id);
+        }, item.duration ?? DEFAULT_TOAST_DURATION_MS);
+        timersRef.current.set(item.id, timer);
+      }
+    },
+    [clearToastTimer, dismissToast]
+  );
 
   useEffect(() => {
     const handleToast = (item: ToastItem) => {
-      if (timersRef.current.has(item.id)) {
-        clearTimeout(timersRef.current.get(item.id)!);
-        timersRef.current.delete(item.id);
+      const visibleIdx = visibleRef.current.findIndex((t) => t.id === item.id);
+      if (visibleIdx >= 0) {
+        const nextVisible = [...visibleRef.current];
+        nextVisible[visibleIdx] = item;
+        visibleRef.current = nextVisible;
+        scheduleToastTimer(item);
+        setToasts(nextVisible);
+        return;
       }
 
-      setToasts((prev) => {
-        const updated = [...prev, item];
-        if (updated.length > MAX_VISIBLE_TOASTS) {
-          const evicted = updated.slice(0, updated.length - MAX_VISIBLE_TOASTS);
-          evicted.forEach((e) => {
-            if (timersRef.current.has(e.id)) {
-              clearTimeout(timersRef.current.get(e.id)!);
-              timersRef.current.delete(e.id);
-            }
-          });
-          return updated.slice(-MAX_VISIBLE_TOASTS);
-        }
-        return updated;
-      });
+      const pendingIdx = pendingQueueRef.current.findIndex((t) => t.id === item.id);
+      if (pendingIdx >= 0) {
+        const nextPending = [...pendingQueueRef.current];
+        nextPending[pendingIdx] = item;
+        pendingQueueRef.current = nextPending;
+        return;
+      }
 
-      const tone = item.tone || 'info';
-      const isPersistent =
-        item.persistent === true ||
-        item.duration === 0 ||
-        (tone === 'error' && item.duration === undefined);
-
-      if (!isPersistent) {
-        const timer = setTimeout(() => {
-          setToasts((prev) => prev.filter((t) => t.id !== item.id));
-          timersRef.current.delete(item.id);
-        }, item.duration ?? DEFAULT_TOAST_DURATION_MS);
-
-        timersRef.current.set(item.id, timer);
+      if (visibleRef.current.length < MAX_VISIBLE_TOASTS) {
+        visibleRef.current = [...visibleRef.current, item];
+        scheduleToastTimer(item);
+        setToasts([...visibleRef.current]);
+      } else {
+        pendingQueueRef.current = [...pendingQueueRef.current, item];
       }
     };
 
@@ -85,15 +134,13 @@ export const ToastContainer: React.FC = () => {
       unsubscribe();
       timersRef.current.forEach((t) => clearTimeout(t));
       timersRef.current.clear();
+      visibleRef.current = [];
+      pendingQueueRef.current = [];
     };
-  }, []);
+  }, [scheduleToastTimer]);
 
   const removeToast = (id: string) => {
-    if (timersRef.current.has(id)) {
-      clearTimeout(timersRef.current.get(id)!);
-      timersRef.current.delete(id);
-    }
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+    dismissToast(id);
   };
 
   return (
@@ -117,7 +164,7 @@ export const ToastContainer: React.FC = () => {
               RADIUS.card,
               SHADOW.panel,
               config.borderColor,
-              "animate-stat-reveal pointer-events-auto border px-4 py-3 flex items-center justify-between gap-3"
+              "pointer-events-auto border px-4 py-3 flex items-center justify-between gap-3"
             )}
           >
             <div className="flex items-center gap-2.5 min-w-0 flex-1">

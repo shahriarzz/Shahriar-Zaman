@@ -9,7 +9,6 @@ import {
 import { haptics } from '../../utils/haptics';
 import { cn } from '../../lib/utils';
 import {
-  Card,
   Button,
   ProgressBar,
   SURFACE,
@@ -92,14 +91,9 @@ export const MuscleStimulusSummary: React.FC<MuscleStimulusSummaryProps> = ({
     <div className="space-y-4">
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* ------------------------------------------------------------- */}
-        {/* CARD 1: ESTIMATED MUSCLE STIMULUS (SHARE DISTRIBUTION) */}
+        {/* COLUMN 1: ESTIMATED MUSCLE STIMULUS (SHARE DISTRIBUTION) */}
         {/* ------------------------------------------------------------- */}
-        <Card
-          surface="default"
-          variant="standard"
-          padding="standard"
-          className="flex flex-col justify-between"
-        >
+        <div className="flex flex-col justify-between">
           <div>
             {/* Card Header */}
             <div className="flex items-start justify-between gap-3 mb-3">
@@ -234,16 +228,16 @@ export const MuscleStimulusSummary: React.FC<MuscleStimulusSummaryProps> = ({
               </Button>
             </div>
           )}
-        </Card>
+        </div>
 
         {/* ------------------------------------------------------------- */}
-        {/* CARD 2: RECENT WORKLOAD ESTIMATE (14-DAY RESIDUAL WSE) */}
+        {/* COLUMN 2: RECENT WORKLOAD ESTIMATE (14-DAY RESIDUAL WSE) */}
         {/* ------------------------------------------------------------- */}
-        <Card
-          surface="default"
-          variant="standard"
-          padding="standard"
-          className="flex flex-col justify-between"
+        <div
+          className={cn(
+            "flex flex-col justify-between pt-6 border-t lg:pt-0 lg:border-t-0 lg:border-l lg:pl-6",
+            BORDER.subtle
+          )}
         >
           <div>
             {/* Card Header */}
@@ -356,7 +350,7 @@ export const MuscleStimulusSummary: React.FC<MuscleStimulusSummaryProps> = ({
               </span>
             </div>
           </div>
-        </Card>
+        </div>
       </div>
 
       {/* ONE Consolidated Method & Workload Details Disclosure */}

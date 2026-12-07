@@ -373,7 +373,12 @@ export const Layout: React.FC<LayoutProps> = ({ activeTab, onTabChange, onPrewar
               description={accountResetError || "Retry account isolation reset before syncing the new account."}
               action={
                 retryAccountReset ? (
-                  <Button variant="secondary" size="sm" onClick={() => void retryAccountReset()}>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void retryAccountReset()}
+                    className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
+                  >
                     Retry Reset
                   </Button>
                 ) : undefined
@@ -390,7 +395,12 @@ export const Layout: React.FC<LayoutProps> = ({ activeTab, onTabChange, onPrewar
               description={databaseLifecycleState.error}
               action={
                 retryStorageCommit ? (
-                  <Button variant="secondary" size="sm" onClick={() => retryStorageCommit()}>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => retryStorageCommit()}
+                    className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
+                  >
                     Retry Save
                   </Button>
                 ) : undefined
@@ -407,7 +417,12 @@ export const Layout: React.FC<LayoutProps> = ({ activeTab, onTabChange, onPrewar
               title="Unable to sync or read active workout draft locally"
               description={activeSessionPersistenceError}
               action={
-                <Button variant="secondary" size="sm" onClick={() => flushActiveSession()}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => flushActiveSession()}
+                  className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
+                >
                   Retry
                 </Button>
               }

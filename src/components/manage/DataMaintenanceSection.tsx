@@ -352,6 +352,7 @@ export const DataMaintenanceSection: React.FC = () => {
                     setLoadingAction(null);
                   }
                 }}
+                className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
               >
                 Retry Cloud Sync
               </Button>
@@ -377,6 +378,7 @@ export const DataMaintenanceSection: React.FC = () => {
                       text: res.success ? 'Local storage commit recovered.' : (res.error || 'Retry failed.')
                     });
                   }}
+                  className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
                 >
                   Retry Save
                 </Button>
@@ -505,6 +507,7 @@ export const DataMaintenanceSection: React.FC = () => {
                   variant="ghost"
                   size="sm"
                   onClick={() => setPastedJson('')}
+                  className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
                 >
                   Clear
                 </Button>
@@ -514,6 +517,7 @@ export const DataMaintenanceSection: React.FC = () => {
                   loading={loadingAction === 'paste'}
                   disabled={!pastedJson.trim() || loadingAction === 'paste'}
                   onClick={handlePasteRestore}
+                  className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
                 >
                   {loadingAction === 'paste' ? 'Restoring...' : 'Restore from JSON'}
                 </Button>

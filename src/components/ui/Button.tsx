@@ -126,9 +126,9 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(({
           {loading ? (
             <Loader2 className="motion-safe:animate-spin shrink-0" size={iconSizes[size]} aria-hidden="true" />
           ) : (
-            effectiveLeftIcon && (
+            (effectiveLeftIcon || effectiveRightIcon) && (
               <span className="shrink-0 flex items-center">
-                {renderIcon(effectiveLeftIcon, { size: iconSizes[size] })}
+                {renderIcon((effectiveLeftIcon || effectiveRightIcon)!, { size: iconSizes[size] })}
               </span>
             )
           )}

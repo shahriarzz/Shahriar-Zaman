@@ -20,7 +20,8 @@ import {
   GAP,
   TYPOGRAPHY,
   CHART_THEME,
-  SEMANTIC_PALETTE
+  SEMANTIC_PALETTE,
+  CONTROL_HEIGHT
 } from '../ui';
 
 export interface WorkoutPieSlice {
@@ -65,6 +66,7 @@ export const PerformanceInsights: React.FC<PerformanceInsightsProps> = ({
               aria-expanded={showAllInsights}
               icon={showAllInsights ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
               iconPosition="right"
+              className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
             >
               {showAllInsights ? 'Show Top 3' : `View All (${unifiedInsights.length})`}
             </Button>

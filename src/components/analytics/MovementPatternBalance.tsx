@@ -13,7 +13,8 @@ import {
   SURFACE,
   BORDER,
   RADIUS,
-  TYPOGRAPHY
+  TYPOGRAPHY,
+  CONTROL_HEIGHT
 } from '../ui';
 
 export interface MovementPatternBalanceProps {
@@ -64,6 +65,7 @@ export const MovementPatternBalance: React.FC<MovementPatternBalanceProps> = ({
                 aria-expanded={showPatternBreakdown}
                 icon={showPatternBreakdown ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                 iconPosition="right"
+                className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
               >
                 {showPatternBreakdown
                   ? 'Hide Patterns'

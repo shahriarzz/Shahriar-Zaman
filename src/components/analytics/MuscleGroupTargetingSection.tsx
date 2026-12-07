@@ -27,7 +27,8 @@ import {
   CHART_THEME,
   CHART_GRID_PROPS,
   CHART_AXIS_PROPS,
-  CHART_TOOLTIP_CURSOR
+  CHART_TOOLTIP_CURSOR,
+  CONTROL_HEIGHT
 } from '../ui';
 
 export interface MuscleGroupTargetingSectionProps {
@@ -136,6 +137,7 @@ export const MuscleGroupTargetingSection: React.FC<MuscleGroupTargetingSectionPr
                   aria-expanded={showAllExercises}
                   icon={showAllExercises ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                   iconPosition="right"
+                  className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
                 >
                   {showAllExercises ? 'Show Top 3' : `View All (${mostFrequentExercises.length})`}
                 </Button>

@@ -41,7 +41,9 @@ import { ListRow } from '../components/ui/ListRow';
 import { Input } from '../components/ui/Input';
 import { Textarea } from '../components/ui/Textarea';
 import { Checkbox } from '../components/ui/Checkbox';
-import { Tooltip } from '../components/ui/Tooltip';
+import { DropdownSelect } from '../components/ui/DropdownSelect';
+import { Section } from '../components/ui/Section';
+import { ToastContainer, showToast } from '../components/ui/Toast';
 import { Layout } from '../components/Layout';
 import { Calendar } from '../components/Calendar';
 import { SessionView, ExerciseCard } from '../components/SessionView';
@@ -864,12 +866,8 @@ describe('Design System Consolidation & Token Contracts', () => {
       expect(rect.width).toBe(0);
       expect(rect.height).toBe(0);
 
-      // Testing reality: Real-browser pixel dimension verification remains unperformed because the
-      // project does not include a browser-driven runner (e.g. Playwright or Puppeteer).
-      // Assurance is established through:
-      // 1. Strict class-token contract (min-h-[44px] min-w-[44px])
-      // 2. Presence of generated CSS declarations (min-height: 44px; min-width: 44px)
-      // 3. Automated audit verifying zero sub-44px overriding classes on caller controls.
+      // Testing reality: JSDOM checks CSS token contracts; real Chromium layout geometry and
+      // 44px/48dp bounding boxes are verified in e2e/design-quality.spec.ts via npm run design:check.
     });
 
     it('enforces FOCUS.visible on navigation items in Layout.tsx', () => {
@@ -3112,7 +3110,7 @@ describe('Design System Consolidation & Token Contracts', () => {
   });
 
   // =========================================================================
-  // 20. Global UI Refinement Contracts (Button Loading, Checkbox, Tooltip, CSS SegmentedControl, Card Featured)
+  // 20. Global UI Refinement Contracts (Button Loading, Checkbox, CSS SegmentedControl, Card Featured)
   // =========================================================================
   describe('20. Global UI Refinement Contracts', () => {
     let container: HTMLDivElement;
@@ -3179,49 +3177,6 @@ describe('Design System Consolidation & Token Contracts', () => {
       expect(onChange).toHaveBeenCalledTimes(1);
     });
 
-    it('renders Tooltip with hover delay, immediate focus open, aria-describedby, and Escape dismissal', () => {
-      vi.useFakeTimers();
-      act(() => {
-        root.render(
-          React.createElement(
-            Tooltip,
-            { content: 'Delete entry hint', delayMs: 200 },
-            React.createElement('button', { type: 'button', 'aria-label': 'Delete' }, 'X')
-          )
-        );
-      });
-
-      const trigger = container.querySelector('button') as HTMLButtonElement;
-      const tooltipEl = container.querySelector('[role="tooltip"]') as HTMLElement;
-      expect(tooltipEl.getAttribute('aria-hidden')).toBe('true');
-      expect(trigger.getAttribute('aria-describedby')).toBeNull();
-
-      // Hover opens only after delayMs
-      act(() => {
-        trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-      });
-      expect(tooltipEl.getAttribute('aria-hidden')).toBe('true');
-
-      act(() => {
-        vi.advanceTimersByTime(200);
-      });
-      expect(tooltipEl.getAttribute('aria-hidden')).toBe('false');
-      expect(trigger.getAttribute('aria-describedby')).toBe(tooltipEl.id);
-
-      // Escape dismisses tooltip
-      act(() => {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      });
-      expect(tooltipEl.getAttribute('aria-hidden')).toBe('true');
-      expect(trigger.getAttribute('aria-describedby')).toBeNull();
-
-      // Focus opens immediately
-      act(() => {
-        trigger.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
-      });
-      expect(tooltipEl.getAttribute('aria-hidden')).toBe('false');
-    });
-
     it('renders SegmentedControl with CSS opacity indicator and zero layoutId motion dependency', () => {
       const segSrc = fs.readFileSync(path.join(rootDir, 'src/components/ui/SegmentedControl.tsx'), 'utf8');
       expect(segSrc).not.toContain('layoutId');
@@ -3257,6 +3212,260 @@ describe('Design System Consolidation & Token Contracts', () => {
 
       const tokensSrc = fs.readFileSync(path.join(rootDir, 'src/styles/tokens.ts'), 'utf8');
       expect(tokensSrc).not.toContain('backdrop-blur');
+    });
+  });
+
+  // =========================================================================
+  // 21. UI Consolidation & Primitive Quality Contracts
+  // =========================================================================
+  describe('21. UI Consolidation & Primitive Quality Contracts', () => {
+    let container: HTMLDivElement;
+    let root: Root;
+
+    beforeEach(() => {
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+    });
+
+    afterEach(() => {
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+      vi.useRealTimers();
+    });
+
+    it('scales Section header bottom margin by padding variant', () => {
+      const checkVariant = (padding: 'compact' | 'standard' | 'section' | 'hero' | 'none', expectedClass: string) => {
+        act(() => {
+          root.render(
+            React.createElement(Section, { title: 'Test Section', padding }, React.createElement('div', null, 'Body'))
+          );
+        });
+        const header = container.querySelector('h2')?.closest('div')?.parentElement as HTMLElement;
+        expect(header).toBeTruthy();
+        expect(header.className).toContain(expectedClass);
+      };
+
+      checkVariant('compact', 'mb-3');
+      checkVariant('standard', 'mb-4');
+      checkVariant('section', 'mb-6');
+      checkVariant('hero', 'mb-6');
+      checkVariant('none', 'mb-6');
+    });
+
+    it('enforces 44px touch targets on Checkbox in both unlabelled and labelled modes while preserving 20x20 visual box', () => {
+      act(() => {
+        root.render(React.createElement(Checkbox, { 'aria-label': 'Standalone check' }));
+      });
+      const unlabelledInput = container.querySelector('input[type="checkbox"]') as HTMLInputElement;
+      const unlabelledWrapper = unlabelledInput.parentElement as HTMLElement;
+      expect(unlabelledWrapper.className).toContain(CONTROL_HEIGHT.touchTarget);
+      expect(unlabelledInput.className).toContain('inset-0 w-full h-full');
+      const unlabelledBox = unlabelledWrapper.querySelector('span[aria-hidden="true"]') as HTMLElement;
+      expect(unlabelledBox.className).toContain('w-5 h-5');
+
+      act(() => {
+        root.render(React.createElement(Checkbox, { label: 'Labelled check' }));
+      });
+      const labelEl = container.querySelector('label') as HTMLLabelElement;
+      expect(labelEl.className).toContain(CONTROL_HEIGHT.touchTarget);
+      const labelledBox = labelEl.querySelector('span[aria-hidden="true"]') as HTMLElement;
+      expect(labelledBox.className).toContain('w-5 h-5');
+    });
+
+    it('wires Input and Textarea aria-describedby cleanly to rendered error, helper, success, and caller IDs without dangling refs', () => {
+      act(() => {
+        root.render(
+          React.createElement(Input, {
+            helperText: 'Helper hint',
+            success: 'Saved',
+            'aria-describedby': 'custom-note',
+          })
+        );
+      });
+      let input = container.querySelector('input') as HTMLInputElement;
+      let describedBy = (input.getAttribute('aria-describedby') || '').split(/\s+/);
+      expect(describedBy).toContain('custom-note');
+      const helperEl = container.querySelector('p:not([role="alert"])') as HTMLElement;
+      const successEl = Array.from(container.querySelectorAll('p')).find((p) => p.textContent === 'Saved') as HTMLElement;
+      expect(describedBy).toContain(helperEl.id);
+      expect(describedBy).toContain(successEl.id);
+
+      // When error is present, helperText is not rendered and must not appear in aria-describedby
+      act(() => {
+        root.render(
+          React.createElement(Input, {
+            helperText: 'Helper hint',
+            error: 'Invalid weight',
+            'aria-describedby': 'custom-note',
+          })
+        );
+      });
+      input = container.querySelector('input') as HTMLInputElement;
+      describedBy = (input.getAttribute('aria-describedby') || '').split(/\s+/);
+      const alertEl = container.querySelector('[role="alert"]') as HTMLElement;
+      expect(describedBy).toContain('custom-note');
+      expect(describedBy).toContain(alertEl.id);
+      expect(describedBy.some((id) => id.endsWith('-helper'))).toBe(false);
+
+      act(() => {
+        root.render(
+          React.createElement(Textarea, {
+            helperText: 'Notes',
+            'aria-describedby': 'ta-custom',
+          })
+        );
+      });
+      const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+      const taDesc = (textarea.getAttribute('aria-describedby') || '').split(/\s+/);
+      expect(taDesc).toContain('ta-custom');
+      expect(taDesc.some((id) => id.endsWith('-helper'))).toBe(true);
+    });
+
+    it('renders rightIcon and iconPosition="right" in Button size="icon"', () => {
+      act(() => {
+        root.render(
+          React.createElement(Button, {
+            size: 'icon',
+            'aria-label': 'Next',
+            rightIcon: React.createElement('span', { 'data-testid': 'right-icon-glyph' }, '>'),
+          })
+        );
+      });
+      expect(container.querySelector('[data-testid="right-icon-glyph"]')).toBeTruthy();
+
+      act(() => {
+        root.render(
+          React.createElement(Button, {
+            size: 'icon',
+            'aria-label': 'Moved',
+            icon: React.createElement('span', { 'data-testid': 'pos-right-glyph' }, '+'),
+            iconPosition: 'right',
+          })
+        );
+      });
+      expect(container.querySelector('[data-testid="pos-right-glyph"]')).toBeTruthy();
+    });
+
+    it('computes WCAG luminance contrast >= 4.5:1 on solid Badge across all semantic and workout colors', () => {
+      const hexToRgb = (hex: string) => {
+        const clean = hex.replace('#', '');
+        const norm = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+        const intVal = Number.parseInt(norm, 16);
+        return [(intVal >> 16) & 255, (intVal >> 8) & 255, intVal & 255];
+      };
+      const relLum = (hex: string) => {
+        const [r, g, b] = hexToRgb(hex).map((v) => {
+          const s = v / 255;
+          return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const contrastRatio = (a: string, b: string) => {
+        const l1 = Math.max(relLum(a), relLum(b));
+        const l2 = Math.min(relLum(a), relLum(b));
+        return (l1 + 0.05) / (l2 + 0.05);
+      };
+
+      const allBgColors = [
+        ...Object.values(SEMANTIC_COLORS),
+        ...Object.values(WORKOUT_COLORS),
+      ];
+
+      for (const bgHex of allBgColors) {
+        act(() => {
+          root.render(React.createElement(Badge, { label: 'Tag', variant: 'solid', colorOverride: bgHex }));
+        });
+        const badgeEl = container.firstElementChild as HTMLElement;
+        const textColor = badgeEl.style.color === 'rgb(0, 0, 0)' ? '#000000' : '#ffffff';
+        expect(contrastRatio(bgHex, textColor)).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+
+    it('supports keyboard type-ahead in DropdownSelect without hijacking Enter or leaking timers', () => {
+      vi.useFakeTimers();
+      const onChange = vi.fn();
+      act(() => {
+        root.render(
+          React.createElement(DropdownSelect, {
+            value: 'all',
+            onChange,
+            ariaLabel: 'Select workout',
+            options: [
+              { value: 'all', label: 'All Types' },
+              { value: 'push', label: 'Push' },
+              { value: 'pull', label: 'Pull' },
+              { value: 'push-heavy', label: 'Push Heavy' },
+            ],
+          })
+        );
+      });
+
+      const trigger = container.querySelector('button[aria-haspopup="listbox"]') as HTMLButtonElement;
+      act(() => {
+        trigger.click();
+      });
+
+      const listbox = document.querySelector('[role="listbox"]') as HTMLElement;
+      expect(listbox).toBeTruthy();
+
+      // Single letter jumps to first 'P' option ('Push'), repeating 'p' cycles to 'Pull'
+      act(() => {
+        listbox.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', bubbles: true }));
+      });
+      expect(document.activeElement?.textContent).toContain('Push');
+
+      act(() => {
+        listbox.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', bubbles: true }));
+      });
+      expect(document.activeElement?.textContent).toContain('Pull');
+
+      // Wait for type-ahead reset (500ms), then type multi-character prefix with Space ('push h')
+      act(() => {
+        vi.advanceTimersByTime(550);
+      });
+      for (const ch of ['p', 'u', 's', 'h', ' ', 'h']) {
+        act(() => {
+          listbox.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true }));
+        });
+      }
+      expect(document.activeElement?.textContent).toContain('Push Heavy');
+
+      // Enter confirms the highlighted option even with active typeahead query
+      act(() => {
+        listbox.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      });
+      expect(onChange).toHaveBeenCalledWith('push-heavy');
+    });
+
+    it('removes dead Tooltip/useCountUp files, unused Banner accent, Toast animate-stat-reveal, nested MuscleStimulusSummary Cards, and invalid Card padding="md"', () => {
+      expect(fs.existsSync(path.join(rootDir, 'src/components/ui/Tooltip.tsx'))).toBe(false);
+      expect(fs.existsSync(path.join(rootDir, 'src/hooks/useCountUp.ts'))).toBe(false);
+
+      const bannerSrc = fs.readFileSync(path.join(rootDir, 'src/components/ui/Banner.tsx'), 'utf8');
+      expect(bannerSrc).not.toContain('accent:');
+
+      const toastSrc = fs.readFileSync(path.join(rootDir, 'src/components/ui/Toast.tsx'), 'utf8');
+      expect(toastSrc).not.toContain('animate-stat-reveal');
+
+      act(() => {
+        root.render(React.createElement(ToastContainer));
+      });
+      act(() => {
+        showToast({ message: 'Queue test', tone: 'info' });
+      });
+      expect(container.querySelector('.animate-stat-reveal')).toBeNull();
+
+      const muscleSummarySrc = fs.readFileSync(path.join(rootDir, 'src/components/analytics/MuscleStimulusSummary.tsx'), 'utf8');
+      expect(muscleSummarySrc).not.toContain('<Card');
+
+      const sessionSrc = fs.readFileSync(path.join(rootDir, 'src/components/SessionView.tsx'), 'utf8');
+      expect(sessionSrc).not.toContain('padding="md"');
+
+      const historySrc = fs.readFileSync(path.join(rootDir, 'src/components/HistoryView.tsx'), 'utf8');
+      expect(historySrc).toContain('hoverable={isSelected}');
     });
   });
 });

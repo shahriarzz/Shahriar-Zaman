@@ -11,7 +11,8 @@ import {
   TYPOGRAPHY,
   SURFACE,
   BORDER,
-  RADIUS
+  RADIUS,
+  CONTROL_HEIGHT
 } from '../ui';
 import { cn } from '../../lib/utils';
 
@@ -144,6 +145,7 @@ export const AccountSection: React.FC = () => {
                 loading={loadingAction === 'auth'}
                 icon={<LogOut size={14} />}
                 onClick={handleLogout}
+                className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[40px] sm:min-w-0")}
               >
                 {loadingAction === 'auth' ? 'Signing Out...' : 'Sign Out'}
               </Button>
@@ -154,6 +156,7 @@ export const AccountSection: React.FC = () => {
                 loading={loadingAction === 'auth'}
                 icon={<LogIn size={14} />}
                 onClick={handleLogin}
+                className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[40px] sm:min-w-0")}
               >
                 {loadingAction === 'auth' ? 'Signing In...' : 'Sync with Google'}
               </Button>

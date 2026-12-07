@@ -96,6 +96,7 @@ export const ExerciseLibrary: React.FC<ExerciseLibraryProps> = ({
           size="sm"
           icon={<Plus size={14} />}
           onClick={onCreateNewExercise}
+          className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
         >
           New Exercise
         </Button>
@@ -198,6 +199,7 @@ export const ExerciseLibrary: React.FC<ExerciseLibraryProps> = ({
                     size="sm"
                     icon={<Edit3 size={12} />}
                     onClick={() => onOpenExerciseEditor(item as Exercise)}
+                    className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
                   >
                     Edit Definition
                   </Button>

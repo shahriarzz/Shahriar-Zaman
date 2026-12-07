@@ -60,8 +60,10 @@ function getContrastTextColor(hex?: string): string {
   const rgb = parseHexRgb(hex);
   if (rgb) {
     const [r, g, b] = rgb;
-    const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
-    return luminance > 155 ? '#000000' : '#ffffff';
+    const luminance = getRelativeLuminance(r, g, b);
+    const blackContrast = (luminance + 0.05) / 0.05;
+    const whiteContrast = 1.05 / (luminance + 0.05);
+    return blackContrast >= whiteContrast ? '#000000' : '#ffffff';
   }
   return '#ffffff';
 }

@@ -19,11 +19,25 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(({
   className,
   id,
   disabled,
+  'aria-describedby': callerDescribedBy,
   ...props
 }, ref) => {
   const generatedId = React.useId();
+  const baseId = id || `textarea-${generatedId.replace(/:/g, '')}`;
   const textareaId = id || (label ? generatedId : undefined);
+  const errorId = `${baseId}-error`;
+  const helperId = `${baseId}-helper`;
   const isError = Boolean(error);
+  const hasErrorText = typeof error === 'string';
+  const hasHelperText = Boolean(helperText && !error);
+
+  const describedByTokens = [
+    ...(callerDescribedBy ? callerDescribedBy.split(/\s+/).filter(Boolean) : []),
+    ...(hasErrorText ? [errorId] : []),
+    ...(hasHelperText ? [helperId] : []),
+  ];
+  const describedBy =
+    describedByTokens.length > 0 ? Array.from(new Set(describedByTokens)).join(' ') : undefined;
 
   return (
     <div className={cn("flex flex-col gap-1.5", fullWidth && "w-full")}>
@@ -33,8 +47,8 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(({
           className={cn(TYPOGRAPHY.label, "select-none flex items-center justify-between")}
         >
           <span>{label}</span>
-          {typeof error === 'string' && (
-            <span role="alert" className={cn(TYPOGRAPHY.errorText, "normal-case font-normal")}>
+          {hasErrorText && (
+            <span id={errorId} role="alert" className={cn(TYPOGRAPHY.errorText, "normal-case font-normal")}>
               {error}
             </span>
           )}
@@ -46,6 +60,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(({
         id={textareaId}
         disabled={disabled}
         aria-invalid={isError || undefined}
+        aria-describedby={describedBy}
         className={cn(
           "w-full font-mono text-xs text-zinc-200 placeholder-zinc-500 outline-none p-3 resize-none",
           TRANSITION.colors,
@@ -70,13 +85,13 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(({
         {...props}
       />
 
-      {helperText && !error && (
-        <p className={TYPOGRAPHY.helperText}>
+      {hasHelperText && (
+        <p id={helperId} className={TYPOGRAPHY.helperText}>
           {helperText}
         </p>
       )}
-      {typeof error === 'string' && !label && (
-        <p role="alert" className={TYPOGRAPHY.errorText}>
+      {hasErrorText && !label && (
+        <p id={errorId} role="alert" className={TYPOGRAPHY.errorText}>
           {error}
         </p>
       )}

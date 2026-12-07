@@ -530,8 +530,8 @@ describe('GAINLOG Supporting-Code Audit Test Suite', () => {
     });
   });
 
-  describe('8. Toast Timer Cleanup & Eviction Safeguards', () => {
-    it('mounts ToastContainer, caps visible toasts at 3, persists errors until dismissed, and clears auto-dismiss timers cleanly on unmount', async () => {
+  describe('8. Toast Timer Cleanup & FIFO Queue Safeguards', () => {
+    it('mounts ToastContainer, caps visible toasts at 3, queues overflow in FIFO order without dropping persistent errors, promotes queued toasts on expiry/dismiss, and clears timers cleanly on unmount', async () => {
       vi.useFakeTimers();
       const origMatchMedia = window.matchMedia;
       window.matchMedia = vi.fn().mockImplementation((query: string) => ({
@@ -563,25 +563,36 @@ describe('GAINLOG Supporting-Code Audit Test Suite', () => {
           showToast({ message: 'Toast Five', tone: 'info' });
         });
 
-        expect(container.textContent).not.toContain('Toast One');
-        expect(container.textContent).not.toContain('Toast Two');
+        // First 3 visible immediately; Toast Four (error) & Toast Five are queued without dropping
+        expect(container.textContent).toContain('Toast One');
+        expect(container.textContent).toContain('Toast Two');
         expect(container.textContent).toContain('Toast Three');
-        expect(container.textContent).toContain('Toast Four');
-        expect(container.textContent).toContain('Toast Five');
+        expect(container.textContent).not.toContain('Toast Four');
+        expect(container.textContent).not.toContain('Toast Five');
 
         const dismissBtns = container.querySelectorAll('button[aria-label="Dismiss notification"]');
         expect(dismissBtns).toHaveLength(3);
-        const clearsAfterEviction = clearTimeoutSpy.mock.calls.length;
-        expect(clearsAfterEviction).toBeGreaterThanOrEqual(2);
 
-        // Noncritical toasts auto-dismiss after 4000ms while error toast remains until dismissed
+        // Noncritical visible toasts auto-dismiss after 4000ms and promote queued Toast Four & Toast Five
         await act(async () => {
           vi.advanceTimersByTime(4050);
         });
         await act(async () => {
           vi.advanceTimersByTime(250);
         });
+        expect(container.textContent).not.toContain('Toast One');
+        expect(container.textContent).not.toContain('Toast Two');
         expect(container.textContent).not.toContain('Toast Three');
+        expect(container.textContent).toContain('Toast Four');
+        expect(container.textContent).toContain('Toast Five');
+
+        // Toast Five auto-dismisses after another 4000ms while persistent Toast Four stays until dismissed
+        await act(async () => {
+          vi.advanceTimersByTime(4050);
+        });
+        await act(async () => {
+          vi.advanceTimersByTime(250);
+        });
         expect(container.textContent).not.toContain('Toast Five');
         expect(container.textContent).toContain('Toast Four');
 
