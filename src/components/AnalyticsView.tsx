@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useReducedMotion } from 'motion/react';
-import { addMonths, subMonths, subDays, format } from 'date-fns';
+import { addMonths, subMonths } from 'date-fns';
+import { AnalyticsChapterHeader } from './analytics/AnalyticsChapterHeader';
 import { AnalyticsOverviewHero } from './analytics/AnalyticsOverviewHero';
 import { Estimated1RMProgressionSection } from './analytics/Estimated1RMProgressionSection';
 import { MonthlyIntensityHeatmapSection } from './analytics/MonthlyIntensityHeatmapSection';
@@ -17,7 +18,6 @@ import {
   AnalyticsFocusSection,
   WeeklyTrendMetric
 } from '../types/tabViewState';
-import { selectUnifiedPerformanceInsights } from '../utils/trainingIntelligence';
 import { useAnalyticsData, TimeRange, MuscleMetric } from '../hooks/useAnalyticsData';
 import { useFitnessDerivedData } from '../hooks/useFitnessDerivedData';
 import { haptics } from '../utils/haptics';
@@ -83,9 +83,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   const {
     trainingStreak,
     adherenceInsight,
-    performanceScore,
-    currentDate,
-    todayStr
+    performanceScore
   } = useFitnessDerivedData();
 
   const {
@@ -103,9 +101,10 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     exerciseProgressions,
     repBandPRs,
     nonExternalProgressions,
-    longitudinalAlerts,
-    evidenceFindings,
-    insightsList,
+    muscleBalanceRange,
+    muscleBalance,
+    muscleRecovery,
+    muscleWorkloadContext,
     unifiedInsights,
     getCycleDayForDate,
     index
@@ -130,33 +129,17 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     liftSelectorOptions.find((ex) => ex.id === active1RMExerciseId)?.name ||
     'Selected Exercise';
 
-  const muscleBalanceDateRange = useMemo(() => {
-    const today = currentDate;
-    if (timeRange === '7d') {
-      return { startDate: format(subDays(today, 6), 'yyyy-MM-dd'), endDate: todayStr, label: 'Last 7 Days' };
-    }
-    if (timeRange === '30d') {
-      return { startDate: format(subDays(today, 29), 'yyyy-MM-dd'), endDate: todayStr, label: 'Last 30 Days' };
-    }
-    if (timeRange === '90d') {
-      return { startDate: format(subDays(today, 89), 'yyyy-MM-dd'), endDate: todayStr, label: 'Last 90 Days' };
-    }
-    return {
-      startDate: aggregated.firstLogDate || '1970-01-01',
-      endDate: todayStr,
-      label: 'All Time'
-    };
-  }, [timeRange, aggregated.firstLogDate, currentDate, todayStr]);
+  const resolvedMuscleBalanceLabel =
+    muscleBalanceRange?.label ??
+    (timeRange === '7d'
+      ? 'Last 7 Days'
+      : timeRange === '30d'
+      ? 'Last 30 Days'
+      : timeRange === '90d'
+      ? 'Last 90 Days'
+      : 'All Time');
 
   const unresolvedWorkoutCount = aggregated.workoutTypeDistribution?.unresolved || 0;
-  const resolvedUnifiedInsights = useMemo(() => {
-    if (unifiedInsights && unifiedInsights.length > 0) return unifiedInsights;
-    return selectUnifiedPerformanceInsights({
-      evidenceFindings: evidenceFindings ?? [],
-      longitudinalAlerts: longitudinalAlerts ?? [],
-      fallbackSentences: insightsList ?? []
-    });
-  }, [unifiedInsights, evidenceFindings, longitudinalAlerts, insightsList]);
 
   return (
     <Stack spacing="2xl" className="pt-4 pb-16">
@@ -195,19 +178,11 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
         onFocusSection={scrollToAnalyticsSection}
       />
 
-      <DeferredViewSection minHeight={420}>
-        <Estimated1RMProgressionSection
-          timeRange={timeRange}
-          liftSelectorOptions={liftSelectorOptions}
-          active1RMExerciseId={active1RMExerciseId}
-          active1RMExerciseName={active1RMExerciseName}
-          onSelect1RMExercise={setSelected1RMExerciseId}
-          active1RMTrend={aggregated.active1RMTrend}
-          exerciseProgressions={exerciseProgressions}
-          avgDuration={aggregated.avgDuration}
-          biggestWeek={aggregated.biggestWeek}
-        />
-      </DeferredViewSection>
+      <AnalyticsChapterHeader
+        id="analytics-section-consistency"
+        dataAnalyticsSection="consistency"
+        title="01 · Training Activity & Consistency"
+      />
 
       <MonthlyIntensityHeatmapSection
         heatmapData={heatmapData}
@@ -228,9 +203,11 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
         </DeferredViewSection>
       </div>
 
+      <AnalyticsChapterHeader title="02 · Training Distribution & Anatomical Load" />
+
       <DeferredViewSection minHeight={480}>
         <MuscleGroupTargetingSection
-          timeRangeLabel={muscleBalanceDateRange.label}
+          timeRangeLabel={resolvedMuscleBalanceLabel}
           muscleMetric={muscleMetric}
           onChangeMuscleMetric={setMuscleMetric}
           muscleChartData={muscleChartData}
@@ -241,25 +218,41 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       <DeferredViewSection minHeight={300}>
         <MovementPatternBalance
           movementPatternBalance={movementPatternBalance}
-          timeRangeLabel={muscleBalanceDateRange.label}
+          timeRangeLabel={resolvedMuscleBalanceLabel}
         />
       </DeferredViewSection>
 
       <DeferredViewSection minHeight={360}>
         <Section
-          eyebrow={`Anatomical Load · ${muscleBalanceDateRange.label} vs 14D Residual`}
+          eyebrow={`Anatomical Load · ${resolvedMuscleBalanceLabel} vs 14D Residual`}
           eyebrowColor="zinc"
           title="Muscle Stimulus & Workload"
           padding="section"
         >
           <MuscleStimulusSummary
-            startDate={muscleBalanceDateRange.startDate}
-            endDate={muscleBalanceDateRange.endDate}
-            timeRangeLabel={muscleBalanceDateRange.label}
-            referenceDate={currentDate}
+            balanceResult={muscleBalance}
+            recoveryResult={muscleRecovery}
+            workloadContext={muscleWorkloadContext}
+            timeRangeLabel={resolvedMuscleBalanceLabel}
           />
         </Section>
       </DeferredViewSection>
+
+      <AnalyticsChapterHeader title="03 · Records & Long-Term Progress" />
+
+      <div id="analytics-section-strength" data-analytics-section="strength">
+        <DeferredViewSection minHeight={420}>
+          <Estimated1RMProgressionSection
+            timeRange={timeRange}
+            liftSelectorOptions={liftSelectorOptions}
+            active1RMExerciseId={active1RMExerciseId}
+            active1RMExerciseName={active1RMExerciseName}
+            onSelect1RMExercise={setSelected1RMExerciseId}
+            active1RMTrend={aggregated.active1RMTrend}
+            exerciseProgressions={exerciseProgressions}
+          />
+        </DeferredViewSection>
+      </div>
 
       <RecordsAndLifetimeSection
         recordsList={aggregated.recordsList}
@@ -270,13 +263,16 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
         lifetimeHours={aggregated.lifetimeHours}
         lifetimeSets={aggregated.lifetimeSets}
         lifetimeVolume={aggregated.lifetimeVolume}
+        biggestWeek={aggregated.biggestWeek}
         firstLogDate={aggregated.firstLogDate}
       />
+
+      <AnalyticsChapterHeader title="04 · Training Patterns & Insights" />
 
       <div id="analytics-section-insights" data-analytics-section="insights">
         <DeferredViewSection minHeight={280}>
           <PerformanceInsights
-            unifiedInsights={resolvedUnifiedInsights}
+            unifiedInsights={unifiedInsights ?? []}
             workoutPieData={workoutPieData}
             unresolvedWorkoutCount={unresolvedWorkoutCount}
           />
@@ -291,6 +287,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
         avgGapDays={aggregated.avgGapDays}
         activeDaysCount={aggregated.activeDaysCount}
         rangeLogsCount={aggregated.rangeLogsCount}
+        avgDuration={aggregated.avgDuration}
         windowCadence={aggregated.windowCadence}
       />
     </Stack>

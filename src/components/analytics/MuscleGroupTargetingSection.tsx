@@ -50,13 +50,9 @@ export const MuscleGroupTargetingSection: React.FC<MuscleGroupTargetingSectionPr
     : mostFrequentExercises.slice(0, 3);
 
   return (
-    <>
-      <div className={cn("pt-2 border-t", BORDER.subtle)}>
-        <p className={cn(TYPOGRAPHY.eyebrow, "text-zinc-400")}>02 · Training Distribution & Anatomical Load</p>
-      </div>
-      <Section
-        eyebrow={`Primary Muscle Group · ${timeRangeLabel}`}
-        eyebrowColor="zinc"
+    <Section
+      eyebrow={`Primary Muscle Group · ${timeRangeLabel}`}
+      eyebrowColor="zinc"
         title="Muscle Group Targeting"
         description="Primary exercise totals across completed sets (Volume: external tonnage; Sets & Freq: all load modes)."
         padding="section"
@@ -167,15 +163,12 @@ export const MuscleGroupTargetingSection: React.FC<MuscleGroupTargetingSectionPr
                         </span>
                         <div className="min-w-0">
                           <p className="text-xs font-bold text-white break-words">{ex.name}</p>
-                          <p className={cn(TYPOGRAPHY.label, "text-zinc-400 tabular-nums")}>
-                            {ex.count} {ex.count === 1 ? 'session' : 'sessions'} logged
-                          </p>
                         </div>
                       </div>
 
                       <div className="text-right shrink-0">
-                        <span className="font-mono font-bold text-xs text-zinc-300 tabular-nums">
-                          {(ex.volume / 1000).toFixed(1)}k kg
+                        <span className={cn(TYPOGRAPHY.label, "text-zinc-300 tabular-nums")}>
+                          {ex.count} {ex.count === 1 ? 'session' : 'sessions'} logged
                         </span>
                       </div>
                     </div>
@@ -190,6 +183,5 @@ export const MuscleGroupTargetingSection: React.FC<MuscleGroupTargetingSectionPr
           </Stack>
         </Stack>
       </Section>
-    </>
   );
 };

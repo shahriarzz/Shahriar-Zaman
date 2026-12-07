@@ -58,13 +58,9 @@ export const MonthlyIntensityHeatmapSection: React.FC<MonthlyIntensityHeatmapSec
   };
 
   return (
-    <>
-      <div id="analytics-section-consistency" data-analytics-section="consistency" className={cn("pt-2 border-t", BORDER.subtle)}>
-        <p className={cn(TYPOGRAPHY.eyebrow, "text-zinc-400")}>01 · Training Activity & Consistency</p>
-      </div>
-      <Section
-        eyebrow="Daily Training Volume"
-        eyebrowColor="zinc"
+    <Section
+      eyebrow="Daily Training Volume"
+      eyebrowColor="zinc"
         title="Monthly Intensity Heatmap"
         description="Daily completed external-load tonnage by date (kg). Relative to the month's peak day."
         padding="section"
@@ -219,6 +215,5 @@ export const MonthlyIntensityHeatmapSection: React.FC<MonthlyIntensityHeatmapSec
           </div>
         </Stack>
       </Section>
-    </>
   );
 };

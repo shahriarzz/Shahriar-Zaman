@@ -21,6 +21,7 @@ export interface TrainingCadenceSectionProps {
   avgGapDays: number;
   activeDaysCount: number;
   rangeLogsCount: number;
+  avgDuration?: number;
   windowCadence?: WindowCadenceSummary;
 }
 
@@ -32,6 +33,7 @@ export const TrainingCadenceSection: React.FC<TrainingCadenceSectionProps> = ({
   avgGapDays,
   activeDaysCount,
   rangeLogsCount,
+  avgDuration = 0,
   windowCadence
 }) => {
   return (
@@ -123,6 +125,26 @@ export const TrainingCadenceSection: React.FC<TrainingCadenceSectionProps> = ({
               }}
             />
           </Grid>
+
+          <StatCard
+            label="Average Session Length"
+            value={avgDuration}
+            unit="min"
+            isUnavailable={avgDuration <= 0}
+            accent="zinc"
+            sublabel={
+              avgDuration > 0
+                ? `Selected range (${timeRange.toUpperCase()}) · Measured duration`
+                : `No duration recorded (${timeRange.toUpperCase()})`
+            }
+            info={{
+              title: 'Average Session Length',
+              measures: 'Mean duration of completed sessions with a measured duration in the selected range.',
+              calculation: 'Sum of measured session durations divided by completed sessions with positive duration within the active window.',
+              period: `${timeRange.toUpperCase()} active filter window.`,
+              excludes: 'Incomplete sessions, future-dated logs, and sessions with no recorded duration.'
+            }}
+          />
 
           {windowCadence && (
             <div className={cn("p-3 border grid grid-cols-1 sm:grid-cols-3 gap-2", SURFACE.recessed, BORDER.subtle, RADIUS.button)}>

@@ -395,6 +395,7 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
     expect(perf.components.strengthProgression.minimumSampleCount).toBe(3);
     expect(perf.components.performanceVsPrevious.minimumSampleCount).toBe(3);
     expect(perf.components.volumeConsistency.minimumSampleCount).toBe(3);
+    expect(perf.components.volumeConsistency.windowType).toBe('calendar_weeks');
   });
 
   // Test 10: No deload override + bodyweight-only week exclusion + partial week exclusion
@@ -506,5 +507,58 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
       expect(perf.components.volumeConsistency.windowDescription).toContain('2026-08-03');
       expect(perf.components.volumeConsistency.windowDescription).toContain('2026-08-30');
     });
+  });
+
+  // Test 12: Volume Consistency zero-week distinction (no-session vs zero-external vs mixed-load)
+  it('12. Distinguishes no-session zero-volume weeks, completed zero-external-tonnage weeks, and mixed-load weeks', () => {
+    const testNow = new Date(2026, 8, 1, 12, 0, 0); // 2026-09-01 -> latest 4 elapsed Mon-Sun weeks: Aug 03-09, 10-16, 17-23, 24-30
+    const evalWindow = {
+      currentRange: { start: '2026-08-03', end: '2026-09-01' },
+      previousRange: { start: '2026-07-06', end: '2026-08-02' }
+    };
+
+    // Case A: Elapsed week 2 (Aug 10-16) has NO completed sessions at all -> included as 0 kg (sampleCount=4, score=50)
+    const noSessionLogs: SessionLog[] = [
+      createTestLog({ id: 'a1', workoutId: 'wo_push_a', date: '2026-08-05', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'a3', workoutId: 'wo_hybrid_a', date: '2026-08-19', complete: true, sets: { squat: [{ id: '3', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'a4', workoutId: 'wo_push_b', date: '2026-08-26', complete: true, sets: { bench: [{ id: '4', weight: '100', reps: '10', done: true }] } })
+    ];
+    const noSessIdx = buildFitnessIndex(noSessionLogs, defsMap, testNow);
+    const noSessAdh = calculateAdherence({ index: noSessIdx, coreWorkoutByCycleDayMap, cycleStart: '2026-08-01', now: testNow });
+    const noSessPerf = calculatePerformanceScore({ adherence: noSessAdh, index: noSessIdx, now: testNow, evaluationWindow: evalWindow });
+    expect(noSessPerf.components.volumeConsistency.sampleCount).toBe(4);
+    expect(noSessPerf.components.volumeConsistency.score).toBe(50);
+    expect(noSessPerf.components.volumeConsistency.windowType).toBe('calendar_weeks');
+
+    // Case B: Elapsed week 2 has a completed session with zero external tonnage (e.g. bodyweight only) -> excluded cleanly (sampleCount=3, score=90)
+    const zeroExtLogs: SessionLog[] = [
+      ...noSessionLogs,
+      createTestLog({ id: 'b2', workoutId: 'wo_pull_a', date: '2026-08-12', complete: true, sets: { pullup: [{ id: '2', weight: '0', reps: '12', done: true }] } })
+    ];
+    const zeroExtIdx = buildFitnessIndex(zeroExtLogs, defsMap, testNow);
+    const zeroExtAdh = calculateAdherence({ index: zeroExtIdx, coreWorkoutByCycleDayMap, cycleStart: '2026-08-01', now: testNow });
+    const zeroExtPerf = calculatePerformanceScore({ adherence: zeroExtAdh, index: zeroExtIdx, now: testNow, evaluationWindow: evalWindow });
+    expect(zeroExtPerf.components.volumeConsistency.sampleCount).toBe(3);
+    expect(zeroExtPerf.components.volumeConsistency.score).toBe(90);
+
+    // Case C: Elapsed week 2 mixes bodyweight sets AND external-load sets -> remains eligible (sampleCount=4)
+    const mixedLogs: SessionLog[] = [
+      ...noSessionLogs,
+      createTestLog({
+        id: 'm2',
+        workoutId: 'wo_pull_a',
+        date: '2026-08-12',
+        complete: true,
+        sets: {
+          pullup: [{ id: '2a', weight: '', reps: '10', done: true }],
+          bench: [{ id: '2b', weight: '100', reps: '10', done: true }]
+        }
+      })
+    ];
+    const mixedIdx = buildFitnessIndex(mixedLogs, defsMap, testNow);
+    const mixedAdh = calculateAdherence({ index: mixedIdx, coreWorkoutByCycleDayMap, cycleStart: '2026-08-01', now: testNow });
+    const mixedPerf = calculatePerformanceScore({ adherence: mixedAdh, index: mixedIdx, now: testNow, evaluationWindow: evalWindow });
+    expect(mixedPerf.components.volumeConsistency.sampleCount).toBe(4);
+    expect(mixedPerf.components.volumeConsistency.score).toBe(90);
   });
 });

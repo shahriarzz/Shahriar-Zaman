@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Award, ChevronDown, ChevronUp, Sparkles } from 'lucide-react';
+import { Award, ChevronDown, ChevronUp, Sparkles, Trophy } from 'lucide-react';
 import { NonExternalExerciseProgressionSummary, ExerciseRepBandPRSummary } from '../../utils/fitnessDerivedSelectors';
 import { EXERCISE_LOAD_MODE_LABELS } from '../../utils/exerciseResolver';
 import { formatCompactWeight } from '../../utils/fitnessHelpers';
@@ -9,6 +9,7 @@ import {
   Section,
   Card,
   StatCard,
+  AchievementCard,
   Badge,
   Button,
   EmptyState,
@@ -40,6 +41,7 @@ export interface RecordsAndLifetimeSectionProps {
   lifetimeHours: number;
   lifetimeSets: number;
   lifetimeVolume: number;
+  biggestWeek?: { weekStr: string; volume: number };
   firstLogDate: string | null;
 }
 
@@ -52,20 +54,22 @@ export const RecordsAndLifetimeSection: React.FC<RecordsAndLifetimeSectionProps>
   lifetimeHours,
   lifetimeSets,
   lifetimeVolume,
+  biggestWeek = { weekStr: 'N/A', volume: 0 },
   firstLogDate
 }) => {
   const [showAllRecords, setShowAllRecords] = useState<boolean>(false);
   const [showAllRepBandPRs, setShowAllRepBandPRs] = useState<boolean>(false);
+  const [showAllNonExternalProgressions, setShowAllNonExternalProgressions] = useState<boolean>(false);
   const [showSecondaryRecords, setShowSecondaryRecords] = useState<boolean>(false);
 
   const visibleRecords = showAllRecords ? recordsList : recordsList.slice(0, 3);
   const visibleRepBandPRs = showAllRepBandPRs ? repBandPRs : repBandPRs.slice(0, 4);
+  const visibleNonExternalProgressions = showAllNonExternalProgressions
+    ? nonExternalProgressions
+    : nonExternalProgressions.slice(0, 6);
 
   return (
     <>
-      <div className={cn("pt-2 border-t", BORDER.subtle)}>
-        <p className={cn(TYPOGRAPHY.eyebrow, "text-zinc-400")}>03 · Records & Long-Term Progress</p>
-      </div>
       <Section
         eyebrow="Strength Records"
         eyebrowColor="orange"
@@ -174,6 +178,7 @@ export const RecordsAndLifetimeSection: React.FC<RecordsAndLifetimeSectionProps>
                             variant="ghost"
                             size="sm"
                             onClick={() => setShowAllRepBandPRs((prev) => !prev)}
+                            aria-expanded={showAllRepBandPRs}
                             icon={showAllRepBandPRs ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                             iconPosition="right"
                           >
@@ -212,11 +217,28 @@ export const RecordsAndLifetimeSection: React.FC<RecordsAndLifetimeSectionProps>
 
                   {nonExternalProgressions.length > 0 && (
                     <Stack spacing="sm">
-                      <span className={cn(TYPOGRAPHY.eyebrow, "text-zinc-400")}>
-                        Bodyweight, Added-Load & Assistance Progression
-                      </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={cn(TYPOGRAPHY.eyebrow, "text-zinc-400")}>
+                          Bodyweight, Added-Load & Assistance Progression
+                        </span>
+                        {nonExternalProgressions.length > 6 && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              haptics.selection();
+                              setShowAllNonExternalProgressions((prev) => !prev);
+                            }}
+                            aria-expanded={showAllNonExternalProgressions}
+                            icon={showAllNonExternalProgressions ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                            iconPosition="right"
+                          >
+                            {showAllNonExternalProgressions ? 'Show Top 6' : `View All (${nonExternalProgressions.length})`}
+                          </Button>
+                        )}
+                      </div>
                       <Grid cols={1} colsMd={2} gap="xs">
-                        {nonExternalProgressions.slice(0, 6).map((prog) => (
+                        {visibleNonExternalProgressions.map((prog) => (
                           <div
                             key={prog.exerciseDefinitionId}
                             className={cn("p-3 border flex items-center justify-between gap-2", SURFACE.recessed, BORDER.subtle, RADIUS.badge)}
@@ -273,6 +295,13 @@ export const RecordsAndLifetimeSection: React.FC<RecordsAndLifetimeSectionProps>
               value={totalLogsCount}
               accent="zinc"
               sublabel="Completed runs"
+              info={{
+                title: 'Total Workouts',
+                measures: 'Total completed workout sessions recorded across your training history.',
+                calculation: 'Count of completed non-future session logs across all dates.',
+                period: 'All-time completed log history.',
+                excludes: 'Incomplete sessions and future-dated logs.'
+              }}
             />
             <StatCard
               label="Hours Trained"
@@ -280,6 +309,13 @@ export const RecordsAndLifetimeSection: React.FC<RecordsAndLifetimeSectionProps>
               unit="hrs"
               accent="zinc"
               sublabel={lifetimeHours > 0 ? "Measured duration" : "Logged sessions"}
+              info={{
+                title: 'Hours Trained',
+                measures: 'Cumulative recorded training duration in hours across completed sessions.',
+                calculation: 'Sum of logged session durations in minutes divided by 60.',
+                period: 'All-time completed log history.',
+                excludes: 'Incomplete sessions, future-dated logs, and sessions without a recorded duration.'
+              }}
             />
             <StatCard
               label="Total Sets"
@@ -287,6 +323,13 @@ export const RecordsAndLifetimeSection: React.FC<RecordsAndLifetimeSectionProps>
               formatValue={(val) => Math.round(val).toLocaleString()}
               accent="zinc"
               sublabel="Executed sets"
+              info={{
+                title: 'Total Sets',
+                measures: 'Cumulative number of completed sets executed across all workouts.',
+                calculation: 'Total sets marked completed inside completed sessions across all load modes.',
+                period: 'All-time completed log history.',
+                excludes: 'Unfinished sets, incomplete sessions, and future-dated logs.'
+              }}
             />
             <StatCard
               label="Total Volume"
@@ -295,8 +338,22 @@ export const RecordsAndLifetimeSection: React.FC<RecordsAndLifetimeSectionProps>
               unit="kg"
               accent="zinc"
               sublabel="Cumulative external-load tonnage"
+              info={{
+                title: 'Total Volume',
+                measures: 'Cumulative external-load tonnage lifted across all completed workouts.',
+                calculation: 'Sum of weight × reps across all completed external-load sets.',
+                period: 'All-time completed log history.',
+                excludes: 'Incomplete sessions, future-dated logs, and bodyweight or assisted exercises without external tonnage.'
+              }}
             />
           </Grid>
+
+          <AchievementCard
+            title="Biggest Week Ever"
+            value={biggestWeek.volume > 0 ? `${formatCompactWeight(biggestWeek.volume)} kg` : '0 kg'}
+            subtitle={biggestWeek.weekStr}
+            icon={<Trophy size={18} />}
+          />
 
           {firstLogDate && (
             <div className={cn("pt-4 border-t flex items-center tabular-nums", GAP.sm, BORDER.subtle, TYPOGRAPHY.label, "text-zinc-400")}>

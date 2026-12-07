@@ -61,26 +61,44 @@ export const WeeklyTrainingTrends: React.FC<WeeklyTrainingTrendsProps> = ({
 
   const weeklyWeeks = weeklyTrends?.weeks ?? [];
 
-  const weeklyCategorySeriesKeys = useMemo(() => {
-    if (weeklyWeeks.length === 0) return [];
+  const { topCategoryKeys, weeklyCategorySeriesKeys } = useMemo(() => {
+    if (weeklyWeeks.length === 0) {
+      return { topCategoryKeys: [] as string[], weeklyCategorySeriesKeys: [] as string[] };
+    }
     const totals = new Map<string, number>();
     weeklyWeeks.forEach((week) => {
-      (week.categoryDistributionGroups || []).forEach((grp) => {
-        totals.set(grp.label, (totals.get(grp.label) || 0) + grp.volume);
-      });
+      const volMap = week.volumeByCategory;
+      if (volMap && Object.keys(volMap).length > 0) {
+        Object.entries(volMap).forEach(([cat, vol]) => {
+          if (typeof vol === 'number' && vol > 0) {
+            totals.set(cat, (totals.get(cat) || 0) + vol);
+          }
+        });
+      } else {
+        (week.categoryDistributionGroups || []).forEach((grp) => {
+          if (grp.volume > 0 && grp.label !== 'Other') {
+            totals.set(grp.label, (totals.get(grp.label) || 0) + grp.volume);
+          }
+        });
+      }
     });
     const ordered = Array.from(totals.entries())
       .filter(([, v]) => v > 0)
-      .sort((a, b) => {
-        if (a[0] === 'Other') return 1;
-        if (b[0] === 'Other') return -1;
-        return b[1] - a[1];
-      })
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .map(([name]) => name);
-    return ordered.slice(0, 5);
+
+    const topFour = ordered.slice(0, 4);
+    const hasOther = ordered.length > 4;
+    return {
+      topCategoryKeys: topFour,
+      weeklyCategorySeriesKeys: hasOther ? [...topFour, 'Other'] : topFour
+    };
   }, [weeklyWeeks]);
 
   const weeklyChartRows = useMemo(() => {
+    const topSet = new Set(topCategoryKeys);
+    const includesOther = weeklyCategorySeriesKeys.includes('Other');
+
     return weeklyWeeks.map((week) => {
       const row: Record<string, any> = {
         ...week,
@@ -91,13 +109,55 @@ export const WeeklyTrainingTrends: React.FC<WeeklyTrainingTrendsProps> = ({
             ? week.completedSessions
             : week.volume
       };
-      weeklyCategorySeriesKeys.forEach((key) => {
-        const match = (week.categoryDistributionGroups || []).find((g) => g.label === key);
-        row[`cat_${key}`] = match ? match.volume : 0;
-      });
+
+      const volMap = week.volumeByCategory;
+      const breakdownEntries: Array<{ label: string; volume: number }> = [];
+
+      if (volMap && Object.keys(volMap).length > 0) {
+        topCategoryKeys.forEach((key) => {
+          const val = Number((volMap as Record<string, number>)[key] || 0);
+          row[`cat_${key}`] = Math.round(val * 100) / 100;
+        });
+
+        let otherSum = 0;
+        Object.entries(volMap).forEach(([cat, rawVol]) => {
+          const vol = Number(rawVol || 0);
+          if (vol > 0) {
+            breakdownEntries.push({ label: cat, volume: Math.round(vol * 100) / 100 });
+            if (!topSet.has(cat)) {
+              otherSum += vol;
+            }
+          }
+        });
+
+        if (includesOther) {
+          row.cat_Other = Math.round(otherSum * 100) / 100;
+        }
+        breakdownEntries.sort((a, b) => b.volume - a.volume || a.label.localeCompare(b.label));
+      } else {
+        let otherSum = 0;
+        (week.categoryDistributionGroups || []).forEach((grp) => {
+          if (grp.volume > 0) {
+            breakdownEntries.push({ label: grp.label, volume: grp.volume });
+            if (topSet.has(grp.label)) {
+              row[`cat_${grp.label}`] = grp.volume;
+            } else {
+              otherSum += grp.volume;
+            }
+          }
+        });
+        topCategoryKeys.forEach((key) => {
+          if (row[`cat_${key}`] === undefined) row[`cat_${key}`] = 0;
+        });
+        if (includesOther) {
+          row.cat_Other = Math.round(otherSum * 100) / 100;
+        }
+      }
+
+      row.categoryBreakdown = breakdownEntries;
       return row;
     });
-  }, [weeklyWeeks, weeklyTrendMetric, weeklyCategorySeriesKeys]);
+  }, [weeklyWeeks, weeklyTrendMetric, topCategoryKeys, weeklyCategorySeriesKeys]);
 
   return (
     <Section
@@ -110,7 +170,7 @@ export const WeeklyTrainingTrends: React.FC<WeeklyTrainingTrendsProps> = ({
         <SegmentedControl<WeeklyTrendMetric>
           options={[
             { value: 'volume', label: 'Volume' },
-            { value: 'category', label: 'By Muscle' },
+            { value: 'category', label: 'By Muscle Vol.' },
             { value: 'sets', label: 'Sets' },
             { value: 'sessions', label: 'Sessions' }
           ]}
@@ -138,11 +198,15 @@ export const WeeklyTrainingTrends: React.FC<WeeklyTrainingTrendsProps> = ({
                 <YAxis
                   {...CHART_AXIS_PROPS}
                   width={48}
-                  tickFormatter={(v) =>
-                    weeklyTrendMetric === 'volume' || weeklyTrendMetric === 'category'
-                      ? `${Math.round(v / 1000)}k`
-                      : `${Math.round(v)}`
-                  }
+                  tickFormatter={(v) => {
+                    const num = Number(v) || 0;
+                    if (weeklyTrendMetric === 'volume' || weeklyTrendMetric === 'category') {
+                      if (num === 0) return '0';
+                      if (num < 1000) return `${Math.round(num)}kg`;
+                      return `${(num / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+                    }
+                    return `${Math.round(num)}`;
+                  }}
                 />
                 <Tooltip
                   isAnimationActive={false}
@@ -150,6 +214,9 @@ export const WeeklyTrainingTrends: React.FC<WeeklyTrainingTrendsProps> = ({
                   content={({ active, payload }) => {
                     if (active && payload && payload.length) {
                       const d = payload[0].payload;
+                      const breakdown = (d.categoryBreakdown && d.categoryBreakdown.length > 0)
+                        ? d.categoryBreakdown
+                        : (d.categoryDistributionGroups || []);
                       return (
                         <ChartTooltip>
                           <p className="text-zinc-300 font-bold">
@@ -160,7 +227,7 @@ export const WeeklyTrainingTrends: React.FC<WeeklyTrainingTrendsProps> = ({
                           </p>
                           {weeklyTrendMetric === 'category' ? (
                             <div className="space-y-0.5 pt-1">
-                              {(d.categoryDistributionGroups || []).map((grp: any) => (
+                              {breakdown.map((grp: any) => (
                                 <p key={grp.label} className={cn(TYPOGRAPHY.caption, "tabular-nums text-zinc-200")}>
                                   {grp.label}: {Math.round(grp.volume).toLocaleString()} kg
                                 </p>

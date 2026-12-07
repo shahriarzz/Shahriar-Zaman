@@ -575,7 +575,7 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     // Switch Weekly Training Trends metric selector cleanly (DeferredViewSection mounts on scroll)
     await scrollElementBelowStickyNav(page, 'h2', 'Weekly Training Trends');
     await expect(page.getByRole('heading', { name: 'Weekly Training Trends' })).toBeVisible();
-    await page.getByRole('button', { name: 'By Muscle', exact: true }).click();
+    await page.getByRole('button', { name: 'By Muscle Vol.', exact: true }).click();
     await page.getByRole('button', { name: 'Volume', exact: true }).first().click();
 
     await scrollElementBelowStickyNav(page, 'p', '02 · Training Distribution & Anatomical Load');
@@ -585,6 +585,10 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     await scrollElementBelowStickyNav(page, 'h2', 'Muscle Stimulus & Workload');
     await scrollElementBelowStickyNav(page, 'h3', 'Recent Workload Estimate');
     await assertZeroAxeViolations(page, 'AnalyticsView (Muscle Stimulus & Workload)');
+
+    await scrollElementBelowStickyNav(page, 'p', '03 · Records & Long-Term Progress');
+    await expect(page.getByRole('heading', { name: 'Estimated 1RM Progression' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Personal Bests' })).toBeVisible();
 
     await scrollElementBelowStickyNav(page, 'p', '04 · Training Patterns & Insights');
     await expect(page.getByText('04 · Training Patterns & Insights')).toBeVisible();

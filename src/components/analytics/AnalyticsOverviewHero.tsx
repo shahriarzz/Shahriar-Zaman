@@ -52,9 +52,9 @@ export const AnalyticsOverviewHero: React.FC<AnalyticsOverviewHeroProps> = ({
       .map(({ key, label }) => ({ key, label, ...c[key] }));
   }, [performanceScore]);
 
-  const scoreConfidenceLabel =
+  const scoreEvidenceLabel =
     performanceScore?.score !== null && performanceScore?.confidence
-      ? ` · ${performanceScore.confidence} confidence`
+      ? ` · Evidence: ${performanceScore.confidence === 'high' ? 'High' : performanceScore.confidence === 'medium' ? 'Medium' : 'Low'}`
       : '';
 
   return (
@@ -206,7 +206,7 @@ export const AnalyticsOverviewHero: React.FC<AnalyticsOverviewHeroProps> = ({
         value={performanceScore.score}
         sublabel={
           performanceScore.score !== null
-            ? `${performanceScore.status} · Rolling 28D${scoreConfidenceLabel}`
+            ? `${performanceScore.status} · Multi-window${scoreEvidenceLabel}`
             : typeof performanceScore.availableComponentsCount === 'number'
             ? `${performanceScore.availableComponentsCount}/4 core components ready`
             : 'Building baseline'
@@ -226,7 +226,7 @@ export const AnalyticsOverviewHero: React.FC<AnalyticsOverviewHeroProps> = ({
           period: performanceScore.evaluationWindow
             ? `Adherence/Completion/Strength: ${performanceScore.evaluationWindow.currentRange.start} to ${performanceScore.evaluationWindow.currentRange.end} (vs ${performanceScore.evaluationWindow.previousRange.start} to ${performanceScore.evaluationWindow.previousRange.end}). Volume Consistency: ${performanceScore.components?.volumeConsistency?.windowDescription || 'latest 4 fully elapsed Mon–Sun weeks'}.`
             : 'Rolling 28-day window vs prior 28-day window (Volume Consistency uses latest 4 fully elapsed Mon–Sun weeks).',
-          excludes: 'Incomplete sessions, future-dated logs, current partial week, and bodyweight-only weeks in external-tonnage regularity.',
+          excludes: 'Incomplete sessions, future-dated logs, current partial week, and completed weeks with no external tonnage in weekly volume regularity.',
           limitations: 'Custom internal training index based on your logged data — not an absolute strength or health grade.',
           details: scoreComponents.length > 0 ? (
             <div className="space-y-2.5">
@@ -269,13 +269,21 @@ export const AnalyticsOverviewHero: React.FC<AnalyticsOverviewHeroProps> = ({
                 })}
               </div>
               <p className={cn(TYPOGRAPHY.helperText)}>
+                Evidence tiers: High requires all 4 core components ready with ≥6 evaluated scheduled workouts, ≥20 eligible sets, ≥4 comparable strength exercises, and 4 eligible Mon–Sun weeks; Medium means all 4 core components met minimums but with fewer samples; Low means fewer than 4 core components are ready.
+              </p>
+              <p className={cn(TYPOGRAPHY.helperText)}>
                 Custom internal training index based on your logged data — not an absolute strength or health grade.
               </p>
             </div>
           ) : (
-            <p className={cn(TYPOGRAPHY.helperText)}>
-              Custom internal training index based on your logged data — not an absolute strength or health grade.
-            </p>
+            <div className="space-y-2">
+              <p className={cn(TYPOGRAPHY.helperText)}>
+                Evidence tiers: High requires all 4 core components ready with ≥6 evaluated scheduled workouts, ≥20 eligible sets, ≥4 comparable strength exercises, and 4 eligible Mon–Sun weeks; Medium means all 4 core components met minimums with smaller sample counts; Low means fewer than 4 core components are ready.
+              </p>
+              <p className={cn(TYPOGRAPHY.helperText)}>
+                Custom internal training index based on your logged data — not an absolute strength or health grade.
+              </p>
+            </div>
           )
         }}
       />

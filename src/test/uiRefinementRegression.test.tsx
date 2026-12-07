@@ -33,6 +33,7 @@ import {
   CHART_GRID_PROPS,
   CHART_AXIS_PROPS,
   SEMANTIC_COLORS,
+  SEMANTIC_PALETTE,
   DURATION,
   SPACING,
   GAP,
@@ -41,6 +42,8 @@ import {
 } from '../styles/tokens';
 import { WORKOUT_COLORS } from '../utils/fitnessHelpers';
 import { buildFitnessIndex } from '../utils/fitnessDerivedSelectors';
+import { selectMuscleBalanceForRange, selectMuscleWorkloadContext } from '../utils/muscleIntelligence';
+import { WeeklyTrainingTrends } from '../components/analytics/WeeklyTrainingTrends';
 import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
 import { INITIAL_WORKOUTS, INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
 import { Workout } from '../types/fitness';
@@ -155,6 +158,7 @@ function createAnalyticsFixture(overrides: {
   };
 } = {}) {
   const idx = buildFitnessIndex({});
+  const workloadContext = selectMuscleWorkloadContext(idx, '2026-10-26');
   return {
     coreWorkoutByCycleDayMap: new Map(),
     priorityExercises: [{ id: 'ex-bench', name: 'Barbell Bench Press', target: 'Chest' }],
@@ -201,6 +205,10 @@ function createAnalyticsFixture(overrides: {
     },
     muscleChartData: overrides.muscleChartData ?? [],
     workoutPieData: overrides.workoutPieData ?? [],
+    muscleBalanceRange: { startDate: '2026-09-27', endDate: '2026-10-26', label: 'Last 30 Days' },
+    muscleBalance: selectMuscleBalanceForRange(idx, '2026-09-27', '2026-10-26'),
+    muscleRecovery: workloadContext.residual14d,
+    muscleWorkloadContext: workloadContext,
     insightsList: ['Consistent progression.'],
     unifiedInsights: [{ id: 'fixture-insight-1', priority: 1, summary: 'Consistent progression.', badgeColor: 'zinc' }],
     getCycleDayForDate: () => 1,
@@ -1021,11 +1029,17 @@ describe('Targeted UI Refinement Regression Suite', () => {
       expect(container.textContent).toContain('Daily completed external-load tonnage by date (kg).');
 
       // Training Cadence now lives under 04 · Training Patterns & Insights (after section 03)
-      const analyticsText = container.textContent || '';
-      expect(analyticsText.indexOf('04 · Training Patterns & Insights')).toBeGreaterThan(-1);
-      expect(analyticsText.indexOf('Training Cadence')).toBeGreaterThan(
-        analyticsText.indexOf('04 · Training Patterns & Insights')
+      const chapter4El = Array.from(container.querySelectorAll('p, h2, h3')).find(
+        (el) => el.textContent?.trim() === '04 · Training Patterns & Insights'
       );
+      const trainingCadenceHeading = Array.from(container.querySelectorAll('h2, h3')).find(
+        (el) => el.textContent?.trim() === 'Training Cadence'
+      );
+      expect(chapter4El).toBeTruthy();
+      expect(trainingCadenceHeading).toBeTruthy();
+      expect(
+        Boolean(chapter4El!.compareDocumentPosition(trainingCadenceHeading!) & Node.DOCUMENT_POSITION_FOLLOWING)
+      ).toBe(true);
 
       const heatmapCell = container.querySelector('[role="region"][aria-label*="Monthly volume intensity heatmap"] [aria-label*="2026-10-01"]');
       expect(heatmapCell).toBeTruthy();
@@ -1942,7 +1956,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
                 weight: 0.2,
                 sampleCount: 4,
                 minimumSampleCount: 3,
-                windowType: 'current_window',
+                windowType: 'calendar_weeks',
                 dateRange: { start: '2026-09-28', end: '2026-10-25' },
                 windowDescription: '4 elapsed Mon–Sun weeks (2026-09-28 to 2026-10-25)',
               },
@@ -2023,7 +2037,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
       });
       expect(document.body.textContent).toContain('4 elapsed Mon–Sun weeks (2026-09-28 to 2026-10-25)');
       expect(document.body.textContent).toContain('View Performance Insights');
-      expect(document.body.innerHTML).toContain('bg-indigo-500/15');
+      expect(document.body.innerHTML).toContain(SEMANTIC_PALETTE.indigo.bgSubtle);
       const closeBtn = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Close') as HTMLButtonElement;
       act(() => {
         closeBtn.click();
@@ -2068,6 +2082,287 @@ describe('Targeted UI Refinement Regression Suite', () => {
       // MovementPatternBalance shows explicit unclassified count beside coverage badge even while collapsed
       expect(container.textContent).toContain('Pattern coverage: 70% (7/10 sets)');
       expect(container.textContent).toContain('3 unclassified');
+    });
+
+    it('enforces chapter order 01->04 with Estimated 1RM in Chapter 03, Performance Score Multi-window evidence labels, all-category legend, badgeColor dots, View All record toggles, and presentational MuscleStimulusSummary', () => {
+      const mockFitness = createMockFitnessContext();
+      vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue({
+        trainingStreak: { currentStreak: 4, longestStreak: 6 },
+        adherenceInsight: { percent: 88, completedScheduled: 8, evaluatedScheduledWorkouts: 9, pendingScheduledWorkouts: 0 },
+        performanceScore: {
+          score: 84,
+          status: 'Custom Index',
+          confidence: 'medium',
+          availableComponentsCount: 4,
+          availableWeightSum: 1,
+          evaluationWindow: {
+            currentRange: { start: '2026-09-29', end: '2026-10-26' },
+            previousRange: { start: '2026-09-01', end: '2026-09-28' },
+          },
+          components: {
+            adherence: { available: true, score: 88, baseWeight: 0.3, weight: 0.3, sampleCount: 9, minimumSampleCount: 4, windowType: 'current_window', windowDescription: 'Rolling 28D' },
+            completion: { available: true, score: 95, baseWeight: 0.15, weight: 0.15, sampleCount: 20, minimumSampleCount: 10, windowType: 'current_window', windowDescription: 'Rolling 28D' },
+            strengthProgression: { available: true, score: 75, baseWeight: 0.35, weight: 0.35, sampleCount: 4, minimumSampleCount: 3, windowType: 'previous_window', windowDescription: 'vs Prior 28D' },
+            volumeConsistency: {
+              available: true,
+              score: 80,
+              baseWeight: 0.2,
+              weight: 0.2,
+              sampleCount: 4,
+              minimumSampleCount: 3,
+              windowType: 'calendar_weeks',
+              dateRange: { start: '2026-09-28', end: '2026-10-25' },
+              windowDescription: '4 elapsed Mon–Sun weeks (2026-09-28 to 2026-10-25)',
+            },
+          },
+        },
+        currentDate: new Date('2026-10-26T12:00:00Z'),
+        todayStr: '2026-10-26',
+        index: buildFitnessIndex({}),
+      } as any);
+
+      const fixture = createAnalyticsFixture({
+        workoutPieData: [
+          { name: 'PUSH', value: 4, color: WORKOUT_COLORS.push, type: 'push' },
+          { name: 'PULL', value: 3, color: WORKOUT_COLORS.pull, type: 'pull' },
+          { name: 'LOWER', value: 2, color: WORKOUT_COLORS.lower, type: 'lower' },
+          { name: 'HYBRID', value: 2, color: WORKOUT_COLORS.hybrid, type: 'hybrid' },
+          { name: 'CUSTOM', value: 1, color: WORKOUT_COLORS.custom, type: 'custom' },
+          { name: 'UNRESOLVED', value: 1, color: SEMANTIC_COLORS.zinc, type: 'unresolved' },
+        ],
+      });
+      fixture.aggregated.workoutTypeDistribution = { push: 4, pull: 3, lower: 2, hybrid: 2, custom: 1, unresolved: 1 };
+      fixture.aggregated.mostFrequentExercises = [
+        { name: 'Weighted Bench Press', count: 5, volume: 4200 },
+        { name: 'Pull-Ups', count: 4, volume: 0 },
+      ];
+      fixture.exerciseProgressions = Array.from({ length: 8 }, (_, idx) => ({
+        exerciseDefinitionId: `ex-comp-${idx + 1}`,
+        exerciseName: `Weighted Lift ${idx + 1}`,
+        previousBestE1RM: 100 + idx,
+        currentBestE1RM: 105 + idx,
+        previousSamples: 2,
+        currentSamples: 2,
+        percentChange: 5,
+        status: 'improving',
+      }));
+      fixture.nonExternalProgressions = Array.from({ length: 8 }, (_, idx) => ({
+        exerciseDefinitionId: `ex-bw-${idx + 1}`,
+        exerciseName: `Bodyweight Move ${idx + 1}`,
+        loadMode: 'bodyweight',
+        points: [{ date: '2026-10-01', bestValue: 10, reps: 10, detail: '10 reps' }, { date: '2026-10-20', bestValue: 12, reps: 12, detail: '12 reps' }],
+        latestDetail: '12 reps',
+        progressDeltaLabel: '+2 reps',
+        improved: true,
+      }));
+      fixture.unifiedInsights = [
+        { id: 'u1', priority: 1, summary: 'Amber warning insight', badgeColor: 'amber', badgeLabel: 'Warn' },
+        { id: 'u2', priority: 2, summary: 'Red alert insight', badgeColor: 'red', badgeLabel: 'Alert' },
+        { id: 'u3', priority: 3, summary: 'Neutral observation', badgeColor: 'zinc', badgeLabel: 'Note' },
+      ];
+
+      vi.spyOn(useAnalyticsDataModule, 'useAnalyticsData').mockReturnValue(fixture);
+
+      act(() => {
+        root.render(
+          <FitnessContext.Provider value={mockFitness}>
+            <AnalyticsView />
+          </FitnessContext.Provider>
+        );
+      });
+
+      // 1. Strict chapter ordering 01 -> 02 -> 03 -> Estimated 1RM Progression -> Personal Bests -> 04
+      const orderTargets = [
+        '01 · Training Activity & Consistency',
+        '02 · Training Distribution & Anatomical Load',
+        '03 · Records & Long-Term Progress',
+        'Estimated 1RM Progression',
+        'Personal Bests',
+        '04 · Training Patterns & Insights',
+      ];
+      const orderEls = orderTargets.map((label) =>
+        Array.from(container.querySelectorAll('p, h2, h3')).find((el) => el.textContent?.trim() === label)
+      );
+      orderEls.forEach((el, idx) => {
+        expect(el, `Missing section "${orderTargets[idx]}"`).toBeTruthy();
+        if (idx > 0) {
+          expect(
+            Boolean(orderEls[idx - 1]!.compareDocumentPosition(el!) & Node.DOCUMENT_POSITION_FOLLOWING),
+            `Expected "${orderTargets[idx]}" after "${orderTargets[idx - 1]}"`
+          ).toBe(true);
+        }
+      });
+
+      // 2. Performance Score card sublabel uses Multi-window + Evidence tier (no Rolling 28D or confidence on card)
+      const perfCard = Array.from(container.querySelectorAll('span'))
+        .find((el) => el.textContent?.trim() === 'Performance Score')!
+        .closest('[class*="rounded"]') as HTMLElement;
+      expect(perfCard.textContent).toContain('Custom Index · Multi-window');
+      expect(perfCard.textContent).toContain('Evidence: Medium');
+      expect(perfCard.textContent).not.toContain('Rolling 28D');
+      expect(perfCard.textContent).not.toContain('confidence');
+
+      const explainPerfBtn = perfCard.querySelector('button[aria-label="Explain Performance Score"]') as HTMLButtonElement;
+      act(() => {
+        explainPerfBtn.click();
+      });
+      const perfDialog = document.body.querySelector('[role="dialog"]') as HTMLElement;
+      expect(perfDialog.textContent).toContain('Evidence tiers:');
+      expect(perfDialog.textContent).toContain('completed weeks with no external tonnage');
+      act(() => {
+        (Array.from(perfDialog.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Close') as HTMLButtonElement).click();
+      });
+
+      // 3. Lifetime Summary has info buttons on all 4 StatCards
+      ['Total Workouts', 'Hours Trained', 'Total Sets', 'Total Volume'].forEach((label) => {
+        expect(container.querySelector(`button[aria-label="Explain ${label}"]`), `Missing info button for ${label}`).toBeTruthy();
+      });
+
+      // 4. Most Frequent Exercises does not display misleading 0.0k kg external tonnage
+      const freqHeader = Array.from(container.querySelectorAll('span')).find((s) => s.textContent?.trim() === 'Most Frequent Exercises');
+      const freqCard = freqHeader!.closest('.space-y-3') as HTMLElement;
+      expect(freqCard.textContent).toContain('Pull-Ups');
+      expect(freqCard.textContent).toContain('4 sessions logged');
+      expect(freqCard.textContent).not.toContain('0.0k kg');
+
+      // 5. Performance Insights dots match badgeColor & Session Type Distribution legend shows all 6 categories
+      const insightItems = Array.from(container.querySelectorAll('ul li'));
+      expect(insightItems[0].querySelector('span.rounded-full')?.className).toContain(SEMANTIC_PALETTE.amber.bg);
+      expect(insightItems[1].querySelector('span.rounded-full')?.className).toContain(SEMANTIC_PALETTE.red.bg);
+      expect(insightItems[2].querySelector('span.rounded-full')?.className).toContain(SEMANTIC_PALETTE.zinc.bg);
+      expect(container.textContent).toContain('CUSTOM (1)');
+      expect(container.textContent).toContain('UNRESOLVED (1)');
+
+      // 6. Prior Equal Window Comparisons & nonExternalProgressions collapse to Top 6 and expand with View All (8)
+      act(() => {
+        (Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('Show Comparisons (8)')) as HTMLButtonElement).click();
+      });
+      expect(container.textContent).toContain('Weighted Lift 6');
+      expect(container.textContent).not.toContain('Weighted Lift 7');
+      const e1rmViewAllBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'View All (8)') as HTMLButtonElement;
+      act(() => {
+        e1rmViewAllBtn.click();
+      });
+      expect(container.textContent).toContain('Weighted Lift 8');
+
+      act(() => {
+        (Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('Show Details (8)')) as HTMLButtonElement).click();
+      });
+      expect(container.textContent).toContain('Bodyweight Move 6');
+      expect(container.textContent).not.toContain('Bodyweight Move 7');
+      const bwSection = Array.from(container.querySelectorAll('span')).find((s) =>
+        s.textContent?.includes('Bodyweight, Added-Load & Assistance Progression')
+      )!.parentElement!;
+      const bwViewAllBtn = bwSection.querySelector('button') as HTMLButtonElement;
+      act(() => {
+        bwViewAllBtn.click();
+      });
+      expect(container.textContent).toContain('Bodyweight Move 8');
+
+      // 7. MuscleStimulusSummary stays purely presentational (no selector/context hooks)
+      const mSummarySrc = fs.readFileSync(path.join(rootDir, 'src/components/analytics/MuscleStimulusSummary.tsx'), 'utf8');
+      expect(mSummarySrc).not.toContain('useFitnessDerivedData');
+      expect(mSummarySrc).not.toContain('selectMuscle');
+    });
+
+    it('WeeklyTrainingTrends preserves lossless category tonnage for small weekly categories, uses By Muscle Vol., and avoids 0k sub-1000 tick formatting', () => {
+      let currentMetric: 'volume' | 'category' | 'sets' | 'sessions' = 'category';
+      const weeklyTrendsFixture = {
+        timeRange: '30d' as const,
+        rangeStart: '2026-10-05',
+        rangeEnd: '2026-10-18',
+        completeWeeksCount: 2,
+        partialWeeksCount: 0,
+        weeks: [
+          {
+            weekStartDate: '2026-10-05',
+            weekEndDate: '2026-10-11',
+            label: 'Oct 05',
+            status: 'complete' as const,
+            volume: 2000,
+            completedSets: 12,
+            completedSessions: 2,
+            activeDays: 2,
+            volumeByCategory: {
+              Chest: 1000,
+              Back: 500,
+              Quads: 300,
+              Shoulders: 200,
+              Biceps: 0,
+              Triceps: 0,
+              Hamstrings: 0,
+              Glutes: 0,
+              Calves: 0,
+              Core: 0,
+              Forearms: 0,
+              Uncategorized: 0,
+            } as any,
+            setsByCategory: {} as any,
+            categoryDistributionGroups: [],
+            wseByMuscle: {} as any,
+            totalWSE: 10,
+            attributionCoverage: { curatedSets: 12, inferredSets: 0, unclassifiedSets: 0, totalEligibleSets: 12, coveragePercent: 100 },
+            volumeWoWPct: null,
+            volumeWoWDelta: null,
+            setsWoWDelta: null,
+            sessionsWoWDelta: null,
+          },
+          {
+            weekStartDate: '2026-10-12',
+            weekEndDate: '2026-10-18',
+            label: 'Oct 12',
+            status: 'complete' as const,
+            volume: 700,
+            completedSets: 6,
+            completedSessions: 1,
+            activeDays: 1,
+            volumeByCategory: {
+              Chest: 0,
+              Back: 0,
+              Quads: 0,
+              Shoulders: 0,
+              Biceps: 450,
+              Triceps: 250,
+              Hamstrings: 0,
+              Glutes: 0,
+              Calves: 0,
+              Core: 0,
+              Forearms: 0,
+              Uncategorized: 0,
+            } as any,
+            setsByCategory: {} as any,
+            categoryDistributionGroups: [],
+            wseByMuscle: {} as any,
+            totalWSE: 6,
+            attributionCoverage: { curatedSets: 6, inferredSets: 0, unclassifiedSets: 0, totalEligibleSets: 6, coveragePercent: 100 },
+            volumeWoWPct: -65,
+            volumeWoWDelta: -1300,
+            setsWoWDelta: -6,
+            sessionsWoWDelta: -1,
+          },
+        ],
+      };
+
+      act(() => {
+        root.render(
+          <WeeklyTrainingTrends
+            weeklyTrends={weeklyTrendsFixture}
+            weeklyTrendMetric={currentMetric}
+            onChangeWeeklyTrendMetric={(m) => { currentMetric = m; }}
+            periodComparison={null}
+          />
+        );
+      });
+
+      expect(container.textContent).toContain('By Muscle Vol.');
+      expect(container.textContent).toContain('Other');
+      // Sub-1000kg Y-axis ticks should format as kg/0 rather than 0k
+      const yAxisTicks = Array.from(container.querySelectorAll('.recharts-yAxis .recharts-cartesian-axis-tick-value')).map(
+        (n) => n.textContent || ''
+      );
+      expect(yAxisTicks.some((t) => t === '0k')).toBe(false);
+      // Week 2 (700kg across Biceps+Triceps, both outside global top 4) still renders stacked bar geometry
+      expect(container.querySelectorAll('.recharts-bar-rectangle path').length).toBeGreaterThan(0);
     });
   });
 });

@@ -19,7 +19,8 @@ import {
   RADIUS,
   GAP,
   TYPOGRAPHY,
-  CHART_THEME
+  CHART_THEME,
+  SEMANTIC_PALETTE
 } from '../ui';
 
 export interface WorkoutPieSlice {
@@ -44,11 +45,7 @@ export const PerformanceInsights: React.FC<PerformanceInsightsProps> = ({
   const visibleInsights = showAllInsights ? unifiedInsights : unifiedInsights.slice(0, 3);
 
   return (
-    <>
-      <div className={cn("pt-2 border-t", BORDER.subtle)}>
-        <p className={cn(TYPOGRAPHY.eyebrow, "text-zinc-400")}>04 · Training Patterns & Insights</p>
-      </div>
-      <Grid cols={1} colsLg={3} gap="lg">
+    <Grid cols={1} colsLg={3} gap="lg">
       {/* Performance Insights as one unified deduplicated, priority-sorted list */}
       <Section
         eyebrow="Evidence-Backed Findings"
@@ -83,7 +80,13 @@ export const PerformanceInsights: React.FC<PerformanceInsightsProps> = ({
               >
                 <div className="min-w-0 space-y-1 flex-1">
                   <div className="flex items-start gap-2">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 mt-1.5 shrink-0" aria-hidden="true" />
+                    <span
+                      className={cn(
+                        "w-2 h-2 rounded-full mt-1.5 shrink-0",
+                        (item.badgeColor && SEMANTIC_PALETTE[item.badgeColor]?.bg) || SEMANTIC_PALETTE.zinc.bg
+                      )}
+                      aria-hidden="true"
+                    />
                     <div className="min-w-0">
                       {item.title && (
                         <p className="text-xs font-bold text-zinc-200">{item.title}</p>
@@ -174,10 +177,10 @@ export const PerformanceInsights: React.FC<PerformanceInsightsProps> = ({
           </div>
         )}
 
-        {/* Compact Session Type Legend (Top 5) */}
+        {/* Full Session Type Legend matching all plotted categories */}
         <div className="space-y-2 pt-3 border-t border-zinc-800/50">
           <div className={cn("flex flex-wrap", GAP.sm)}>
-            {workoutPieData.slice(0, 5).map((p, idx) => {
+            {workoutPieData.map((p, idx) => {
               const isKnownWorkoutType = p.type in WORKOUT_COLORS;
               return (
                 <Badge
@@ -197,7 +200,6 @@ export const PerformanceInsights: React.FC<PerformanceInsightsProps> = ({
           )}
         </div>
       </Section>
-      </Grid>
-    </>
+    </Grid>
   );
 };

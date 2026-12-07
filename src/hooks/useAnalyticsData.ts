@@ -19,7 +19,10 @@ import {
   selectEvidenceProgressFindings,
   selectUnifiedPerformanceInsights
 } from '../utils/trainingIntelligence';
-import { selectMuscleWorkloadContext } from '../utils/muscleIntelligence';
+import {
+  selectMuscleBalanceForRange,
+  selectMuscleWorkloadContext
+} from '../utils/muscleIntelligence';
 import { MUSCLE_CATEGORIES } from '../utils/exerciseResolver';
 import { resolveLocalCalendarDate } from '../utils/fitnessCalculations';
 import { WORKOUT_COLORS } from '../utils/fitnessHelpers';
@@ -209,9 +212,31 @@ export function useAnalyticsData({
     );
   }, [index, baseAggregated.currentRange, timeRange, validCurrentDate]);
 
+  const muscleBalanceRange = useMemo(() => {
+    const label =
+      timeRange === '7d'
+        ? 'Last 7 Days'
+        : timeRange === '30d'
+        ? 'Last 30 Days'
+        : timeRange === '90d'
+        ? 'Last 90 Days'
+        : 'All Time';
+    return {
+      startDate: activeWindowStartDate,
+      endDate: validTodayStr,
+      label
+    };
+  }, [timeRange, activeWindowStartDate, validTodayStr]);
+
+  const muscleBalance = useMemo(() => {
+    return selectMuscleBalanceForRange(index, muscleBalanceRange.startDate, muscleBalanceRange.endDate);
+  }, [index, muscleBalanceRange.startDate, muscleBalanceRange.endDate]);
+
   const muscleWorkloadContext = useMemo(() => {
     return selectMuscleWorkloadContext(index, validCurrentDate);
   }, [index, validCurrentDate]);
+
+  const muscleRecovery = muscleWorkloadContext.residual14d;
 
   const longitudinalAlerts = useMemo(() => {
     return selectLongitudinalBalanceAlerts({
@@ -275,6 +300,9 @@ export function useAnalyticsData({
     exerciseProgressions,
     repBandPRs,
     nonExternalProgressions,
+    muscleBalanceRange,
+    muscleBalance,
+    muscleRecovery,
     muscleWorkloadContext,
     longitudinalAlerts,
     evidenceFindings,

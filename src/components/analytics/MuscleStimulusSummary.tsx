@@ -1,10 +1,9 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState } from 'react';
 import { ChevronDown, ChevronUp, Activity, Layers, Info } from 'lucide-react';
-import { useFitnessDerivedData } from '../../hooks/useFitnessDerivedData';
 import {
-  selectMuscleBalanceForRange,
-  selectMuscleRecovery,
-  selectMuscleWorkloadContext,
+  MuscleBalanceResult,
+  MuscleRecoveryResult,
+  MuscleWorkloadContextResult,
   MuscleGroupBalance
 } from '../../utils/muscleIntelligence';
 import { haptics } from '../../utils/haptics';
@@ -21,38 +20,64 @@ import {
   CONTROL_HEIGHT
 } from '../ui';
 
+const EMPTY_COVERAGE = {
+  curatedSets: 0,
+  inferredSets: 0,
+  unclassifiedSets: 0,
+  totalEligibleSets: 0,
+  coveragePercent: null
+};
+
+const EMPTY_BALANCE: MuscleBalanceResult = {
+  groups: [],
+  allGroups: [],
+  totalAttributedWSE: 0,
+  coverage: EMPTY_COVERAGE
+};
+
+const EMPTY_RECOVERY: MuscleRecoveryResult = {
+  items: [],
+  referenceDate: '',
+  windowStartDate: '',
+  windowEndDate: '',
+  maxResidualStimulus: 0
+};
+
+const EMPTY_WORKLOAD_WINDOW = {
+  days: 7 as 7 | 14 | 28,
+  currentRange: { start: '', end: '' },
+  previousRange: { start: '', end: '' },
+  current: EMPTY_BALANCE,
+  previous: EMPTY_BALANCE,
+  changePct: null,
+  deltaWSE: 0,
+  comparisonStatus: 'no_wse_recorded' as const
+};
+
+const EMPTY_WORKLOAD_CONTEXT: MuscleWorkloadContextResult = {
+  referenceDate: '',
+  window7d: { ...EMPTY_WORKLOAD_WINDOW, days: 7 },
+  window14d: { ...EMPTY_WORKLOAD_WINDOW, days: 14 },
+  window28d: { ...EMPTY_WORKLOAD_WINDOW, days: 28 },
+  residual14d: EMPTY_RECOVERY
+};
+
 export interface MuscleStimulusSummaryProps {
-  startDate: string;
-  endDate: string;
+  balanceResult?: MuscleBalanceResult;
+  recoveryResult?: MuscleRecoveryResult;
+  workloadContext?: MuscleWorkloadContextResult;
   timeRangeLabel?: string;
-  referenceDate: Date | string;
 }
 
 export const MuscleStimulusSummary: React.FC<MuscleStimulusSummaryProps> = ({
-  startDate,
-  endDate,
-  timeRangeLabel = 'Selected Period',
-  referenceDate
+  balanceResult = EMPTY_BALANCE,
+  recoveryResult = EMPTY_RECOVERY,
+  workloadContext = EMPTY_WORKLOAD_CONTEXT,
+  timeRangeLabel = 'Selected Period'
 }) => {
-  const { index } = useFitnessDerivedData();
   const [showAllGroups, setShowAllGroups] = useState<boolean>(false);
   const [showAllResidual, setShowAllResidual] = useState<boolean>(false);
   const [showMethodDetails, setShowMethodDetails] = useState<boolean>(false);
-
-  // Compute Muscle Balance for the active time window
-  const balanceResult = useMemo(() => {
-    return selectMuscleBalanceForRange(index, startDate, endDate);
-  }, [index, startDate, endDate]);
-
-  // Compute 14-day residual WSE workload from mandatory referenceDate
-  const recoveryResult = useMemo(() => {
-    return selectMuscleRecovery(index, referenceDate);
-  }, [index, referenceDate]);
-
-  // Compute separate 7d/14d/28d raw completed WSE workload context (D5)
-  const workloadContext = useMemo(() => {
-    return selectMuscleWorkloadContext(index, referenceDate);
-  }, [index, referenceDate]);
 
   const { allGroups, totalAttributedWSE, coverage } = balanceResult;
   const visibleGroups: MuscleGroupBalance[] = showAllGroups ? allGroups : allGroups.slice(0, 6);

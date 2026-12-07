@@ -10,6 +10,7 @@ import { FitnessContext, FitnessContextType } from '../context/FitnessContext';
 import { FitnessDerivedProvider } from '../context/FitnessDerivedContext';
 import { INITIAL_WORKOUTS, INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
 import { buildFitnessIndex } from '../utils/fitnessDerivedSelectors';
+import { selectMuscleBalanceForRange, selectMuscleWorkloadContext } from '../utils/muscleIntelligence';
 import * as useAnalyticsDataModule from '../hooks/useAnalyticsData';
 import * as useFitnessDerivedDataModule from '../hooks/useFitnessDerivedData';
 import { useCalendarGrid } from '../hooks/useCalendarGrid';
@@ -110,8 +111,10 @@ function createMockAggregatedData(overrides: Partial<any> = {}) {
 }
 
 function createMockAnalyticsReturn(aggregatedOverrides: Partial<any> = {}, extraOverrides: Partial<any> = {}) {
+  const index = buildFitnessIndex({});
+  const workloadContext = selectMuscleWorkloadContext(index, '2026-10-26');
   return {
-    index: buildFitnessIndex({}),
+    index,
     workoutMap: new Map(),
     coreWorkoutByCycleDayMap: new Map(),
     priorityExercises: [{ id: 'ex-bench', name: 'Barbell Bench Press', target: 'Chest' }] as any,
@@ -126,6 +129,10 @@ function createMockAnalyticsReturn(aggregatedOverrides: Partial<any> = {}, extra
     } as any,
     muscleChartData: [],
     workoutPieData: [],
+    muscleBalanceRange: { startDate: '2026-09-27', endDate: '2026-10-26', label: 'Last 30 Days' },
+    muscleBalance: selectMuscleBalanceForRange(index, '2026-09-27', '2026-10-26'),
+    muscleRecovery: workloadContext.residual14d,
+    muscleWorkloadContext: workloadContext,
     insightsList: ['Great training cadence.'],
     unifiedInsights: [{ id: 'mock-1', priority: 1, summary: 'Great training cadence.', badgeColor: 'zinc' }],
     getCycleDayForDate: () => 1,
@@ -303,8 +310,8 @@ describe('Tab Scroll Reset & Analytics Stat Grid Regression Suite', () => {
     });
   });
 
-  describe('2. Mobile 2-Column Summary Grid: Average Session Length & Biggest Week Ever', () => {
-    it('configures Average Session Length and Biggest Week Ever in a 2-column grid at mobile breakpoint', () => {
+  describe('2. Domain Metric Placement: Average Session Length (Training Cadence) & Biggest Week Ever (Lifetime Summary)', () => {
+    it('places Average Session Length in Training Cadence and Biggest Week Ever in Lifetime Summary while keeping them out of Estimated 1RM Progression', () => {
       const mockFitness = createMockFitnessContext();
 
       vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue(
@@ -326,39 +333,34 @@ describe('Tab Scroll Reset & Analytics Stat Grid Regression Suite', () => {
         );
       });
 
-      // Find the card for "Average Session Length"
-      const avgLenLabel = Array.from(container.querySelectorAll('span')).find(
-        el => el.textContent?.trim() === 'Average Session Length'
-      );
-      expect(avgLenLabel).toBeTruthy();
+      const e1rmSection = Array.from(container.querySelectorAll('h2, h3'))
+        .find((el) => el.textContent?.trim() === 'Estimated 1RM Progression')
+        ?.closest('.rounded-2xl') as HTMLElement;
+      const cadenceSection = Array.from(container.querySelectorAll('h2, h3'))
+        .find((el) => el.textContent?.trim() === 'Training Cadence')
+        ?.closest('.rounded-2xl') as HTMLElement;
+      const lifetimeSection = Array.from(container.querySelectorAll('h2, h3'))
+        .find((el) => el.textContent?.trim() === 'Lifetime Summary')
+        ?.closest('.rounded-2xl') as HTMLElement;
 
-      // Find the card for "Biggest Week Ever"
-      const biggestWeekLabel = Array.from(container.querySelectorAll('span')).find(
-        el => el.textContent?.trim() === 'Biggest Week Ever'
-      );
-      expect(biggestWeekLabel).toBeTruthy();
+      expect(e1rmSection).toBeTruthy();
+      expect(cadenceSection).toBeTruthy();
+      expect(lifetimeSection).toBeTruthy();
 
-      // Both cards must share the same parent Grid container
-      const avgCard = avgLenLabel!.closest('[class*="rounded"]');
-      const biggestWeekCard = biggestWeekLabel!.closest('[class*="rounded"]');
-      expect(avgCard).toBeTruthy();
-      expect(biggestWeekCard).toBeTruthy();
+      expect(e1rmSection.textContent).not.toContain('Average Session Length');
+      expect(e1rmSection.textContent).not.toContain('Biggest Week Ever');
 
-      // Assert via structural grid container rather than brittle single-level parentElement
-      const gridContainer = avgCard!.closest('.grid');
-      expect(gridContainer).toBeTruthy();
-      expect(gridContainer).toBe(biggestWeekCard!.closest('.grid'));
+      // Average Session Length renders inside Training Cadence with selected-range scope and info dialog trigger
+      expect(cadenceSection.textContent).toContain('Average Session Length');
+      expect(cadenceSection.textContent).toContain('52');
+      expect(cadenceSection.textContent).toContain('min');
+      expect(cadenceSection.textContent).toContain('Selected range (30D)');
+      expect(cadenceSection.querySelector('button[aria-label="Explain Average Session Length"]')).toBeTruthy();
 
-      // Verify the grid container uses grid-cols-2 at mobile and desktop (cols={2} without colsMd restriction)
-      expect(gridContainer!.classList.contains('grid-cols-2')).toBe(true);
-      expect(gridContainer!.classList.contains('grid-cols-1')).toBe(false);
-      expect(gridContainer!.classList.contains('md:grid-cols-2')).toBe(false);
-
-      // Verify values rendered
-      expect(container.textContent).toContain('52');
-      expect(container.textContent).toContain('min');
-      expect(container.textContent).toContain('18.5k kg');
-      expect(container.textContent).toContain('Week 41 (Oct 2026)');
+      // Biggest Week Ever renders inside Lifetime Summary
+      expect(lifetimeSection.textContent).toContain('Biggest Week Ever');
+      expect(lifetimeSection.textContent).toContain('18.5k kg');
+      expect(lifetimeSection.textContent).toContain('Week 41 (Oct 2026)');
     });
   });
 
@@ -614,7 +616,7 @@ describe('Tab Scroll Reset & Analytics Stat Grid Regression Suite', () => {
   });
 
   describe('5. Analytics Hierarchy Ordering, Non-Stagger Entrances & Non-Glow Heatmap Contract', () => {
-    it('places Estimated 1RM Progression before Monthly Intensity Heatmap and omits decorative entrance staggers and heatmap glow', () => {
+    it('places Monthly Intensity Heatmap (Chapter 01) before Estimated 1RM Progression (Chapter 03) and omits decorative entrance staggers and heatmap glow', () => {
       const mockFitness = createMockFitnessContext();
 
       vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue(
@@ -639,11 +641,18 @@ describe('Tab Scroll Reset & Analytics Stat Grid Regression Suite', () => {
       const headings = Array.from(container.querySelectorAll('h2, h3'));
       const oneRmHeading = headings.find((el) => el.textContent?.includes('Estimated 1RM Progression'));
       const heatmapHeading = headings.find((el) => el.textContent?.includes('Monthly Intensity Heatmap'));
+      const chapterThreeHeading = Array.from(container.querySelectorAll('p')).find((el) =>
+        el.textContent?.includes('03 · Records & Long-Term Progress')
+      );
 
       expect(oneRmHeading).toBeTruthy();
       expect(heatmapHeading).toBeTruthy();
+      expect(chapterThreeHeading).toBeTruthy();
       expect(
-        Boolean(oneRmHeading!.compareDocumentPosition(heatmapHeading!) & Node.DOCUMENT_POSITION_FOLLOWING)
+        Boolean(heatmapHeading!.compareDocumentPosition(oneRmHeading!) & Node.DOCUMENT_POSITION_FOLLOWING)
+      ).toBe(true);
+      expect(
+        Boolean(chapterThreeHeading!.compareDocumentPosition(oneRmHeading!) & Node.DOCUMENT_POSITION_FOLLOWING)
       ).toBe(true);
 
       // Heatmap legend swatches use RADIUS.badge (rounded-lg), not rounded-xl

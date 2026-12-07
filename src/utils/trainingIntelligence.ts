@@ -135,7 +135,7 @@ export interface PerformanceScoreComponent {
   sampleCount: number;
   minimumSampleCount: number;
   availabilityReason: string;
-  windowType: 'current_window' | 'previous_window' | 'lifetime_baseline';
+  windowType: 'current_window' | 'previous_window' | 'lifetime_baseline' | 'calendar_weeks';
   windowDescription: string;
   dateRange?: DateRange;
 }
@@ -836,7 +836,7 @@ export function calculatePerformanceScore({
     weekStartStr: string;
     weekEndStr: string;
     volume: number;
-    isBodyweightOnly: boolean;
+    isZeroExternalCompletedWeek: boolean;
   }[] = [];
 
   for (let i = 5; i >= 0; i--) {
@@ -864,13 +864,13 @@ export function calculatePerformanceScore({
       weekStartStr: wStartStr,
       weekEndStr: wEndStr,
       volume: weekExternalVolume,
-      isBodyweightOnly: weekCompletedSessions > 0 && weekExternalVolume === 0
+      isZeroExternalCompletedWeek: weekCompletedSessions > 0 && weekExternalVolume === 0
     });
   }
 
   const latestFourElapsedWeeks = elapsedCalendarWeeks.slice(-4);
-  // Exclude bodyweight-only / zero-tonnage completed weeks from external-tonnage regularity samples
-  const evaluatedWeeks = latestFourElapsedWeeks.filter(w => !w.isBodyweightOnly);
+  // Exclude completed weeks with no external tonnage from external-tonnage regularity samples
+  const evaluatedWeeks = latestFourElapsedWeeks.filter(w => !w.isZeroExternalCompletedWeek);
   const volumeSamples = evaluatedWeeks.length;
   const volumeAvailable = hasHistory && volumeSamples >= minVolumeWeeks;
   const actualVolumeRange: DateRange | undefined =
@@ -914,7 +914,7 @@ export function calculatePerformanceScore({
       : actualVolumeRange
       ? `Requires at least ${minVolumeWeeks} eligible Mon–Sun weeks in ${actualVolumeRange.start} to ${actualVolumeRange.end} (${volumeSamples}/${minVolumeWeeks}).`
       : `Requires at least ${minVolumeWeeks} fully elapsed Mon–Sun calendar weeks (${volumeSamples}/${minVolumeWeeks}).`,
-    windowType: 'current_window',
+    windowType: 'calendar_weeks',
     ...(actualVolumeRange ? { dateRange: actualVolumeRange } : {}),
     windowDescription: actualVolumeRange
       ? `Latest ${latestFourElapsedWeeks.length} elapsed Mon–Sun calendar weeks (${actualVolumeRange.start} to ${actualVolumeRange.end}, partial current week excluded)`

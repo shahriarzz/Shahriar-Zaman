@@ -2717,8 +2717,9 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       expect(commitSpy).toHaveBeenCalledTimes(1);
     });
 
-    it('P3 — A->B->A sign-out defers user=null publication until async reset finishes and clears local logs/snapshot synchronously before IDB resolves', async () => {
+    it('P3 — A->signed-out->B->A defers user transition until async reset finishes and clears local logs synchronously before IDB resolves', async () => {
       const uidA = 'user-a-reset-race';
+      const uidB = 'user-b-reset-race';
       let authCb: any;
       let resolveReset!: () => void;
       const resetEvents: string[] = [];
@@ -2749,6 +2750,16 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       vi.spyOn(firestoreService, 'subscribeLogs').mockImplementation(() => vi.fn());
       vi.spyOn(firestoreService, 'subscribeAppState').mockImplementation(() => vi.fn());
 
+      const stableCommit = vi.fn((partial: any) => ({
+        success: true,
+        snapshot: {
+          exerciseDefinitions: partial.exerciseDefinitions ?? exerciseDefsRef.current,
+          workouts: partial.workouts ?? workoutsRef.current,
+          logs: partial.logs ?? logsRef.current,
+          appState: partial.appState ?? appStateRef.current
+        }
+      }));
+
       const asyncReset = vi.fn(() => {
         // Mirror resetAccountCoordinator: clear logs synchronously before awaiting IDB clear
         logsRef.current = {};
@@ -2768,15 +2779,7 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
           workoutsRef,
           logsRef,
           appStateRef,
-          commitFitnessSnapshot: vi.fn((partial: any) => ({
-            success: true,
-            snapshot: {
-              exerciseDefinitions: partial.exerciseDefinitions ?? exerciseDefsRef.current,
-              workouts: partial.workouts ?? workoutsRef.current,
-              logs: partial.logs ?? logsRef.current,
-              appState: partial.appState ?? appStateRef.current
-            }
-          })),
+          commitFitnessSnapshot: stableCommit,
           resetToDefaultData: asyncReset
         });
         return null;
@@ -2792,30 +2795,57 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       });
       expect(syncHook.user?.uid).toBe(uidA);
 
-      // Sign out -> triggers async reset. While IDB clear is pending, user must NOT prematurely flip to null
+      // Sign out -> triggers async reset without blocking act() on the unresolved promise
       let signOutDone = false;
       let signOutPromise!: Promise<void>;
-      act(() => {
+      await act(async () => {
         signOutPromise = Promise.resolve(authCb(null)).then(() => {
           signOutDone = true;
         });
-      });
-      await act(async () => {
         await Promise.resolve();
       });
+
       expect(asyncReset).toHaveBeenCalledTimes(1);
       expect(resetEvents).toEqual(['logs_cleared_sync']);
       expect(Object.keys(logsRef.current)).toHaveLength(0);
       expect(signOutDone).toBe(false);
       expect(syncHook.user?.uid).toBe(uidA);
 
-      // Resolve async IDB clear -> now user flips cleanly to null
+      // Release IDB gate -> user becomes null only after reset completes
       await act(async () => {
         resolveReset();
         await signOutPromise;
       });
       expect(signOutDone).toBe(true);
       expect(syncHook.user).toBeNull();
+
+      // Switch signed-out -> Account B -> Account A, verifying synchronous log wipe before gate resolves
+      await act(async () => {
+        await authCb({ uid: uidB, email: 'b@example.com' });
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      expect(syncHook.user?.uid).toBe(uidB);
+
+      logsRef.current = {
+        log_b: { id: 'log_b', workoutId: 'w1', date: '2026-04-11', complete: true, durationMinutes: 25, sets: {} }
+      };
+      let switchDone = false;
+      let switchPromise!: Promise<void>;
+      await act(async () => {
+        switchPromise = Promise.resolve(authCb({ uid: uidA, email: 'a@example.com' })).then(() => {
+          switchDone = true;
+        });
+        await Promise.resolve();
+      });
+      expect(Object.keys(logsRef.current)).toHaveLength(0);
+      expect(switchDone).toBe(false);
+
+      await act(async () => {
+        resolveReset();
+        await switchPromise;
+      });
+      expect(switchDone).toBe(true);
+      expect(syncHook.user?.uid).toBe(uidA);
     });
   });
 });
