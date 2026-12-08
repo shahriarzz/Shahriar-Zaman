@@ -44,12 +44,14 @@ import { Checkbox } from '../components/ui/Checkbox';
 import { DropdownSelect } from '../components/ui/DropdownSelect';
 import { Section } from '../components/ui/Section';
 import { ToastContainer, showToast } from '../components/ui/Toast';
+import { EmptyState } from '../components/ui/EmptyState';
 import { Layout } from '../components/Layout';
 import { Calendar } from '../components/Calendar';
 import { SessionView, ExerciseCard } from '../components/SessionView';
 import { HistoryView } from '../components/HistoryView';
 import { WorkoutEditor } from '../components/manage/WorkoutEditor';
 import { ExerciseEditor } from '../components/manage/ExerciseEditor';
+import { PrivacyPolicyModal } from '../components/manage/PrivacyPolicyModal';
 import { FitnessContext, FitnessContextType } from '../context/FitnessContext';
 import { FitnessDerivedContext } from '../context/FitnessDerivedContext';
 import { ConfirmContext } from '../context/ConfirmContext';
@@ -988,7 +990,7 @@ describe('Design System Consolidation & Token Contracts', () => {
     });
   });
 
-  describe('14. Token Discipline, Interactive Contracts & Accessibility Enforcement', () => {
+  describe('16. Token Discipline, Interactive Contracts & Accessibility Enforcement', () => {
     let container: HTMLDivElement;
     let root: Root;
 
@@ -2312,7 +2314,7 @@ describe('Design System Consolidation & Token Contracts', () => {
     });
   });
 
-  describe('16. Refined Screen Accessibility, Hierarchy & Non-Nested Interactive Contracts', () => {
+  describe('17. Refined Screen Accessibility, Hierarchy & Non-Nested Interactive Contracts', () => {
     let container: HTMLDivElement;
     let root: Root;
 
@@ -2740,7 +2742,7 @@ describe('Design System Consolidation & Token Contracts', () => {
     });
   });
 
-  describe('17. Semantic Token Allowlist & Arbitrary Utility Enforcement', () => {
+  describe('18. Semantic Token Allowlist & Arbitrary Utility Enforcement', () => {
     const tokenScales: Record<string, Record<string, string>> = {
       SURFACE,
       BORDER,
@@ -2881,7 +2883,7 @@ describe('Design System Consolidation & Token Contracts', () => {
     });
   });
 
-  describe('18. Shared Primitive Nested Interactive Guards & Accessibility Audit', () => {
+  describe('19. Shared Primitive Nested Interactive Guards & Accessibility Audit', () => {
     let container: HTMLDivElement;
     let root: Root;
 
@@ -3056,9 +3058,9 @@ describe('Design System Consolidation & Token Contracts', () => {
   });
 
   // =========================================================================
-  // 19. Intentional Motion, Selective Count-Up & Android 48dp Hit Targets
+  // 20. Intentional Motion, Opt-In CSS StatCard Value Reveal & Android 48dp Hit Targets
   // =========================================================================
-  describe('19. Intentional Motion, Selective Count-Up & Android 48dp Hit Targets', () => {
+  describe('20. Intentional Motion, Opt-In CSS StatCard Value Reveal & Android 48dp Hit Targets', () => {
     it('enables animateValue on Dashboard exclusively for Streak and Strength Progress, keeping other KPIs, History, and Analytics static', () => {
       const dashboardSrc = fs.readFileSync(path.join(rootDir, 'src/components/Dashboard.tsx'), 'utf8');
       const historySrc = fs.readFileSync(path.join(rootDir, 'src/components/HistoryView.tsx'), 'utf8');
@@ -3110,9 +3112,9 @@ describe('Design System Consolidation & Token Contracts', () => {
   });
 
   // =========================================================================
-  // 20. Global UI Refinement Contracts (Button Loading, Checkbox, CSS SegmentedControl, Card Featured)
+  // 21. Global UI Refinement Contracts (Button Loading, Checkbox, CSS SegmentedControl, Card Featured)
   // =========================================================================
-  describe('20. Global UI Refinement Contracts', () => {
+  describe('21. Global UI Refinement Contracts', () => {
     let container: HTMLDivElement;
     let root: Root;
 
@@ -3216,9 +3218,9 @@ describe('Design System Consolidation & Token Contracts', () => {
   });
 
   // =========================================================================
-  // 21. UI Consolidation & Primitive Quality Contracts
+  // 22. UI Consolidation & Primitive Quality Contracts
   // =========================================================================
-  describe('21. UI Consolidation & Primitive Quality Contracts', () => {
+  describe('22. UI Consolidation & Primitive Quality Contracts', () => {
     let container: HTMLDivElement;
     let root: Root;
 
@@ -3275,53 +3277,122 @@ describe('Design System Consolidation & Token Contracts', () => {
       expect(labelledBox.className).toContain('w-5 h-5');
     });
 
-    it('wires Input and Textarea aria-describedby cleanly to rendered error, helper, success, and caller IDs without dangling refs', () => {
+    it('enforces Error > Success > Helper precedence, placeholder-zinc-400, and deduplicated aria-describedby in Input and Textarea', () => {
+      // 1. Helper fallback when neither error nor success is present
       act(() => {
         root.render(
           React.createElement(Input, {
+            id: 'metric-input',
             helperText: 'Helper hint',
-            success: 'Saved',
-            'aria-describedby': 'custom-note',
+            'aria-describedby': 'custom-note custom-note',
           })
         );
       });
       let input = container.querySelector('input') as HTMLInputElement;
+      expect(input.className).toContain('placeholder-zinc-400');
+      expect(input.getAttribute('aria-invalid')).toBeNull();
       let describedBy = (input.getAttribute('aria-describedby') || '').split(/\s+/);
-      expect(describedBy).toContain('custom-note');
-      const helperEl = container.querySelector('p:not([role="alert"])') as HTMLElement;
-      const successEl = Array.from(container.querySelectorAll('p')).find((p) => p.textContent === 'Saved') as HTMLElement;
-      expect(describedBy).toContain(helperEl.id);
-      expect(describedBy).toContain(successEl.id);
+      expect(describedBy).toEqual(['custom-note', 'metric-input-helper']);
+      expect(container.querySelector('#metric-input-helper')?.textContent).toBe('Helper hint');
 
-      // When error is present, helperText is not rendered and must not appear in aria-describedby
+      // 2. Simultaneous error + string success + helper: Error wins unconditionally
       act(() => {
         root.render(
           React.createElement(Input, {
+            id: 'metric-input',
             helperText: 'Helper hint',
+            success: 'Saved',
             error: 'Invalid weight',
             'aria-describedby': 'custom-note',
           })
         );
       });
       input = container.querySelector('input') as HTMLInputElement;
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+      expect(input.className).toContain('border-red-500/70');
+      expect(input.className).not.toContain('border-emerald-500/70');
       describedBy = (input.getAttribute('aria-describedby') || '').split(/\s+/);
-      const alertEl = container.querySelector('[role="alert"]') as HTMLElement;
       expect(describedBy).toContain('custom-note');
-      expect(describedBy).toContain(alertEl.id);
-      expect(describedBy.some((id) => id.endsWith('-helper'))).toBe(false);
+      expect(describedBy).toContain('metric-input-error');
+      expect(describedBy).not.toContain('metric-input-success');
+      expect(describedBy).not.toContain('metric-input-helper');
+      expect(container.querySelector('#metric-input-error')?.textContent).toBe('Invalid weight');
+      expect(container.querySelector('#metric-input-success')).toBeNull();
+      expect(container.querySelector('#metric-input-helper')).toBeNull();
 
+      // 3. Boolean error + string success: still suppresses success message, styling, and success ID
+      act(() => {
+        root.render(
+          React.createElement(Input, {
+            id: 'metric-input',
+            helperText: 'Helper hint',
+            success: 'Saved',
+            error: true,
+            'aria-describedby': 'custom-note',
+          })
+        );
+      });
+      input = container.querySelector('input') as HTMLInputElement;
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+      expect(input.className).not.toContain('border-emerald-500/70');
+      describedBy = (input.getAttribute('aria-describedby') || '').split(/\s+/);
+      expect(describedBy).toEqual(['custom-note']);
+      expect(container.querySelector('#metric-input-success')).toBeNull();
+
+      // 4. Error -> Success transition removes error and enables success while keeping helper suppressed
+      act(() => {
+        root.render(
+          React.createElement(Input, {
+            id: 'metric-input',
+            helperText: 'Helper hint',
+            success: 'Saved',
+            'aria-describedby': 'custom-note',
+          })
+        );
+      });
+      input = container.querySelector('input') as HTMLInputElement;
+      expect(input.getAttribute('aria-invalid')).toBeNull();
+      expect(input.className).toContain('border-emerald-500/70');
+      describedBy = (input.getAttribute('aria-describedby') || '').split(/\s+/);
+      expect(describedBy).toContain('custom-note');
+      expect(describedBy).toContain('metric-input-success');
+      expect(describedBy).not.toContain('metric-input-error');
+      expect(describedBy).not.toContain('metric-input-helper');
+      expect(container.querySelector('#metric-input-success')?.textContent).toBe('Saved');
+
+      // 5. Success -> Error transition leaves zero stale success ID in aria-describedby or DOM
+      act(() => {
+        root.render(
+          React.createElement(Input, {
+            id: 'metric-input',
+            helperText: 'Helper hint',
+            success: 'Saved',
+            error: 'Out of bounds',
+            'aria-describedby': 'custom-note',
+          })
+        );
+      });
+      input = container.querySelector('input') as HTMLInputElement;
+      describedBy = (input.getAttribute('aria-describedby') || '').split(/\s+/);
+      expect(describedBy).toContain('custom-note');
+      expect(describedBy).toContain('metric-input-error');
+      expect(describedBy).not.toContain('metric-input-success');
+      expect(container.querySelector('#metric-input-success')).toBeNull();
+
+      // 6. Textarea placeholder contrast and helper/error aria-describedby
       act(() => {
         root.render(
           React.createElement(Textarea, {
+            id: 'notes-ta',
             helperText: 'Notes',
             'aria-describedby': 'ta-custom',
           })
         );
       });
       const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+      expect(textarea.className).toContain('placeholder-zinc-400');
       const taDesc = (textarea.getAttribute('aria-describedby') || '').split(/\s+/);
-      expect(taDesc).toContain('ta-custom');
-      expect(taDesc.some((id) => id.endsWith('-helper'))).toBe(true);
+      expect(taDesc).toEqual(['ta-custom', 'notes-ta-helper']);
     });
 
     it('renders rightIcon and iconPosition="right" in Button size="icon"', () => {
@@ -3465,7 +3536,105 @@ describe('Design System Consolidation & Token Contracts', () => {
       expect(sessionSrc).not.toContain('padding="md"');
 
       const historySrc = fs.readFileSync(path.join(rootDir, 'src/components/HistoryView.tsx'), 'utf8');
-      expect(historySrc).toContain('hoverable={isSelected}');
+      expect(historySrc).not.toContain('hoverable={isSelected}');
+    });
+
+    it('protects Card variant="selected" orange styles against neutral hoverable overrides while preserving interactive hover & keyboard activation', () => {
+      const onSelect = vi.fn();
+      act(() => {
+        root.render(
+          React.createElement(
+            Card,
+            {
+              variant: 'selected',
+              hoverable: true,
+              'aria-pressed': true,
+              onClick: onSelect,
+            },
+            '2026-10'
+          )
+        );
+      });
+
+      const selectedCard = container.firstElementChild as HTMLElement;
+      expect(selectedCard.getAttribute('role')).toBe('button');
+      expect(selectedCard.getAttribute('aria-pressed')).toBe('true');
+      expect(selectedCard.className).toContain('border-orange-500');
+      expect(selectedCard.className).toContain('bg-orange-500/10');
+      expect(selectedCard.className).toContain('text-white');
+      expect(selectedCard.className).not.toContain('hover:bg-zinc-800/60');
+      expect(selectedCard.className).not.toContain('hover:border-zinc-700');
+
+      act(() => {
+        selectedCard.click();
+      });
+      act(() => {
+        selectedCard.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      });
+      act(() => {
+        selectedCard.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+        selectedCard.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true }));
+      });
+      expect(onSelect).toHaveBeenCalledTimes(3);
+
+      act(() => {
+        root.render(
+          React.createElement(
+            Card,
+            {
+              variant: 'interactive',
+              'aria-pressed': false,
+              onClick: onSelect,
+            },
+            '2026-09'
+          )
+        );
+      });
+      const interactiveCard = container.firstElementChild as HTMLElement;
+      expect(interactiveCard.getAttribute('aria-pressed')).toBe('false');
+      expect(interactiveCard.className).toContain('hover:bg-zinc-800/60');
+      expect(interactiveCard.className).toContain('hover:border-zinc-700');
+    });
+
+    it('applies CONTROL_HEIGHT.touchTarget on mobile while preserving compact desktop heights on EmptyState and PrivacyPolicyModal actions', () => {
+      const onAction = vi.fn();
+      act(() => {
+        root.render(
+          React.createElement(EmptyState, {
+            title: 'No Matches',
+            action: { label: 'Reset', onClick: onAction },
+          })
+        );
+      });
+      const defaultBtn = container.querySelector('button') as HTMLButtonElement;
+      expect(defaultBtn.className).toContain(CONTROL_HEIGHT.touchTarget);
+      expect(defaultBtn.className).toContain('sm:min-h-[32px]');
+      expect(defaultBtn.className).toContain('sm:h-8');
+
+      act(() => {
+        root.render(
+          React.createElement(EmptyState, {
+            size: 'hero',
+            title: 'No Logs',
+            action: { label: 'Start', onClick: onAction },
+          })
+        );
+      });
+      const heroBtn = container.querySelector('button') as HTMLButtonElement;
+      expect(heroBtn.className).toContain(CONTROL_HEIGHT.touchTarget);
+      expect(heroBtn.className).toContain('sm:min-h-[40px]');
+      expect(heroBtn.className).toContain('sm:h-10');
+
+      act(() => {
+        root.render(React.createElement(PrivacyPolicyModal, { isOpen: true, onClose: onAction }));
+      });
+      const gotItBtn = Array.from(document.querySelectorAll('[role="dialog"] button')).find(
+        (b) => b.textContent?.trim() === 'Got It'
+      ) as HTMLButtonElement;
+      expect(gotItBtn).toBeTruthy();
+      expect(gotItBtn.className).toContain(CONTROL_HEIGHT.touchTarget);
+      expect(gotItBtn.className).toContain('sm:min-h-[32px]');
+      expect(gotItBtn.className).toContain('sm:h-8');
     });
   });
 });

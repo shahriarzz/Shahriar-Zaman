@@ -711,7 +711,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                             key={summary.monthKey}
                             variant={isSelected ? 'selected' : 'interactive'}
                             surface={isSelected ? undefined : 'recessed'}
-                            hoverable={isSelected}
                             aria-pressed={isSelected}
                             onClick={() => {
                               haptics.selection();

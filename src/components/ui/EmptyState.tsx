@@ -1,6 +1,6 @@
 import React from 'react';
 import { cn } from '../../lib/utils';
-import { RADIUS, TYPOGRAPHY, BORDER, SURFACE, SPACING, GAP, STACK_SPACING } from '../../styles/tokens';
+import { RADIUS, TYPOGRAPHY, BORDER, SURFACE, SPACING, GAP, STACK_SPACING, CONTROL_HEIGHT } from '../../styles/tokens';
 import { renderIcon, IconProp } from './renderIcon';
 import { Button } from './Button';
 
@@ -72,7 +72,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
             size="md"
             variant="secondary"
             onClick={action.onClick}
-            className="mt-3"
+            className={cn("mt-3", CONTROL_HEIGHT.touchTarget, "sm:min-h-[40px] sm:h-10 sm:min-w-0")}
           >
             {action.label}
           </Button>
@@ -112,7 +112,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
           size="sm"
           variant="secondary"
           onClick={action.onClick}
-          className="mt-2"
+          className={cn("mt-2", CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:h-8 sm:min-w-0")}
         >
           {action.label}
         </Button>

@@ -362,7 +362,7 @@ export const StatCard: React.FC<StatCardProps> = ({
               className={cn(
                 "group/kpi relative flex min-w-0 max-w-full flex-wrap items-baseline gap-x-1.5 gap-y-0.5 mt-1 text-left cursor-pointer",
                 "hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500",
-                "after:content-[''] after:absolute after:-inset-1",
+                "after:content-[''] after:absolute after:-inset-y-2 after:-inset-x-1",
                 RADIUS.button
               )}
             >

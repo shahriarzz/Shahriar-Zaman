@@ -48,9 +48,9 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(({
 
   const isError = Boolean(error);
   const isSuccess = Boolean(success) && !isError;
-  const hasErrorText = typeof error === 'string';
-  const hasHelperText = Boolean(helperText && !error);
-  const hasSuccessText = typeof success === 'string';
+  const hasErrorText = typeof error === 'string' && error.length > 0;
+  const hasSuccessText = isSuccess && typeof success === 'string' && success.length > 0;
+  const hasHelperText = Boolean(helperText) && !isError && !isSuccess;
 
   const describedByTokens = [
     ...(callerDescribedBy ? callerDescribedBy.split(/\s+/).filter(Boolean) : []),
@@ -99,7 +99,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(({
           aria-invalid={isError || undefined}
           aria-describedby={describedBy}
           className={cn(
-            "w-full font-mono text-white placeholder-zinc-600 outline-none",
+            "w-full font-mono text-white placeholder-zinc-400 outline-none",
             TRANSITION.colors,
             RADIUS.button,
             currentSize.input,

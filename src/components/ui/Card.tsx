@@ -81,7 +81,7 @@ export const Card = React.forwardRef<HTMLDivElement, CardProps>(({
   const paddingClass = SPACING[padding || 'standard'] || SPACING.standard;
 
   const isInteractiveActionable = variant === 'interactive' && isActionable;
-  const isHoverableActionable = hoverable && isActionable;
+  const isHoverableActionable = hoverable && isActionable && variant !== 'selected';
 
   // Single authoritative transition token based on interaction state:
   // Cards never press-scale (button-only tactile press); interactive/hoverable actionable cards use TRANSITION.interactive.
@@ -191,7 +191,7 @@ export const Card = React.forwardRef<HTMLDivElement, CardProps>(({
         resolvedTransition,
         isActionable && FOCUS.visible,
         isHoverableActionable && cn(BORDER.hover, INTERACTIVE.hover),
-        isActionable && !isInteractiveActionable && !hoverable && 'cursor-pointer',
+        isActionable && !isInteractiveActionable && !isHoverableActionable && 'select-none cursor-pointer',
         accentClasses,
         className
       )}

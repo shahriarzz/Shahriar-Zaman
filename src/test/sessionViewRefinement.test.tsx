@@ -648,7 +648,7 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     expect(container.querySelector('#exercise-prev-sets-ex-row')!.textContent).toContain('Set 1: 60kg × 10 (incomplete)');
   });
 
-  it('keeps exercise-card programmed completion at 2/2 Done with extra incomplete set, updates LOGGED progress across add/complete/delete, and awaits Total Volume count-up', async () => {
+  it('keeps exercise-card programmed completion at 2/2 Done with extra incomplete set, updates LOGGED progress across add/complete/delete, and shows summary Total Volume', async () => {
     const mockAddLog = vi.fn().mockResolvedValue({ success: true, localPersisted: true, cloudPersisted: false, cloudAttempted: false });
     renderSession({ addLog: mockAddLog });
 
@@ -767,7 +767,7 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
     expect(mockAddLog).toHaveBeenCalledTimes(1);
 
-    // Summary reports programmed 4/4 Sets Done (NOT 5/5), Target Achieved, Performance before Duration, and eventually 3.3k after count-up
+    // Summary reports programmed 4/4 Sets Done (NOT 5/5), Target Achieved, Performance before Duration, and displays 3.3k Total Volume
     const text = container.textContent || '';
     expect(text).toContain('Session Cleared');
     expect(text).toContain('4/4');
@@ -876,7 +876,7 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     expect(container.textContent).toContain('Target Achieved');
   });
 
-  it('disables count-up animations under prefers-reduced-motion', async () => {
+  it('disables StatCard reveal and completion transitions under prefers-reduced-motion', async () => {
     const origMatchMedia = window.matchMedia;
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
       matches: query.includes('prefers-reduced-motion'),

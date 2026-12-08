@@ -1,7 +1,7 @@
 import React from 'react';
 import { X, Shield, Lock, Trash2, Database, Sparkles, CheckCircle2 } from 'lucide-react';
 import { Card, Button, Dialog, DialogHeader, DialogBody, DialogFooter, TYPOGRAPHY, BORDER, SURFACE } from '../ui';
-import { FOCUS } from '../../styles/tokens';
+import { FOCUS, CONTROL_HEIGHT } from '../../styles/tokens';
 import { cn } from '../../lib/utils';
 
 interface PrivacyPolicyModalProps {
@@ -110,7 +110,12 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({ isOpen, 
 
       {/* Footer */}
       <DialogFooter className={cn("px-6 py-3.5 mt-0 border-t shrink-0", BORDER.standard, SURFACE.subtle)}>
-        <Button variant="primary" size="sm" onClick={onClose}>
+        <Button
+          variant="primary"
+          size="sm"
+          onClick={onClose}
+          className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:h-8 sm:min-w-0")}
+        >
           Got It
         </Button>
       </DialogFooter>

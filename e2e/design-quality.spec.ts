@@ -498,8 +498,60 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
 
     await page.getByRole('button', { name: /Monthly Reports/i }).click();
     await expect(page.getByText(/Completed Runs/i).first()).toBeVisible();
-    await page.locator('[aria-pressed]', { hasText: 'Completed Runs' }).first().click();
+    const firstMonthCard = page.locator('[aria-pressed]', { hasText: 'Completed Runs' }).first();
+    const secondMonthCard = page.locator('[aria-pressed]', { hasText: 'Completed Runs' }).nth(1);
+    await firstMonthCard.click();
+    await expect(firstMonthCard).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByText('Window Volume')).toBeVisible();
+
+    // Hovering and focusing a selected month card must preserve its orange border/background
+    const resolveCardStyle = async (card: ReturnType<Page['locator']>) => {
+      return card.evaluate((el) => {
+        const cs = window.getComputedStyle(el);
+        const resolveOverCanvas = (cssColor: string): [number, number, number] => {
+          const c = document.createElement('canvas');
+          c.width = 1;
+          c.height = 1;
+          const ctx = c.getContext('2d');
+          if (!ctx) return [0, 0, 0];
+          ctx.fillStyle = '#09090e';
+          ctx.fillRect(0, 0, 1, 1);
+          ctx.fillStyle = cssColor;
+          ctx.fillRect(0, 0, 1, 1);
+          const d = ctx.getImageData(0, 0, 1, 1).data;
+          return [d[0], d[1], d[2]];
+        };
+        return {
+          borderTopColor: cs.borderTopColor,
+          backgroundColor: cs.backgroundColor,
+          borderRgb: resolveOverCanvas(cs.borderTopColor),
+          bgRgb: resolveOverCanvas(cs.backgroundColor),
+        };
+      });
+    };
+
+    const selectedRestStyles = await resolveCardStyle(firstMonthCard);
+    await firstMonthCard.hover();
+    const selectedHoverStyles = await resolveCardStyle(firstMonthCard);
+    expect(selectedHoverStyles.borderTopColor).toBe(selectedRestStyles.borderTopColor);
+    expect(selectedHoverStyles.backgroundColor).toBe(selectedRestStyles.backgroundColor);
+    expect(selectedHoverStyles.borderRgb[0]).toBeGreaterThanOrEqual(220);
+    expect(selectedHoverStyles.borderRgb[1]).toBeGreaterThanOrEqual(80);
+    expect(selectedHoverStyles.borderRgb[1]).toBeLessThanOrEqual(160);
+    expect(selectedHoverStyles.borderRgb[2]).toBeLessThanOrEqual(50);
+
+    await firstMonthCard.focus();
+    const selectedFocusStyles = await resolveCardStyle(firstMonthCard);
+    expect(selectedFocusStyles.borderTopColor).toBe(selectedRestStyles.borderTopColor);
+    expect(selectedFocusStyles.backgroundColor).toBe(selectedRestStyles.backgroundColor);
+
+    // Hovering an unselected interactive month card retains neutral hover response
+    await secondMonthCard.hover();
+    const unselectedHoverStyles = await resolveCardStyle(secondMonthCard);
+    expect(unselectedHoverStyles.borderTopColor).not.toBe(selectedRestStyles.borderTopColor);
+    expect(unselectedHoverStyles.backgroundColor).not.toBe(selectedRestStyles.backgroundColor);
+    expect(unselectedHoverStyles.borderRgb[0] - unselectedHoverStyles.borderRgb[2]).toBeLessThan(40);
+
     await assertZeroAxeViolations(page, 'HistoryView Monthly Reports Expanded');
 
     await searchInput.fill('zzzznonexistent');
@@ -782,13 +834,13 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     expect(repairedSnap?.schemaVersion).toBeGreaterThanOrEqual(2);
   });
 
-  test('verifies selective StatCard count-up, rapid tab responsiveness, overlay/dialog layering, reduced-motion, and 48dp mobile hit targets', async ({
+  test('verifies opt-in CSS StatCard value transitions, rapid tab responsiveness, overlay/dialog layering, reduced-motion, and 48dp mobile hit targets', async ({
     page,
   }) => {
-    // 1. Seed deterministic training history and reload on Dashboard to inspect initial count-up behavior
+    // 1. Seed deterministic training history and reload on Dashboard to inspect opt-in CSS transition behavior
     await seedDeterministicTrainingHistory(page);
 
-    // Wait for count-up to settle and inspect which Dashboard StatCards support count-up vs stay static
+    // Inspect which Dashboard StatCards enable opt-in CSS opacity transitions vs stay static
     await page.reload();
     await expect(page.getByRole('heading', { level: 1, name: 'Stay Aggressive' })).toBeVisible();
 
@@ -1071,10 +1123,13 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     await expect(page.getByTestId('latest-month-preview')).toBeVisible();
     await expect(page).toHaveScreenshot('history-mobile.png', snapOpts);
 
-    // History with Monthly Reports expanded and month selected
+    // History with Monthly Reports expanded and month selected (hovered to prove selected state holds)
     await page.getByRole('button', { name: /Monthly Reports/i }).click();
-    await page.locator('[aria-pressed]', { hasText: 'Completed Runs' }).first().click();
+    const selectedMonthCard = page.locator('[aria-pressed]', { hasText: 'Completed Runs' }).first();
+    await selectedMonthCard.click();
+    await expect(selectedMonthCard).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByText('Window Volume')).toBeVisible();
+    await selectedMonthCard.hover();
     await waitForAnimationsToSettle(page);
     await expect(page).toHaveScreenshot('history-reports-expanded-mobile.png', snapOpts);
 
@@ -1251,5 +1306,376 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     await page.setViewportSize({ width: 390, height: 844 });
     await waitForAnimationsToSettle(page);
     await expect(page).toHaveScreenshot('session-summary-mobile.png', snapOpts);
+  });
+
+  test('verifies real-browser Input/Textarea placeholder contrast (>=4.5:1), EmptyState & PrivacyPolicyModal touch targets, and mobile control geometry across 320px-428px', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    await seedDeterministicTrainingHistory(page);
+
+    // 1. Real-browser computed ::placeholder WCAG contrast audit (standard Input, filled Input, Textarea)
+    await page.setViewportSize({ width: 390, height: 844 });
+    await clickPrimaryTab(page, 'history');
+
+    const measurePlaceholderContrast = async (selector: string) => {
+      return page.evaluate((sel) => {
+        const el = document.querySelector(sel) as HTMLInputElement | HTMLTextAreaElement | null;
+        if (!el) return null;
+
+        const createCompositeCanvas = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 1;
+          canvas.height = 1;
+          const ctx = canvas.getContext('2d')!;
+          ctx.fillStyle = '#09090e';
+          ctx.fillRect(0, 0, 1, 1);
+          return ctx;
+        };
+        const readPixel = (ctx: CanvasRenderingContext2D): [number, number, number] => {
+          const d = ctx.getImageData(0, 0, 1, 1).data;
+          return [d[0], d[1], d[2]];
+        };
+        const relLum = ([r, g, b]: [number, number, number]) => {
+          const lin = [r, g, b].map((c) => {
+            const s = c / 255;
+            return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+          });
+          return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+        };
+
+        const chain: HTMLElement[] = [];
+        let cur: HTMLElement | null = el;
+        while (cur) {
+          chain.unshift(cur);
+          cur = cur.parentElement;
+        }
+        const bgCtx = createCompositeCanvas();
+        for (const node of chain) {
+          bgCtx.fillStyle = window.getComputedStyle(node).backgroundColor;
+          bgCtx.fillRect(0, 0, 1, 1);
+        }
+        const bgRgb = readPixel(bgCtx);
+
+        const phCtx = createCompositeCanvas();
+        phCtx.fillStyle = `rgb(${bgRgb[0]}, ${bgRgb[1]}, ${bgRgb[2]})`;
+        phCtx.fillRect(0, 0, 1, 1);
+        const phColorStr = window.getComputedStyle(el, '::placeholder').color;
+        phCtx.fillStyle = phColorStr;
+        phCtx.fillRect(0, 0, 1, 1);
+        const phRgb = readPixel(phCtx);
+
+        const textCtx = createCompositeCanvas();
+        textCtx.fillStyle = `rgb(${bgRgb[0]}, ${bgRgb[1]}, ${bgRgb[2]})`;
+        textCtx.fillRect(0, 0, 1, 1);
+        const textColorStr = window.getComputedStyle(el).color;
+        textCtx.fillStyle = textColorStr;
+        textCtx.fillRect(0, 0, 1, 1);
+        const textRgb = readPixel(textCtx);
+
+        const bgLum = relLum(bgRgb);
+        const phLum = relLum(phRgb);
+        const textLum = relLum(textRgb);
+        const phContrast = (Math.max(bgLum, phLum) + 0.05) / (Math.min(bgLum, phLum) + 0.05);
+        const textContrast = (Math.max(bgLum, textLum) + 0.05) / (Math.min(bgLum, textLum) + 0.05);
+
+        return { phColorStr, phContrast, textContrast };
+      }, selector);
+    };
+
+    const historySearchContrast = await measurePlaceholderContrast('input[placeholder*="Search date"]');
+    expect(historySearchContrast).toBeTruthy();
+    expect(historySearchContrast!.phContrast).toBeGreaterThanOrEqual(4.5);
+    expect(historySearchContrast!.textContrast).toBeGreaterThan(historySearchContrast!.phContrast);
+
+    const filledInputContrast = await page.evaluate(() => {
+      const relLum = ([r, g, b]: [number, number, number]) => {
+        const lin = [r, g, b].map((c) => {
+          const s = c / 255;
+          return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+        });
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+      };
+      const host = document.createElement('div');
+      host.className = 'bg-[#09090e]';
+      const inp = document.createElement('input');
+      inp.placeholder = 'Filled placeholder';
+      inp.className = 'bg-zinc-900/30 text-white placeholder-zinc-400';
+      host.appendChild(inp);
+      document.body.appendChild(host);
+
+      const canvas = document.createElement('canvas');
+      canvas.width = 1;
+      canvas.height = 1;
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = '#09090e';
+      ctx.fillRect(0, 0, 1, 1);
+      ctx.fillStyle = window.getComputedStyle(inp).backgroundColor;
+      ctx.fillRect(0, 0, 1, 1);
+      const bd = ctx.getImageData(0, 0, 1, 1).data;
+      const bgRgb: [number, number, number] = [bd[0], bd[1], bd[2]];
+
+      ctx.fillStyle = `rgb(${bgRgb[0]}, ${bgRgb[1]}, ${bgRgb[2]})`;
+      ctx.fillRect(0, 0, 1, 1);
+      ctx.fillStyle = window.getComputedStyle(inp, '::placeholder').color;
+      ctx.fillRect(0, 0, 1, 1);
+      const pd = ctx.getImageData(0, 0, 1, 1).data;
+      const phRgb: [number, number, number] = [pd[0], pd[1], pd[2]];
+
+      ctx.fillStyle = `rgb(${bgRgb[0]}, ${bgRgb[1]}, ${bgRgb[2]})`;
+      ctx.fillRect(0, 0, 1, 1);
+      ctx.fillStyle = window.getComputedStyle(inp).color;
+      ctx.fillRect(0, 0, 1, 1);
+      const td = ctx.getImageData(0, 0, 1, 1).data;
+      const textRgb: [number, number, number] = [td[0], td[1], td[2]];
+
+      host.remove();
+      const lBg = relLum(bgRgb);
+      const lPh = relLum(phRgb);
+      const lTx = relLum(textRgb);
+      return {
+        contrast: (Math.max(lPh, lBg) + 0.05) / (Math.min(lPh, lBg) + 0.05),
+        textContrast: (Math.max(lTx, lBg) + 0.05) / (Math.min(lTx, lBg) + 0.05),
+      };
+    });
+    expect(filledInputContrast.contrast).toBeGreaterThanOrEqual(4.5);
+    expect(filledInputContrast.textContrast).toBeGreaterThan(filledInputContrast.contrast);
+
+    await clickPrimaryTab(page, 'manage');
+    await page.getByRole('button', { name: 'Edit Program' }).click();
+    await page.getByTestId('cycle-slot-1').click();
+    await page.locator('button[aria-controls^="workout-ex-panel-"]').first().click();
+    await page.getByRole('button', { name: /Edit Prescription/i }).first().click();
+    const textareaContrast = await measurePlaceholderContrast('textarea');
+    expect(textareaContrast).toBeTruthy();
+    expect(textareaContrast!.phContrast).toBeGreaterThanOrEqual(4.5);
+    expect(textareaContrast!.textContrast).toBeGreaterThan(textareaContrast!.phContrast);
+
+    // 2. EmptyState & PrivacyPolicyModal touch targets: >=44px on mobile, compact on desktop
+    await clickPrimaryTab(page, 'dashboard');
+    await clickPrimaryTab(page, 'manage');
+    await page.getByRole('button', { name: /Privacy Policy & Data Safety/i }).click();
+    await waitForDialogReady(page);
+    await assertMinTouchTarget(page, '[role="dialog"] button:has-text("Got It")', 'PrivacyPolicyModal Got It mobile @ 390px', 44);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const desktopGotItBox = await page.locator('[role="dialog"] button:has-text("Got It")').boundingBox();
+    expect(desktopGotItBox!.height).toBeLessThanOrEqual(34);
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole('button', { name: 'Edit Program' }).click();
+    await page.getByRole('button', { name: 'Exercises', exact: true }).click();
+    await page.getByPlaceholder('Search exercises by name, muscle group, or tag...').fill('zzzznonexistent');
+    await expect(page.getByText('No exercises match your search')).toBeVisible();
+    const emptyStateActionSelector = 'button:has-text("+ New Exercise")';
+    await assertMinTouchTarget(page, emptyStateActionSelector, 'EmptyState default action mobile @ 390px', 44);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const desktopEmptyBtnBox = await page.locator(emptyStateActionSelector).boundingBox();
+    expect(desktopEmptyBtnBox!.height).toBeLessThanOrEqual(34);
+
+    // 3. Rendered-control geometry & non-overlapping hit-region audit across 320, 360, 390, 428px
+    const allMobileViolations: Array<{
+      surface: string;
+      width: number;
+      violations: Array<{ desc: string; reason: string; visualW: number; visualH: number; hitW: number; hitH: number; tag: string }>;
+    }> = [];
+
+    const auditMobileInteractiveControls = async (surfaceLabel: string, width: number) => {
+      const violations = await page.evaluate(
+        ({ vw, label }) => {
+          const openDialog = document.querySelector('[role="dialog"]') as HTMLElement | null;
+          const scopeRoot: ParentNode = openDialog || document;
+          const candidates = Array.from(
+            scopeRoot.querySelectorAll('button, a[href], [role="button"], input:not([type="hidden"]), textarea, select')
+          ) as HTMLElement[];
+
+          const results: Array<{
+            desc: string;
+            reason: string;
+            visualW: number;
+            visualH: number;
+            hitW: number;
+            hitH: number;
+            tag: string;
+          }> = [];
+
+          const trackedHitBoxes: Array<{
+            el: HTMLElement;
+            desc: string;
+            layer: string;
+            hitLeft: number;
+            hitRight: number;
+            hitTop: number;
+            hitBottom: number;
+          }> = [];
+
+          for (const el of candidates) {
+            if ((el as HTMLButtonElement).disabled) continue;
+            const cs = window.getComputedStyle(el);
+            if (cs.display === 'none' || cs.visibility === 'hidden' || cs.pointerEvents === 'none') continue;
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0) continue;
+
+            const bl = parseFloat(cs.borderLeftWidth) || 0;
+            const br = parseFloat(cs.borderRightWidth) || 0;
+            const bt = parseFloat(cs.borderTopWidth) || 0;
+            const bb = parseFloat(cs.borderBottomWidth) || 0;
+            const afterCs = window.getComputedStyle(el, '::after');
+            const hasAfter = afterCs.content && afterCs.content !== 'none';
+            const aTop = hasAfter ? parseFloat(afterCs.top) || 0 : 0;
+            const aBottom = hasAfter ? parseFloat(afterCs.bottom) || 0 : 0;
+            const aLeft = hasAfter ? parseFloat(afterCs.left) || 0 : 0;
+            const aRight = hasAfter ? parseFloat(afterCs.right) || 0 : 0;
+
+            const hitLeft = Math.min(r.left, r.left + bl + aLeft);
+            const hitRight = Math.max(r.right, r.right - br - aRight);
+            const hitTop = Math.min(r.top, r.top + bt + aTop);
+            const hitBottom = Math.max(r.bottom, r.bottom - bb - aBottom);
+            const hitW = hitRight - hitLeft;
+            const hitH = hitBottom - hitTop;
+
+            const testId = el.getAttribute('data-testid') || '';
+            const ariaLabel = el.getAttribute('aria-label') || '';
+            const labelText = (
+              ariaLabel ||
+              testId ||
+              el.getAttribute('placeholder') ||
+              el.textContent?.trim() ||
+              el.id ||
+              el.tagName
+            )
+              .replace(/\s+/g, ' ')
+              .slice(0, 60);
+
+            // Approved exception 1: Narrow 7-column Calendar day cells below 340px
+            if (vw < 340 && testId.startsWith('calendar-day-')) continue;
+
+            const layer = el.closest('[role="dialog"]')
+              ? 'dialog'
+              : el.closest('nav')
+                ? 'top-nav'
+                : el.id.startsWith('mobile-nav-item-')
+                  ? 'bottom-nav'
+                  : 'main';
+
+            trackedHitBoxes.push({ el, desc: labelText, layer, hitLeft, hitRight, hitTop, hitBottom });
+
+            // Approved exception 2: StatCard 28px info trigger MUST still expand hit box >= 44x44
+            if (ariaLabel.startsWith('Explain ')) {
+              if (hitW >= 43.5 && hitH >= 43.5) continue;
+            }
+
+            const tag = el.tagName.toLowerCase();
+            const inputType = el.getAttribute('type') || 'text';
+            const isTextEntry =
+              tag === 'textarea' ||
+              (tag === 'input' && inputType !== 'checkbox' && inputType !== 'radio');
+            const minRequiredH = isTextEntry ? (label === 'SessionView' ? 47.5 : 39.5) : 43.5;
+
+            if (hitW < 43.5 || hitH < minRequiredH) {
+              results.push({
+                desc: labelText,
+                reason: `hit-box ${Math.round(hitW * 10) / 10}x${Math.round(hitH * 10) / 10} < 44x${minRequiredH}`,
+                visualW: Math.round(r.width * 10) / 10,
+                visualH: Math.round(r.height * 10) / 10,
+                hitW: Math.round(hitW * 10) / 10,
+                hitH: Math.round(hitH * 10) / 10,
+                tag,
+              });
+            }
+          }
+
+          for (let i = 0; i < trackedHitBoxes.length; i++) {
+            const a = trackedHitBoxes[i];
+            for (let j = i + 1; j < trackedHitBoxes.length; j++) {
+              const b = trackedHitBoxes[j];
+              if (a.layer !== b.layer) continue;
+              if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+              const overlapX = Math.min(a.hitRight, b.hitRight) - Math.max(a.hitLeft, b.hitLeft);
+              const overlapY = Math.min(a.hitBottom, b.hitBottom) - Math.max(a.hitTop, b.hitTop);
+              if (overlapX > 1 && overlapY > 1) {
+                results.push({
+                  desc: `${a.desc} <-> ${b.desc}`,
+                  reason: `hit-overlap ${Math.round(overlapX * 10) / 10}x${Math.round(overlapY * 10) / 10}px`,
+                  visualW: Math.round(overlapX * 10) / 10,
+                  visualH: Math.round(overlapY * 10) / 10,
+                  hitW: Math.round(overlapX * 10) / 10,
+                  hitH: Math.round(overlapY * 10) / 10,
+                  tag: 'overlap',
+                });
+              }
+            }
+          }
+
+          return results;
+        },
+        { vw: width, label: surfaceLabel }
+      );
+      if (violations.length > 0) {
+        allMobileViolations.push({ surface: surfaceLabel, width, violations });
+      }
+    };
+
+    const MOBILE_AUDIT_WIDTHS = [320, 360, 390, 428] as const;
+    for (const width of MOBILE_AUDIT_WIDTHS) {
+      await page.setViewportSize({ width, height: 844 });
+
+      await clickPrimaryTab(page, 'dashboard');
+      await auditMobileInteractiveControls('Dashboard & Calendar', width);
+
+      await clickPrimaryTab(page, 'history');
+      await page.getByRole('button', { name: 'Sessions', exact: true }).click();
+      await auditMobileInteractiveControls('History Sessions', width);
+      await page.getByPlaceholder(/Search date/i).fill('zzzznonexistent');
+      await expect(page.getByText('No Matching Sessions')).toBeVisible();
+      await auditMobileInteractiveControls('History EmptyState', width);
+      await page.getByRole('button', { name: 'Clear Filters' }).click();
+      await page.getByRole('button', { name: 'Exercises', exact: true }).click();
+      await expect(page.getByTestId('history-exercise-list')).toBeVisible();
+      await auditMobileInteractiveControls('History Exercises', width);
+
+      await clickPrimaryTab(page, 'analytics');
+      await auditMobileInteractiveControls('Analytics', width);
+
+      await clickPrimaryTab(page, 'manage');
+      await auditMobileInteractiveControls('Manage', width);
+
+      await page.getByRole('button', { name: /Privacy Policy & Data Safety/i }).click();
+      await waitForDialogReady(page);
+      await auditMobileInteractiveControls('PrivacyPolicyModal', width);
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+
+      await page.getByRole('button', { name: 'Edit Program' }).click();
+      await expect(page.getByTestId('cycle-list')).toBeVisible();
+      await auditMobileInteractiveControls('CycleEditor', width);
+
+      await page.getByTestId('cycle-slot-1').click();
+      await expect(page.locator('button[aria-controls^="workout-ex-panel-"]').first()).toBeVisible();
+      await auditMobileInteractiveControls('WorkoutEditor', width);
+
+      await page.locator('button[aria-controls^="workout-ex-panel-"]').first().click();
+      await page.getByRole('button', { name: /Edit Prescription/i }).first().click();
+      await expect(page.getByRole('button', { name: 'Save Changes' })).toBeVisible();
+      await auditMobileInteractiveControls('ExerciseEditor', width);
+
+      await clickPrimaryTab(page, 'dashboard');
+      await page.getByRole('button', { name: 'Start Session' }).click();
+      await expect(page.getByTestId('session-finish-button')).toBeVisible();
+      await waitForAnimationsToSettle(page);
+      await auditMobileInteractiveControls('SessionView', width);
+
+      await page.getByRole('button', { name: 'Exit session' }).click();
+      await waitForDialogReady(page);
+      await auditMobileInteractiveControls('ConfirmationDialog', width);
+      await page.getByRole('button', { name: 'EXECUTE' }).click();
+      await expect(page.getByRole('heading', { level: 1, name: 'Stay Aggressive' })).toBeVisible();
+    }
+
+    expect(
+      allMobileViolations,
+      `Mobile control geometry/overlap violations:\n${JSON.stringify(allMobileViolations, null, 2)}`
+    ).toEqual([]);
   });
 });

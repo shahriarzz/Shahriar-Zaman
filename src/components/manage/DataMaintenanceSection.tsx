@@ -425,6 +425,7 @@ export const DataMaintenanceSection: React.FC = () => {
                 loading={loadingAction === 'export'}
                 icon={<Download size={13} className="text-zinc-400" />}
                 onClick={handleExport}
+                className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[40px] sm:h-10 sm:min-w-0")}
               >
                 {loadingAction === 'export' ? 'Exporting...' : 'Download JSON'}
               </Button>
@@ -435,7 +436,7 @@ export const DataMaintenanceSection: React.FC = () => {
                 loading={loadingAction === 'copy'}
                 icon={copied ? <Check size={13} className="text-emerald-400" /> : <ClipboardCopy size={13} />}
                 onClick={handleCopyClipboard}
-                className="whitespace-nowrap shrink-0"
+                className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[40px] sm:h-10 sm:min-w-0 whitespace-nowrap shrink-0")}
               >
                 {copied ? "Copied!" : "Copy JSON"}
               </Button>
@@ -469,6 +470,7 @@ export const DataMaintenanceSection: React.FC = () => {
                 loading={loadingAction === 'upload'}
                 icon={<Upload size={14} />}
                 onClick={() => fileInputRef.current?.click()}
+                className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[40px] sm:h-10 sm:min-w-0")}
               >
                 {loadingAction === 'upload' ? 'Uploading...' : 'Upload File'}
               </Button>
@@ -477,7 +479,7 @@ export const DataMaintenanceSection: React.FC = () => {
                 variant="outline"
                 size="md"
                 onClick={() => setShowPasteBox(!showPasteBox)}
-                className="whitespace-nowrap shrink-0"
+                className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[40px] sm:h-10 sm:min-w-0 whitespace-nowrap shrink-0")}
               >
                 {showPasteBox ? "Close" : "Paste JSON"}
               </Button>
@@ -628,6 +630,7 @@ export const DataMaintenanceSection: React.FC = () => {
               loading={loadingAction === 'reset_workouts'}
               icon={<RotateCcw size={14} />}
               onClick={handleResetWorkouts}
+              className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[40px] sm:h-10 sm:min-w-0")}
             >
               {loadingAction === 'reset_workouts' ? 'Resetting...' : 'Reset Default Routines'}
             </Button>
@@ -638,6 +641,7 @@ export const DataMaintenanceSection: React.FC = () => {
               loading={loadingAction === 'purge_logs'}
               icon={<Trash2 size={14} />}
               onClick={handlePurgeLogs}
+              className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[40px] sm:h-10 sm:min-w-0")}
             >
               {loadingAction === 'purge_logs' ? 'Deleting...' : 'Delete Training History'}
             </Button>

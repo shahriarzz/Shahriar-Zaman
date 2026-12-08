@@ -895,6 +895,8 @@ describe('StatCard Architecture & Display Regression Suite', () => {
       expect(detailBtn).toBeTruthy();
       expect(detailBtn.hasAttribute('aria-label')).toBe(false);
       expect(detailBtn.getAttribute('aria-labelledby')).toBeTruthy();
+      expect(detailBtn.className).toContain('after:-inset-y-2');
+      expect(detailBtn.className).toContain('after:-inset-x-1');
       expect(resolveAccessibleName(detailBtn)).toContain('+3.5 %');
       expect(infoBtn.getAttribute('aria-haspopup')).toBe('dialog');
       expect(infoBtn.getAttribute('aria-expanded')).toBe('false');

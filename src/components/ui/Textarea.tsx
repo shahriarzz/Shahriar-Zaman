@@ -28,8 +28,8 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(({
   const errorId = `${baseId}-error`;
   const helperId = `${baseId}-helper`;
   const isError = Boolean(error);
-  const hasErrorText = typeof error === 'string';
-  const hasHelperText = Boolean(helperText && !error);
+  const hasErrorText = typeof error === 'string' && error.length > 0;
+  const hasHelperText = Boolean(helperText) && !isError;
 
   const describedByTokens = [
     ...(callerDescribedBy ? callerDescribedBy.split(/\s+/).filter(Boolean) : []),
@@ -62,7 +62,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(({
         aria-invalid={isError || undefined}
         aria-describedby={describedBy}
         className={cn(
-          "w-full font-mono text-xs text-zinc-200 placeholder-zinc-500 outline-none p-3 resize-none",
+          "w-full font-mono text-xs text-zinc-200 placeholder-zinc-400 outline-none p-3 resize-none",
           TRANSITION.colors,
           RADIUS.button,
           variant === 'standard' && cn(
