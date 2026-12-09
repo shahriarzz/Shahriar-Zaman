@@ -1,20 +1,33 @@
-import React, { createContext, useContext, useMemo, useRef } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import { User } from 'firebase/auth';
-import { Workout, SessionLog, AppState, SetLog, ExerciseDefinition, WorkoutExercise } from '../types/fitness';
+import {
+  AppState,
+  ExerciseDefinition,
+  ProgramSchedule,
+  Routine,
+  RoutineExercise,
+  SessionLog,
+  SetLog,
+  TrainingProgram,
+  UnitSystem,
+  UserPreferences,
+} from '../types/fitness';
 import { useFitnessData, FitnessDatabaseSnapshot, CommitFitnessSnapshotOptions } from '../hooks/useFitnessData';
 import { useFitnessSync, AccountResetStatus } from '../hooks/useFitnessSync';
 import { useFitnessExercises } from '../hooks/useFitnessExercises';
-import { useFitnessWorkouts } from '../hooks/useFitnessWorkouts';
+import { useFitnessWorkouts, CreateProgramInput, CreateRoutineInput } from '../hooks/useFitnessWorkouts';
 import { useFitnessLogs, AddLogResult } from '../hooks/useFitnessLogs';
-import { ActiveSession } from '../hooks/useActiveSession';
+import { ActiveSessionDraft, StartActiveSessionInput } from '../hooks/useActiveSession';
 import {
-  useFitnessBackups,
   AutoBackupEntry,
   AutoBackupResult,
+  BackupImportPreviewResult,
   PushAutoBackup,
-  RestoreOperationResult
+  RestoreOperationResult,
+  useFitnessBackups,
 } from '../hooks/useFitnessBackups';
 import { clearDeletedIdsTracker } from '../utils/fitnessSyncHelpers';
+import { resolveActiveProgram } from '../utils/programSchedule';
 import { DatabaseState } from '../state/persistence/databaseMachine';
 import { isFirebaseEmulatorEnabled } from '../lib/firebase';
 import { FitnessDerivedProvider } from './FitnessDerivedContext';
@@ -34,30 +47,71 @@ export interface FitnessContextType {
   accountResetError: string | null;
   retryAccountReset: () => Promise<{ success: boolean; error?: string }>;
 
-  // Domain State
+  // Domain State (Schema v3)
   exerciseDefinitions: ExerciseDefinition[];
-  workouts: Workout[];
+  programs: TrainingProgram[];
+  routines: Routine[];
+  activeProgram: TrainingProgram | null;
   logs: Record<string, SessionLog>;
   appState: AppState;
+  migrationWarnings: string[];
+  dismissMigrationWarnings: () => void;
   databaseLifecycleState: DatabaseState;
   retryStorageCommit: () => { success: boolean; error?: string };
 
   // Exercise Definitions Actions
-  addExerciseDefinition: (def: Omit<ExerciseDefinition, 'id'> & { id?: string }) => Promise<ExerciseDefinition>;
+  addExerciseDefinition: (
+    def: Omit<ExerciseDefinition, 'id' | 'primaryMuscles' | 'secondaryMuscles' | 'equipment' | 'loadMode' | 'trackingMode'> &
+      Partial<Pick<ExerciseDefinition, 'id' | 'primaryMuscles' | 'secondaryMuscles' | 'equipment' | 'loadMode' | 'trackingMode'>>
+  ) => Promise<ExerciseDefinition>;
   updateExerciseDefinition: (def: ExerciseDefinition) => Promise<void>;
-  deleteExerciseDefinition: (id: string) => Promise<void>;
+  archiveExerciseDefinition: (id: string) => Promise<void>;
+  unarchiveExerciseDefinition: (id: string) => Promise<void>;
+  permanentlyDeleteUnusedExerciseDefinition: (id: string) => Promise<{ success: boolean; error?: string }>;
 
-  // Workout Actions
-  setWorkouts: (workouts: Workout[] | ((prev: Workout[]) => Workout[])) => Promise<void>;
-  updateWorkout?: (workout: Workout, options?: { syncCloud?: boolean; recordBackup?: boolean }) => Promise<void>;
-  assignExerciseToWorkout: (workoutId: string, exerciseDefId: string, programming?: Partial<Omit<WorkoutExercise, 'exerciseDefinitionId'>>) => Promise<void>;
-  removeExerciseFromWorkout: (workoutId: string, exerciseDefId: string) => Promise<void>;
-  updateWorkoutExerciseProgramming: (
-    workoutId: string,
+  // Program Actions
+  createProgram: (input: CreateProgramInput) => Promise<TrainingProgram>;
+  updateProgram: (program: TrainingProgram, options?: { syncCloud?: boolean; recordBackup?: boolean }) => Promise<void>;
+  duplicateProgram: (
+    programId: string,
+    options?: { duplicateRoutines?: boolean; newName?: string }
+  ) => Promise<TrainingProgram | null>;
+  archiveProgram: (programId: string) => Promise<void>;
+  restoreProgram: (programId: string) => Promise<void>;
+  setActiveProgram: (programId: string | null) => Promise<{ success: boolean; error?: string }>;
+  updateProgramSchedule: (
+    programId: string,
+    schedule: ProgramSchedule
+  ) => Promise<{ success: boolean; warnings?: string[]; error?: string }>;
+
+  // Routine & Assignment Actions
+  createRoutine: (input: CreateRoutineInput) => Promise<Routine>;
+  setRoutines: (routines: Routine[] | ((prev: Routine[]) => Routine[])) => Promise<void>;
+  updateRoutine: (routine: Routine, options?: { syncCloud?: boolean; recordBackup?: boolean }) => Promise<void>;
+  duplicateRoutine: (routineId: string, newName?: string) => Promise<Routine | null>;
+  archiveRoutine: (routineId: string) => Promise<void>;
+  restoreRoutine: (routineId: string) => Promise<void>;
+  reorderRoutines: (orderedRoutineIds: string[]) => Promise<void>;
+  assignExerciseToRoutine: (
+    routineId: string,
     exerciseDefId: string,
-    programming: Partial<WorkoutExercise>
+    programming?: Partial<Omit<RoutineExercise, 'id' | 'exerciseDefinitionId' | 'order'>>
+  ) => Promise<RoutineExercise | null>;
+  removeExerciseFromRoutine: (routineId: string, routineExerciseId: string) => Promise<void>;
+  reorderRoutineExercises: (routineId: string, orderedAssignmentIds: string[]) => Promise<void>;
+  updateRoutineExercise: (
+    routineId: string,
+    routineExerciseId: string,
+    patch: Partial<Omit<RoutineExercise, 'id'>>
   ) => Promise<void>;
-  deleteWorkout: (workoutId: string) => Promise<void>;
+  groupRoutineExercisesSuperset: (routineId: string, assignmentIds: string[]) => Promise<string | null>;
+  ungroupRoutineExerciseSuperset: (routineId: string, assignmentId: string) => Promise<void>;
+
+  // Preferences
+  updateUserPreferences: (
+    patch: Partial<UserPreferences>
+  ) => Promise<{ success: boolean; preferences?: UserPreferences; error?: string }>;
+  resetDefaultProgramsAndRoutines: () => Promise<void>;
 
   // Log Actions
   addLog: (logId: string, logOriginal: SessionLog) => Promise<AddLogResult>;
@@ -69,24 +123,26 @@ export interface FitnessContextType {
     options?: CommitFitnessSnapshotOptions
   ) => { success: boolean; snapshot: FitnessDatabaseSnapshot };
 
-  // Active Session Actions (Optional on FitnessContextType for mock compatibility; canonical home is ActiveSessionContext)
-  activeSession?: ActiveSession | null;
-  startActiveSession?: (workoutId: string, sets: Record<string, SetLog[]>, startTime?: number) => void;
+  // Active Session Actions (Fallback compatibility)
+  activeSession?: ActiveSessionDraft | null;
+  startActiveSession?: (input: StartActiveSessionInput) => void;
   updateActiveSessionSets?: (sets: Record<string, SetLog[]>) => void;
   clearActiveSession?: () => void;
 
-  // Body Weight Actions
-  logBodyWeight: (date: string, weight: number) => Promise<void>;
+  // Body Weight Actions (canonical kg)
+  logBodyWeight: (date: string, weightKg: number) => Promise<void>;
   deleteBodyWeight: (date: string) => Promise<void>;
 
-  // Backup & Restore Actions
+  // Backup, CSV & Restore Actions
   pushAutoBackup: PushAutoBackup;
   getAutoBackups: () => AutoBackupEntry[];
   clearAutoBackups: () => Promise<AutoBackupResult>;
   restoreAutoBackup: (timestamp: string) => Promise<RestoreOperationResult>;
   createManualBackup: () => Promise<{ success: boolean; message: string }>;
   exportBackup: () => string;
-  importBackup: (backupJson: string) => Promise<RestoreOperationResult>;
+  exportHistoryCsv: () => string;
+  validateBackupImport: (backupJson: string, options?: { importUnitSystem?: UnitSystem }) => BackupImportPreviewResult;
+  importBackup: (backupJson: string, options?: { importUnitSystem?: UnitSystem }) => Promise<RestoreOperationResult>;
   retryPendingCloudSync: () => Promise<RestoreOperationResult>;
   isBackupsLoading: boolean;
   hasPendingCloudSync: boolean;
@@ -97,8 +153,7 @@ export const FitnessContext = createContext<FitnessContextType | undefined>(unde
 registerFitnessContextForFallback(FitnessContext);
 
 const FitnessProviderInner: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { clearActiveSession } = useActiveSessionMeta();
-  // 1. Core local state store
+  const { clearActiveSession, reconcileLoadedDraft } = useActiveSessionMeta();
   const data = useFitnessData();
   const clearAutoBackupsForResetRef = useRef<() => Promise<AutoBackupResult>>(() =>
     Promise.resolve({ success: false, message: 'Backup manager unavailable during reset.' })
@@ -106,10 +161,14 @@ const FitnessProviderInner: React.FC<{ children: React.ReactNode }> = ({ childre
   const hasPendingReconciliationForUidRef = useRef<(uid: string) => boolean>(() => false);
   const activeResetPromiseRef = useRef<Promise<void> | null>(null);
 
-  // Authoritative account-boundary reset coordinator:
-  // Executes forced backup clearing (not UI-gated clear), resets local domain snapshot,
-  // clears in-flight draft, and clears ONLY anonymous tombstones (UID tombstones remain
-  // partitioned by UID so offline deletions survive logout and flush on re-login).
+  // Upgrade legacy active-session drafts once canonical routines & definitions are ready
+  useEffect(() => {
+    const defsMap = new Map<string, ExerciseDefinition>(
+      data.exerciseDefsRef.current.map((d): [string, ExerciseDefinition] => [d.id, d])
+    );
+    reconcileLoadedDraft(data.routinesRef.current, defsMap, data.appStateRef.current.activeProgramId);
+  }, [reconcileLoadedDraft, data.exerciseDefsRef, data.routinesRef, data.appStateRef]);
+
   const resetAccountCoordinator = React.useCallback((): Promise<void> => {
     if (activeResetPromiseRef.current) {
       return activeResetPromiseRef.current;
@@ -117,7 +176,6 @@ const FitnessProviderInner: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const resetPromise = (async () => {
       try {
-        // Synchronously clear account-owned local state before awaiting async IndexedDB cleanup
         data.resetToDefaultData();
         clearActiveSession();
         clearDeletedIdsTracker();
@@ -127,7 +185,7 @@ const FitnessProviderInner: React.FC<{ children: React.ReactNode }> = ({ childre
           throw new Error(clearRes?.message || 'Failed to clear previous account backups cleanly.');
         }
       } catch (err) {
-        console.error("Account boundary reset coordinator error:", err);
+        console.error('Account boundary reset coordinator error:', err);
         throw err;
       } finally {
         activeResetPromiseRef.current = null;
@@ -138,63 +196,72 @@ const FitnessProviderInner: React.FC<{ children: React.ReactNode }> = ({ childre
     return resetPromise;
   }, [data.resetToDefaultData, clearActiveSession]);
 
-  // 2. Realtime Firebase sync & Auth
   const sync = useFitnessSync({
     exerciseDefsRef: data.exerciseDefsRef,
-    workoutsRef: data.workoutsRef,
+    programsRef: data.programsRef,
+    routinesRef: data.routinesRef,
     logsRef: data.logsRef,
     appStateRef: data.appStateRef,
     commitFitnessSnapshot: data.commitFitnessSnapshot,
     resetToDefaultData: resetAccountCoordinator,
-    hasPendingReconciliationForUid: (uid: string) => hasPendingReconciliationForUidRef.current(uid)
+    hasPendingReconciliationForUid: (uid: string) => hasPendingReconciliationForUidRef.current(uid),
   });
 
-  // 3. Backups manager
   const backups = useFitnessBackups({
     user: sync.user,
     exerciseDefsRef: data.exerciseDefsRef,
-    workoutsRef: data.workoutsRef,
+    programsRef: data.programsRef,
+    routinesRef: data.routinesRef,
     logsRef: data.logsRef,
     appStateRef: data.appStateRef,
-    commitFitnessSnapshot: data.commitFitnessSnapshot
+    commitFitnessSnapshot: data.commitFitnessSnapshot,
   });
   clearAutoBackupsForResetRef.current = backups.clearAutoBackupsForAccountReset;
   hasPendingReconciliationForUidRef.current = backups.hasPendingReconciliationForUid;
 
-  // 4. Domain hooks
   const exercises = useFitnessExercises({
     user: sync.user,
     exerciseDefsRef: data.exerciseDefsRef,
-    workoutsRef: data.workoutsRef,
+    programsRef: data.programsRef,
+    routinesRef: data.routinesRef,
     logsRef: data.logsRef,
     appStateRef: data.appStateRef,
     commitFitnessSnapshot: data.commitFitnessSnapshot,
     pushAutoBackup: backups.pushAutoBackup,
     setSyncStatus: sync.setSyncStatus,
-    setSyncError: sync.setSyncError
+    setSyncError: sync.setSyncError,
   });
 
-  const workouts = useFitnessWorkouts({
+  const workoutsAndPrograms = useFitnessWorkouts({
     user: sync.user,
-    workoutsRef: data.workoutsRef,
+    programsRef: data.programsRef,
+    routinesRef: data.routinesRef,
+    exerciseDefsRef: data.exerciseDefsRef,
     logsRef: data.logsRef,
     appStateRef: data.appStateRef,
     commitFitnessSnapshot: data.commitFitnessSnapshot,
     pushAutoBackup: backups.pushAutoBackup,
     setSyncStatus: sync.setSyncStatus,
-    setSyncError: sync.setSyncError
+    setSyncError: sync.setSyncError,
   });
 
   const logs = useFitnessLogs({
     user: sync.user,
     logsRef: data.logsRef,
     appStateRef: data.appStateRef,
-    workoutsRef: data.workoutsRef,
+    programsRef: data.programsRef,
+    routinesRef: data.routinesRef,
+    exerciseDefsRef: data.exerciseDefsRef,
     commitFitnessSnapshot: data.commitFitnessSnapshot,
     pushAutoBackup: backups.pushAutoBackup,
     setSyncStatus: sync.setSyncStatus,
-    setSyncError: sync.setSyncError
+    setSyncError: sync.setSyncError,
   });
+
+  const activeProgram = useMemo(
+    () => resolveActiveProgram(data.programs, data.appState.activeProgramId),
+    [data.programs, data.appState.activeProgramId]
+  );
 
   const e2eUiOverride = useMemo(() => {
     if (!isFirebaseEmulatorEnabled || typeof window === 'undefined') return null;
@@ -215,103 +282,135 @@ const FitnessProviderInner: React.FC<{ children: React.ReactNode }> = ({ childre
       ? e2eUiOverride.pendingCloudSyncError
       : backups.pendingCloudSyncError;
 
-  const value = useMemo<FitnessContextType>(() => ({
-    user: resolvedUser,
-    loading: sync.loading,
-    syncStatus: resolvedSyncStatus,
-    syncError: resolvedSyncError,
-    authError: sync.authError,
-    login: sync.login,
-    logout: sync.logout,
-    retrySync: sync.retrySync,
-    accountResetStatus: sync.accountResetStatus,
-    accountResetError: sync.accountResetError,
-    retryAccountReset: sync.retryAccountReset,
+  const value = useMemo<FitnessContextType>(
+    () => ({
+      user: resolvedUser,
+      loading: sync.loading,
+      syncStatus: resolvedSyncStatus,
+      syncError: resolvedSyncError,
+      authError: sync.authError,
+      login: sync.login,
+      logout: sync.logout,
+      retrySync: sync.retrySync,
+      accountResetStatus: sync.accountResetStatus,
+      accountResetError: sync.accountResetError,
+      retryAccountReset: sync.retryAccountReset,
 
-    exerciseDefinitions: data.exerciseDefinitions,
-    workouts: data.workouts,
-    logs: data.logs,
-    appState: data.appState,
-    databaseLifecycleState: data.databaseLifecycleState,
-    retryStorageCommit: data.retryStorageCommit,
+      exerciseDefinitions: data.exerciseDefinitions,
+      programs: data.programs,
+      routines: data.routines,
+      activeProgram,
+      logs: data.logs,
+      appState: data.appState,
+      migrationWarnings: data.migrationWarnings,
+      dismissMigrationWarnings: data.dismissMigrationWarnings,
+      databaseLifecycleState: data.databaseLifecycleState,
+      retryStorageCommit: data.retryStorageCommit,
 
-    addExerciseDefinition: exercises.addExerciseDefinition,
-    updateExerciseDefinition: exercises.updateExerciseDefinition,
-    deleteExerciseDefinition: exercises.deleteExerciseDefinition,
+      addExerciseDefinition: exercises.addExerciseDefinition,
+      updateExerciseDefinition: exercises.updateExerciseDefinition,
+      archiveExerciseDefinition: exercises.archiveExerciseDefinition,
+      unarchiveExerciseDefinition: exercises.unarchiveExerciseDefinition,
+      permanentlyDeleteUnusedExerciseDefinition: exercises.permanentlyDeleteUnusedExerciseDefinition,
 
-    setWorkouts: workouts.setWorkouts,
-    updateWorkout: workouts.updateWorkout,
-    assignExerciseToWorkout: workouts.assignExerciseToWorkout,
-    removeExerciseFromWorkout: workouts.removeExerciseFromWorkout,
-    updateWorkoutExerciseProgramming: workouts.updateWorkoutExerciseProgramming,
-    deleteWorkout: workouts.deleteWorkout,
+      createProgram: workoutsAndPrograms.createProgram,
+      updateProgram: workoutsAndPrograms.updateProgram,
+      duplicateProgram: workoutsAndPrograms.duplicateProgram,
+      archiveProgram: workoutsAndPrograms.archiveProgram,
+      restoreProgram: workoutsAndPrograms.restoreProgram,
+      setActiveProgram: workoutsAndPrograms.setActiveProgram,
+      updateProgramSchedule: workoutsAndPrograms.updateProgramSchedule,
 
-    addLog: logs.addLog,
-    deleteLog: logs.deleteLog,
-    resetLogs: logs.resetLogs,
-    updateCycleStart: logs.updateCycleStart,
+      createRoutine: workoutsAndPrograms.createRoutine,
+      setRoutines: workoutsAndPrograms.setRoutines,
+      updateRoutine: workoutsAndPrograms.updateRoutine,
+      duplicateRoutine: workoutsAndPrograms.duplicateRoutine,
+      archiveRoutine: workoutsAndPrograms.archiveRoutine,
+      restoreRoutine: workoutsAndPrograms.restoreRoutine,
+      reorderRoutines: workoutsAndPrograms.reorderRoutines,
+      assignExerciseToRoutine: workoutsAndPrograms.assignExerciseToRoutine,
+      removeExerciseFromRoutine: workoutsAndPrograms.removeExerciseFromRoutine,
+      reorderRoutineExercises: workoutsAndPrograms.reorderRoutineExercises,
+      updateRoutineExercise: workoutsAndPrograms.updateRoutineExercise,
+      groupRoutineExercisesSuperset: workoutsAndPrograms.groupRoutineExercisesSuperset,
+      ungroupRoutineExerciseSuperset: workoutsAndPrograms.ungroupRoutineExerciseSuperset,
 
-    logBodyWeight: logs.logBodyWeight,
-    deleteBodyWeight: logs.deleteBodyWeight,
+      updateUserPreferences: workoutsAndPrograms.updateUserPreferences,
+      resetDefaultProgramsAndRoutines: workoutsAndPrograms.resetDefaultProgramsAndRoutines,
 
-    commitFitnessSnapshot: data.commitFitnessSnapshot,
-    pushAutoBackup: backups.pushAutoBackup,
-    getAutoBackups: backups.getAutoBackups,
-    clearAutoBackups: backups.clearAutoBackups,
-    restoreAutoBackup: backups.restoreAutoBackup,
-    createManualBackup: backups.createManualBackup,
-    exportBackup: backups.exportBackup,
-    importBackup: backups.importBackup,
-    retryPendingCloudSync: backups.retryPendingCloudSync,
-    isBackupsLoading: backups.isBackupsLoading,
-    hasPendingCloudSync: resolvedHasPendingCloudSync,
-    pendingCloudSyncError: resolvedPendingCloudSyncError
-  }), [
-    resolvedUser,
-    sync.loading,
-    resolvedSyncStatus,
-    resolvedSyncError,
-    sync.authError,
-    sync.login,
-    sync.logout,
-    sync.retrySync,
-    sync.accountResetStatus,
-    sync.accountResetError,
-    sync.retryAccountReset,
-    data.exerciseDefinitions,
-    data.workouts,
-    data.logs,
-    data.appState,
-    data.databaseLifecycleState,
-    data.retryStorageCommit,
-    data.commitFitnessSnapshot,
-    exercises.addExerciseDefinition,
-    exercises.updateExerciseDefinition,
-    exercises.deleteExerciseDefinition,
-    workouts.setWorkouts,
-    workouts.updateWorkout,
-    workouts.assignExerciseToWorkout,
-    workouts.removeExerciseFromWorkout,
-    workouts.updateWorkoutExerciseProgramming,
-    workouts.deleteWorkout,
-    logs.addLog,
-    logs.deleteLog,
-    logs.resetLogs,
-    logs.updateCycleStart,
-    logs.logBodyWeight,
-    logs.deleteBodyWeight,
-    backups.pushAutoBackup,
-    backups.getAutoBackups,
-    backups.clearAutoBackups,
-    backups.restoreAutoBackup,
-    backups.createManualBackup,
-    backups.exportBackup,
-    backups.importBackup,
-    backups.retryPendingCloudSync,
-    backups.isBackupsLoading,
-    backups.hasPendingCloudSync,
-    backups.pendingCloudSyncError
-  ]);
+      addLog: logs.addLog,
+      deleteLog: logs.deleteLog,
+      resetLogs: logs.resetLogs,
+      updateCycleStart: logs.updateCycleStart,
+
+      logBodyWeight: logs.logBodyWeight,
+      deleteBodyWeight: logs.deleteBodyWeight,
+
+      commitFitnessSnapshot: data.commitFitnessSnapshot,
+      pushAutoBackup: backups.pushAutoBackup,
+      getAutoBackups: backups.getAutoBackups,
+      clearAutoBackups: backups.clearAutoBackups,
+      restoreAutoBackup: backups.restoreAutoBackup,
+      createManualBackup: backups.createManualBackup,
+      exportBackup: backups.exportBackup,
+      exportHistoryCsv: backups.exportHistoryCsv,
+      validateBackupImport: backups.validateBackupImport,
+      importBackup: backups.importBackup,
+      retryPendingCloudSync: backups.retryPendingCloudSync,
+      isBackupsLoading: backups.isBackupsLoading,
+      hasPendingCloudSync: resolvedHasPendingCloudSync,
+      pendingCloudSyncError: resolvedPendingCloudSyncError,
+    }),
+    [
+      resolvedUser,
+      sync.loading,
+      resolvedSyncStatus,
+      resolvedSyncError,
+      sync.authError,
+      sync.login,
+      sync.logout,
+      sync.retrySync,
+      sync.accountResetStatus,
+      sync.accountResetError,
+      sync.retryAccountReset,
+      data.exerciseDefinitions,
+      data.programs,
+      data.routines,
+      activeProgram,
+      data.logs,
+      data.appState,
+      data.migrationWarnings,
+      data.dismissMigrationWarnings,
+      data.databaseLifecycleState,
+      data.retryStorageCommit,
+      data.commitFitnessSnapshot,
+      exercises.addExerciseDefinition,
+      exercises.updateExerciseDefinition,
+      exercises.archiveExerciseDefinition,
+      exercises.unarchiveExerciseDefinition,
+      exercises.permanentlyDeleteUnusedExerciseDefinition,
+      workoutsAndPrograms,
+      logs.addLog,
+      logs.deleteLog,
+      logs.resetLogs,
+      logs.updateCycleStart,
+      logs.logBodyWeight,
+      logs.deleteBodyWeight,
+      backups.pushAutoBackup,
+      backups.getAutoBackups,
+      backups.clearAutoBackups,
+      backups.restoreAutoBackup,
+      backups.createManualBackup,
+      backups.exportBackup,
+      backups.exportHistoryCsv,
+      backups.validateBackupImport,
+      backups.importBackup,
+      backups.retryPendingCloudSync,
+      backups.isBackupsLoading,
+      resolvedHasPendingCloudSync,
+      resolvedPendingCloudSyncError,
+    ]
+  );
 
   return (
     <FitnessContext.Provider value={value}>

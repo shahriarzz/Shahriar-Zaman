@@ -2,79 +2,117 @@
   "entities": {
     "User": {
       "title": "User Profile",
-      "description": "Global settings for the user",
+      "description": "Global settings, preferences, active program pointer, and body-weight state for the user",
       "type": "object",
       "properties": {
-        "cycleStart": { "type": "string", "format": "date", "description": "The date the 8-day cycle started" },
+        "activeProgramId": { "type": ["string", "null"], "description": "Active TrainingProgram document ID or null" },
+        "preferences": { "type": "object", "description": "Canonical user training and unit display preferences" },
+        "cycleStart": { "type": "string", "format": "date", "description": "Compatibility anchor date synced with active rotation program" },
         "cycleStartUpdatedAt": { "type": "number", "description": "Epoch milliseconds timestamp isolated to cycleStart mutations" },
-        "weightLog": { "type": "object", "description": "Map of date string to body weight number or { weight, updatedAt }" },
+        "weightLog": { "type": "object", "description": "Map of date string to body weight in kg or { weight, updatedAt }" },
         "deletedWeightDates": { "type": "object", "description": "Map of date string to canonical deletion epoch milliseconds" },
         "updatedAt": { "type": "number", "description": "Last mutation epoch milliseconds timestamp" }
-      },
-      "required": ["cycleStart"]
+      }
     },
-    "Workout": {
-      "title": "Workout Template",
-      "description": "Defined workout routine",
+    "TrainingProgram": {
+      "title": "Training Program",
+      "description": "User training program containing routine references and schedule rules",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "routineIds": { "type": "array" },
+        "schedule": { "type": "object" },
+        "status": { "type": "string" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "name", "routineIds", "schedule", "status"]
+    },
+    "Routine": {
+      "title": "Routine Template",
+      "description": "Reusable workout routine containing ordered exercise assignments",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
         "name": { "type": "string" },
         "badge": { "type": "string" },
+        "description": { "type": "string" },
         "type": { "type": "string" },
-        "exercises": { "type": "array" },
+        "exerciseAssignments": { "type": "array" },
         "cardio": { "type": "object" },
-        "cycleDay": { "type": "number" },
-        "isCore": { "type": "boolean" },
-        "isRest": { "type": "boolean" },
-        "restNotes": { "type": "array" }
+        "restNotes": { "type": "array" },
+        "status": { "type": "string" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
       },
-      "required": ["id", "name", "type"]
+      "required": ["id", "name", "type", "exerciseAssignments", "status"]
     },
     "SessionLog": {
       "title": "Session Log",
-      "description": "A completed or partial workout session recorded by the user",
+      "description": "Completed or partial workout session keyed by routineExerciseId with immutable snapshots",
       "type": "object",
       "properties": {
-        "workoutId": { "type": "string" },
+        "routineId": { "type": "string" },
+        "programId": { "type": "string" },
         "date": { "type": "string", "format": "date" },
         "sets": { "type": "object" },
+        "routineSnapshot": { "type": "object" },
+        "exerciseSnapshots": { "type": "object" },
         "complete": { "type": "boolean" },
-        "duration": { "type": "number" }
+        "durationMinutes": { "type": "number" }
       },
-      "required": ["workoutId", "date", "sets"]
+      "required": ["routineId", "date", "sets", "routineSnapshot", "exerciseSnapshots"]
     },
     "ExerciseDefinition": {
       "title": "Exercise Definition",
-      "description": "Master library definition of an exercise movement",
+      "description": "Canonical exercise library definition with structured anatomical and tracking metadata",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
         "name": { "type": "string" },
+        "aliases": { "type": "array" },
         "target": { "type": "string" },
-        "equipment": { "type": "string" },
+        "primaryMuscles": { "type": "array" },
+        "secondaryMuscles": { "type": "array" },
+        "equipment": { "type": "array" },
+        "customEquipment": { "type": "string" },
+        "movementPattern": { "type": "string" },
+        "loadMode": { "type": "string" },
+        "trackingMode": { "type": "string" },
+        "laterality": { "type": "string" },
         "instructions": { "type": "string" },
-        "tags": { "type": "array" }
+        "tags": { "type": "array" },
+        "archivedAt": { "type": "number" }
       },
-      "required": ["id", "name", "target"]
+      "required": ["id", "name", "primaryMuscles", "secondaryMuscles", "equipment", "loadMode", "trackingMode"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": "User",
-      "description": "User configuration and cycle state"
+      "description": "User profile, active program selection, preferences, and body weight history"
     },
     "/users/{userId}/exerciseDefinitions/{exerciseDefId}": {
       "schema": "ExerciseDefinition",
       "description": "Master library of reusable exercise definitions"
     },
-    "/users/{userId}/workouts/{workoutId}": {
-      "schema": "Workout",
-      "description": "User's customized or default workout templates"
+    "/users/{userId}/programs/{programId}": {
+      "schema": "TrainingProgram",
+      "description": "User training programs and schedule definitions"
     },
-    "/users/{userId}/logs/{logDate}": {
+    "/users/{userId}/routines/{routineId}": {
+      "schema": "Routine",
+      "description": "Reusable workout routine templates with assignment-ID exercise placements"
+    },
+    "/users/{userId}/workouts/{workoutId}": {
+      "schema": "Routine",
+      "description": "Legacy schema-v2 workout templates (read-only migration path)"
+    },
+    "/users/{userId}/logs/{logId}": {
       "schema": "SessionLog",
-      "description": "History of workout sessions"
+      "description": "History of workout sessions with immutable routine and exercise snapshots"
     }
   }
 }

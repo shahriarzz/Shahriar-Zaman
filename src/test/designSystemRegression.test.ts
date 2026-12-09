@@ -57,8 +57,16 @@ import { FitnessDerivedContext } from '../context/FitnessDerivedContext';
 import { ConfirmContext } from '../context/ConfirmContext';
 import { buildFitnessIndex } from '../utils/fitnessDerivedSelectors';
 import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
+import { getContrastRatioFromHex } from '../utils/colorContrast';
 import { INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
-import { SessionLog, Workout } from '../types/fitness';
+import { SessionLog, Routine } from '../types/fitness';
+import {
+  makeTestAppState,
+  makeTestExercise,
+  makeTestRoutine,
+  makeTestRoutineExercise,
+  makeTestSessionLog,
+} from './testFixtures';
 
 /**
  * Design System Regression & Invariant Test Suite.
@@ -853,7 +861,7 @@ describe('Design System Consolidation & Token Contracts', () => {
 
       const workoutEditorSrc = fs.readFileSync(path.join(rootDir, 'src/components/manage/WorkoutEditor.tsx'), 'utf8');
       expect(workoutEditorSrc).toContain('size="icon"');
-      expect(workoutEditorSrc).toContain('aria-label={isExpanded ? "Collapse exercise details" : "Expand exercise details"}');
+      expect(workoutEditorSrc).toMatch(/aria-label=\{isExpanded \? ['"]Collapse exercise details['"] : ['"]Expand exercise details['"]\}/);
     });
 
     it('documents that headless JSDOM does not calculate live CSS pixel layout geometry and distinguishes token contract from real-browser layout', () => {
@@ -1877,28 +1885,30 @@ describe('Design System Consolidation & Token Contracts', () => {
     it('verifies Calendar rendered behavior: accessible labels, today state, disabled adjacent dates, and visible focus', () => {
       const defsMap = createExerciseDefinitionMap(INITIAL_EXERCISE_DEFINITIONS);
       // Create a mock log with completed sets to test status label in aria-label
-      const mockLog: SessionLog = {
+      const mockLog: SessionLog = makeTestSessionLog({
         id: 'test-log-today',
         date: format(new Date(), 'yyyy-MM-dd'),
-        workoutId: 'push-a',
+        routineId: 'push-a',
+        routineSnapshot: { name: 'Push A', type: 'push' },
         complete: true,
         durationMinutes: 45,
         sets: {
           'bench-press': [{ id: 's1', reps: '8', weight: '80', done: true }]
         }
-      };
+      });
       const mockIndex = buildFitnessIndex([mockLog], defsMap);
 
       act(() => {
         root.render(
           React.createElement(
             FitnessContext.Provider,
-            { value: { workouts: [] } as any },
+            { value: { routines: [], activeProgram: null } as any },
             React.createElement(
               FitnessDerivedContext.Provider,
               {
                 value: {
                   index: mockIndex,
+                  routineMap: new Map(),
                   workoutMap: new Map(),
                   coreWorkoutByCycleDayMap: new Map(),
                   getCycleDayForDate: () => 1,
@@ -1935,7 +1945,7 @@ describe('Design System Consolidation & Token Contracts', () => {
       // Verify that today's date cell includes full date and the status label (from mockLog)
       const todayBtn = container.querySelector('button[aria-current="date"]') as HTMLButtonElement;
       expect(todayBtn).toBeTruthy();
-      expect(todayBtn.getAttribute('aria-label')).toBe(`${format(new Date(), 'MMMM d, yyyy')}, session`);
+      expect(todayBtn.getAttribute('aria-label')).toBe(`${format(new Date(), 'MMMM d, yyyy')}, push`);
 
       // 3. Assert today and selected states independently:
       // When initially rendered: today is NOT selected
@@ -1977,28 +1987,33 @@ describe('Design System Consolidation & Token Contracts', () => {
     });
 
     it('verifies real SessionView and HistoryView input regions preserve numeric entry, callbacks, and narrow set grid', async () => {
-      const mockWorkout: Workout = {
+      const mockWorkout: Routine = makeTestRoutine({
         id: 'push-a',
         name: 'Push Protocol Alpha',
         badge: 'PUSH A',
-        cycleDay: 1,
         type: 'push',
-        exercises: [
-          {
-            sets: 3,
-            reps: '5-8',
+        exerciseAssignments: [
+          makeTestRoutineExercise({
+            id: 'bench-press',
+            prescribedSets: 3,
+            prescribedReps: '5-8',
             exerciseDefinitionId: 'bench-press',
-          },
+          }),
         ],
-      };
+      });
 
-      const defsMap = createExerciseDefinitionMap(INITIAL_EXERCISE_DEFINITIONS);
+      const testDefs = [
+        makeTestExercise({ id: 'bench-press', name: 'Barbell Bench Press', target: 'Chest' }),
+        ...INITIAL_EXERCISE_DEFINITIONS,
+      ];
+      const defsMap = createExerciseDefinitionMap(testDefs);
       const mockIndex = buildFitnessIndex([], defsMap);
 
       const mockFitnessContextValue = {
-        workouts: [mockWorkout],
-        exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-        appState: { cycleStart: '2026-10-25' },
+        routines: [mockWorkout],
+        activeProgram: null,
+        exerciseDefinitions: testDefs,
+        appState: makeTestAppState({ cycleStart: '2026-10-25' }),
         addLog: vi.fn(),
         updateCycleStart: vi.fn(),
         activeSession: null,
@@ -2019,6 +2034,7 @@ describe('Design System Consolidation & Token Contracts', () => {
                 value: {
                   index: mockIndex,
                   getLatestForExercise: () => null,
+                  getLatestForAssignment: () => null,
                   getWeightPRForExercise: () => null,
                   getE1RMPRForExercise: () => null,
                   getHistoryForExercise: () => [],
@@ -2027,7 +2043,7 @@ describe('Design System Consolidation & Token Contracts', () => {
               React.createElement(
                 ConfirmContext.Provider,
                 { value: { confirm: vi.fn().mockResolvedValue(true) } as any },
-                React.createElement(SessionView, { workoutId: 'push-a', onExit: vi.fn() })
+                React.createElement(SessionView, { routineId: 'push-a', onExit: vi.fn() })
               )
             )
           )
@@ -2144,25 +2160,26 @@ describe('Design System Consolidation & Token Contracts', () => {
     });
 
     it('renders and verifies real HistoryView editing region inputs, validation, and save callback propagation', async () => {
-      const mockWorkout: Workout = {
+      const mockWorkout: Routine = makeTestRoutine({
         id: 'push-a',
         name: 'Push Protocol Alpha',
         badge: 'PUSH A',
-        cycleDay: 1,
         type: 'push',
-        exercises: [
-          {
-            sets: 3,
-            reps: '5-8',
+        exerciseAssignments: [
+          makeTestRoutineExercise({
+            id: 'bench-press',
+            prescribedSets: 3,
+            prescribedReps: '5-8',
             exerciseDefinitionId: 'bench-press',
-          },
+          }),
         ],
-      };
+      });
 
-      const mockHistoricalLog: SessionLog = {
+      const mockHistoricalLog: SessionLog = makeTestSessionLog({
         id: 'history-log-1',
         date: '2026-10-25',
-        workoutId: 'push-a',
+        routineId: 'push-a',
+        routineSnapshot: { name: 'Push Protocol Alpha', type: 'push' },
         complete: true,
         durationMinutes: 45,
         sets: {
@@ -2170,16 +2187,22 @@ describe('Design System Consolidation & Token Contracts', () => {
             { id: 'h-s1', reps: '8', weight: '80', done: true }
           ]
         }
-      };
+      });
 
       const mockAddLog = vi.fn().mockResolvedValue(undefined);
       const mockDeleteLog = vi.fn().mockResolvedValue(undefined);
 
+      const historyDefs = [
+        makeTestExercise({ id: 'bench-press', name: 'Barbell Bench Press', target: 'Chest' }),
+        ...INITIAL_EXERCISE_DEFINITIONS,
+      ];
+
       const mockHistoryFitnessContext = {
-        logs: [mockHistoricalLog],
-        workouts: [mockWorkout],
-        exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-        appState: { cycleStart: '2026-10-25' },
+        logs: { 'history-log-1': mockHistoricalLog },
+        routines: [mockWorkout],
+        activeProgram: null,
+        exerciseDefinitions: historyDefs,
+        appState: makeTestAppState({ cycleStart: '2026-10-25' }),
         addLog: mockAddLog,
         deleteLog: mockDeleteLog,
         updateCycleStart: vi.fn(),
@@ -2190,11 +2213,12 @@ describe('Design System Consolidation & Token Contracts', () => {
         user: null,
       };
 
-      const historyDefsMap = createExerciseDefinitionMap(INITIAL_EXERCISE_DEFINITIONS);
+      const historyDefsMap = createExerciseDefinitionMap(historyDefs);
       const historyIndex = buildFitnessIndex([mockHistoricalLog], historyDefsMap);
 
       const mockHistoryDerivedContext = {
         sortedLogs: [mockHistoricalLog],
+        routineMap: new Map([[mockWorkout.id, mockWorkout]]),
         workoutMap: new Map([[mockWorkout.id, mockWorkout]]),
         index: historyIndex,
         prEvents: [],
@@ -2332,19 +2356,23 @@ describe('Design System Consolidation & Token Contracts', () => {
     });
 
     it('verifies SessionView Finish button accessible name, native expandable ExerciseCard headers, sibling Coach Tip button, and 44px controls', async () => {
-      const mockWorkout: Workout = {
+      const mockWorkout: Routine = makeTestRoutine({
         id: 'push-a',
         name: 'Push Protocol Alpha',
         badge: 'PUSH A',
-        cycleDay: 1,
         type: 'push',
-        exercises: [
-          { sets: 2, reps: '5-8', exerciseDefinitionId: 'bench-press' },
-          { sets: 2, reps: '8-10', exerciseDefinitionId: 'incline-db-press' },
+        exerciseAssignments: [
+          makeTestRoutineExercise({ id: 'bench-press', order: 0, prescribedSets: 2, prescribedReps: '5-8', exerciseDefinitionId: 'bench-press' }),
+          makeTestRoutineExercise({ id: 'incline-db-press', order: 1, prescribedSets: 2, prescribedReps: '8-10', exerciseDefinitionId: 'incline-db-press' }),
         ],
-      };
+      });
 
-      const defsMap = createExerciseDefinitionMap(INITIAL_EXERCISE_DEFINITIONS);
+      const sessionDefs = [
+        makeTestExercise({ id: 'bench-press', name: 'Barbell Bench Press', target: 'Chest' }),
+        makeTestExercise({ id: 'incline-db-press', name: 'Incline DB Press', target: 'Upper Chest' }),
+        ...INITIAL_EXERCISE_DEFINITIONS,
+      ];
+      const defsMap = createExerciseDefinitionMap(sessionDefs);
       const mockIndex = buildFitnessIndex([], defsMap);
 
       await act(async () => {
@@ -2353,9 +2381,10 @@ describe('Design System Consolidation & Token Contracts', () => {
             FitnessContext.Provider,
             {
               value: {
-                workouts: [mockWorkout],
-                exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-                appState: { cycleStart: '2026-10-25' },
+                routines: [mockWorkout],
+                activeProgram: null,
+                exerciseDefinitions: sessionDefs,
+                appState: makeTestAppState({ cycleStart: '2026-10-25' }),
                 addLog: vi.fn(),
                 updateCycleStart: vi.fn(),
                 activeSession: null,
@@ -2371,6 +2400,7 @@ describe('Design System Consolidation & Token Contracts', () => {
                 value: {
                   index: mockIndex,
                   getLatestForExercise: () => null,
+                  getLatestForAssignment: () => null,
                   getWeightPRForExercise: () => null,
                   getE1RMPRForExercise: () => null,
                   getHistoryForExercise: () => [],
@@ -2379,7 +2409,7 @@ describe('Design System Consolidation & Token Contracts', () => {
               React.createElement(
                 ConfirmContext.Provider,
                 { value: { confirm: vi.fn().mockResolvedValue(true) } as any },
-                React.createElement(SessionView, { workoutId: 'push-a', onExit: vi.fn() })
+                React.createElement(SessionView, { routineId: 'push-a', onExit: vi.fn() })
               )
             )
           )
@@ -2439,27 +2469,33 @@ describe('Design System Consolidation & Token Contracts', () => {
     });
 
     it('verifies HistoryView native expandable rows, non-nested Edit/Purge buttons, flat card surface, and subsection title', async () => {
-      const mockWorkout: Workout = {
+      const mockWorkout: Routine = makeTestRoutine({
         id: 'push-a',
         name: 'Push Protocol Alpha',
         badge: 'PUSH A',
-        cycleDay: 1,
         type: 'push',
-        exercises: [{ sets: 1, reps: '8', exerciseDefinitionId: 'bench-press' }],
-      };
+        exerciseAssignments: [
+          makeTestRoutineExercise({ id: 'bench-press', prescribedSets: 1, prescribedReps: '8', exerciseDefinitionId: 'bench-press' }),
+        ],
+      });
 
-      const mockHistoricalLog: SessionLog = {
+      const mockHistoricalLog: SessionLog = makeTestSessionLog({
         id: 'history-row-1',
         date: '2026-10-25',
-        workoutId: 'push-a',
+        routineId: 'push-a',
+        routineSnapshot: { name: 'Push Protocol Alpha', type: 'push' },
         complete: true,
         durationMinutes: 45,
         sets: {
           'bench-press': [{ id: 'h-s1', reps: '8', weight: '80', done: true }],
         },
-      };
+      });
 
-      const defsMap = createExerciseDefinitionMap(INITIAL_EXERCISE_DEFINITIONS);
+      const historyDefs = [
+        makeTestExercise({ id: 'bench-press', name: 'Barbell Bench Press', target: 'Chest' }),
+        ...INITIAL_EXERCISE_DEFINITIONS,
+      ];
+      const defsMap = createExerciseDefinitionMap(historyDefs);
       const historyIndex = buildFitnessIndex([mockHistoricalLog], defsMap);
 
       await act(async () => {
@@ -2469,9 +2505,10 @@ describe('Design System Consolidation & Token Contracts', () => {
             {
               value: {
                 logs: { 'history-row-1': mockHistoricalLog },
-                workouts: [mockWorkout],
-                exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-                appState: { cycleStart: '2026-10-25' },
+                routines: [mockWorkout],
+                activeProgram: null,
+                exerciseDefinitions: historyDefs,
+                appState: makeTestAppState({ cycleStart: '2026-10-25' }),
                 addLog: vi.fn().mockResolvedValue(undefined),
                 deleteLog: vi.fn().mockResolvedValue(undefined),
                 updateCycleStart: vi.fn(),
@@ -2487,6 +2524,7 @@ describe('Design System Consolidation & Token Contracts', () => {
               {
                 value: {
                   sortedLogs: [mockHistoricalLog],
+                  routineMap: new Map([[mockWorkout.id, mockWorkout]]),
                   workoutMap: new Map([[mockWorkout.id, mockWorkout]]),
                   index: historyIndex,
                   prEvents: [],
@@ -2553,12 +2591,13 @@ describe('Design System Consolidation & Token Contracts', () => {
         root.render(
           React.createElement(
             FitnessContext.Provider,
-            { value: { workouts: [] } as any },
+            { value: { routines: [], activeProgram: null } as any },
             React.createElement(
               FitnessDerivedContext.Provider,
               {
                 value: {
                   index: mockIndex,
+                  routineMap: new Map(),
                   workoutMap: new Map(),
                   coreWorkoutByCycleDayMap: new Map(),
                   getCycleDayForDate: () => 1,
@@ -2579,23 +2618,25 @@ describe('Design System Consolidation & Token Contracts', () => {
     });
 
     it('verifies WorkoutEditor and ExerciseEditor expose accessible native toggle buttons with aria-pressed and non-nested headers', () => {
-      const mockWorkout: Workout = {
+      const editorDefs = [
+        makeTestExercise({ id: 'bench-press', name: 'Barbell Bench Press', target: 'Chest', tags: ['compound'] }),
+        ...INITIAL_EXERCISE_DEFINITIONS,
+      ];
+      const assignment = makeTestRoutineExercise({
+        id: 'we-1',
+        exerciseDefinitionId: 'bench-press',
+        prescribedSets: 3,
+        prescribedReps: '5-8',
+        restSeconds: 120,
+        tags: ['priority'],
+      });
+      const mockRoutine: Routine = makeTestRoutine({
         id: 'push-a',
         name: 'Push Protocol Alpha',
         badge: 'PUSH A',
-        cycleDay: 1,
         type: 'push',
-        exercises: [
-          {
-            id: 'we-1',
-            exerciseDefinitionId: 'bench-press',
-            sets: 3,
-            reps: '5-8',
-            rest: '120s',
-            tags: ['priority'],
-          } as any,
-        ],
-      };
+        exerciseAssignments: [assignment],
+      });
 
       act(() => {
         root.render(
@@ -2603,8 +2644,9 @@ describe('Design System Consolidation & Token Contracts', () => {
             FitnessContext.Provider,
             {
               value: {
-                workouts: [mockWorkout],
-                exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
+                routines: [mockRoutine],
+                exerciseDefinitions: editorDefs,
+                appState: makeTestAppState(),
                 addExerciseDefinition: vi.fn(),
               } as any,
             },
@@ -2612,9 +2654,9 @@ describe('Design System Consolidation & Token Contracts', () => {
               ConfirmContext.Provider,
               { value: { confirm: vi.fn().mockResolvedValue(true) } as any },
               React.createElement(WorkoutEditor, {
-                workout: mockWorkout,
-                allWorkouts: [mockWorkout],
-                onSaveWorkout: vi.fn(),
+                routine: mockRoutine,
+                allRoutines: [mockRoutine],
+                onSaveRoutine: vi.fn(),
                 onOpenExerciseEditor: vi.fn(),
                 onBack: vi.fn(),
               })
@@ -2650,27 +2692,20 @@ describe('Design System Consolidation & Token Contracts', () => {
       // Render ExerciseEditor and confirm tag toggle buttons expose aria-pressed and touch targets
       act(() => {
         root.render(
-          React.createElement(ExerciseEditor, {
-            exercise: {
-              id: 'bench-press',
-              exerciseDefinitionId: 'bench-press',
-              name: 'Barbell Bench Press',
-              target: 'Chest',
-              sets: 3,
-              reps: '8',
-              tags: ['compound'],
-            },
-            workout: {
-              id: 'push-a',
-              name: 'Push Protocol Alpha',
-              badge: 'PUSH A',
-              cycleDay: 1,
-              type: 'push',
-              exercises: [],
-            } as any,
-            onSave: vi.fn(),
-            onCancel: vi.fn(),
-          })
+          React.createElement(
+            ConfirmContext.Provider,
+            { value: { confirm: vi.fn().mockResolvedValue(true) } as any },
+            React.createElement(ExerciseEditor, {
+              definition: editorDefs[0],
+              assignment,
+              routine: mockRoutine,
+              allDefinitions: editorDefs,
+              routines: [mockRoutine],
+              onSaveDefinition: vi.fn(),
+              onSaveAssignment: vi.fn(),
+              onCancel: vi.fn(),
+            })
+          )
         );
       });
 
@@ -3421,25 +3456,6 @@ describe('Design System Consolidation & Token Contracts', () => {
     });
 
     it('computes WCAG luminance contrast >= 4.5:1 on solid Badge across all semantic and workout colors', () => {
-      const hexToRgb = (hex: string) => {
-        const clean = hex.replace('#', '');
-        const norm = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
-        const intVal = Number.parseInt(norm, 16);
-        return [(intVal >> 16) & 255, (intVal >> 8) & 255, intVal & 255];
-      };
-      const relLum = (hex: string) => {
-        const [r, g, b] = hexToRgb(hex).map((v) => {
-          const s = v / 255;
-          return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-        });
-        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      };
-      const contrastRatio = (a: string, b: string) => {
-        const l1 = Math.max(relLum(a), relLum(b));
-        const l2 = Math.min(relLum(a), relLum(b));
-        return (l1 + 0.05) / (l2 + 0.05);
-      };
-
       const allBgColors = [
         ...Object.values(SEMANTIC_COLORS),
         ...Object.values(WORKOUT_COLORS),
@@ -3451,7 +3467,7 @@ describe('Design System Consolidation & Token Contracts', () => {
         });
         const badgeEl = container.firstElementChild as HTMLElement;
         const textColor = badgeEl.style.color === 'rgb(0, 0, 0)' ? '#000000' : '#ffffff';
-        expect(contrastRatio(bgHex, textColor)).toBeGreaterThanOrEqual(4.5);
+        expect(getContrastRatioFromHex(bgHex, textColor)).toBeGreaterThanOrEqual(4.5);
       }
     });
 

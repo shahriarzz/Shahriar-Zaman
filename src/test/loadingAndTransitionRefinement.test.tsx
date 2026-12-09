@@ -4,84 +4,12 @@ import React, { act, Suspense, lazy } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Layout, ActiveTab } from '../components/Layout';
-import { FitnessContext, FitnessContextType } from '../context/FitnessContext';
+import { FitnessContext } from '../context/FitnessContext';
 import { persistFitnessDatabase } from '../hooks/useFitnessData';
 import { ActiveSession } from '../hooks/useActiveSession';
 import { loadInitialFitnessData } from '../utils/fitnessMigration';
-import { INITIAL_WORKOUTS, INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
-
-vi.mock('../utils/haptics', () => ({
-  haptics: {
-    light: vi.fn(),
-    medium: vi.fn(),
-    selection: vi.fn(),
-    selectionChanged: vi.fn(),
-    success: vi.fn(),
-    warning: vi.fn(),
-    destructive: vi.fn(),
-    vibrate: vi.fn(),
-  }
-}));
-
-function createMockFitnessContext(overrides: Partial<FitnessContextType> = {}): FitnessContextType {
-  return {
-    user: null,
-    loading: false,
-    syncStatus: 'idle',
-    syncError: null,
-    login: vi.fn(),
-    logout: vi.fn(),
-    retrySync: vi.fn(),
-    accountResetStatus: 'idle',
-    accountResetError: null,
-    retryAccountReset: vi.fn().mockResolvedValue({ success: true }),
-    exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-    workouts: INITIAL_WORKOUTS,
-    logs: {},
-    appState: { cycleStart: '2026-10-01' },
-    databaseLifecycleState: { phase: 'ready' },
-    retryStorageCommit: vi.fn().mockReturnValue({ success: true }),
-    addExerciseDefinition: vi.fn(),
-    updateExerciseDefinition: vi.fn(),
-    deleteExerciseDefinition: vi.fn(),
-    setWorkouts: vi.fn(),
-    assignExerciseToWorkout: vi.fn(),
-    removeExerciseFromWorkout: vi.fn(),
-    updateWorkoutExerciseProgramming: vi.fn(),
-    deleteWorkout: vi.fn(),
-    addLog: vi.fn().mockResolvedValue({ success: true, localPersisted: true, cloudPersisted: false, cloudAttempted: false }),
-    deleteLog: vi.fn(),
-    resetLogs: vi.fn(),
-    updateCycleStart: vi.fn().mockResolvedValue(undefined),
-    commitFitnessSnapshot: vi.fn((partial) => ({
-      success: true,
-      snapshot: {
-        exerciseDefinitions: partial.exerciseDefinitions ?? INITIAL_EXERCISE_DEFINITIONS,
-        workouts: partial.workouts ?? INITIAL_WORKOUTS,
-        logs: partial.logs ?? {},
-        appState: partial.appState ?? { cycleStart: '2026-10-01' }
-      }
-    })),
-    activeSession: null,
-    startActiveSession: vi.fn(),
-    updateActiveSessionSets: vi.fn(),
-    clearActiveSession: vi.fn(),
-    logBodyWeight: vi.fn(),
-    deleteBodyWeight: vi.fn(),
-    pushAutoBackup: vi.fn().mockResolvedValue({ success: true }),
-    getAutoBackups: vi.fn().mockReturnValue([]),
-    clearAutoBackups: vi.fn().mockResolvedValue({ success: true }),
-    restoreAutoBackup: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'restored_locally' }),
-    createManualBackup: vi.fn().mockResolvedValue({ success: true, message: '' }),
-    exportBackup: vi.fn().mockReturnValue('{}'),
-    importBackup: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'restored_locally' }),
-    retryPendingCloudSync: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'fully_synced' }),
-    isBackupsLoading: false,
-    hasPendingCloudSync: false,
-    pendingCloudSyncError: null,
-    ...overrides
-  };
-}
+import { INITIAL_ROUTINES, INITIAL_EXERCISE_DEFINITIONS, createInitialProgram } from '../types/initialData';
+import { createMockFitnessContext, makeTestAppState, makeTestSessionLog } from './testFixtures';
 
 describe('GAINLOG Loading and Transition Refinement Suite (Behavioral)', () => {
   let container: HTMLDivElement;
@@ -321,18 +249,19 @@ describe('GAINLOG Loading and Transition Refinement Suite (Behavioral)', () => {
       // Seed valid snapshot in localStorage
       const mockSnapshot = {
         exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-        workouts: INITIAL_WORKOUTS,
+        programs: [createInitialProgram('2026-10-01')],
+        routines: INITIAL_ROUTINES,
         logs: {
-          'test-log-1': {
+          'test-log-1': makeTestSessionLog({
             id: 'test-log-1',
-            workoutId: 'w-push',
+            routineId: 'push-a',
             date: '2026-10-25',
             sets: {},
             complete: true,
             durationMinutes: 45
-          }
+          })
         },
-        appState: { cycleStart: '2026-10-01' }
+        appState: makeTestAppState({ cycleStart: '2026-10-01' })
       };
       persistFitnessDatabase(mockSnapshot);
 
@@ -341,7 +270,7 @@ describe('GAINLOG Loading and Transition Refinement Suite (Behavioral)', () => {
 
       // Assert data was synchronously recovered from snapshot
       expect(hydrated.logs['test-log-1']).toBeDefined();
-      expect(hydrated.workouts.length).toBeGreaterThan(0);
+      expect(hydrated.routines.length).toBeGreaterThan(0);
       expect(hydrated.appState.cycleStart).toBe('2026-10-01');
     });
 
@@ -351,20 +280,24 @@ describe('GAINLOG Loading and Transition Refinement Suite (Behavioral)', () => {
       const hydrated = loadInitialFitnessData();
 
       expect(hydrated.defs).toBeDefined();
-      expect(hydrated.workouts).toBeDefined();
+      expect(hydrated.routines).toBeDefined();
+      expect(hydrated.programs).toBeDefined();
       expect(hydrated.logs).toEqual({});
-      expect(hydrated.appState.cycleStart).toBeDefined();
+      expect(hydrated.appState.activeProgramId).toBeDefined();
       // Corrupt snapshot was safely quarantined
       expect(localStorage.getItem('gl_corrupt_snapshot_backup')).toBe('{invalid json syntax}');
     });
 
     it('preserves active in-flight session in canonical context across navigation', () => {
       const activeSessionData: ActiveSession = {
-        workoutId: 'w-push-1',
+        draftSchemaVersion: 2,
+        routineId: 'w-push-1',
         startTime: Date.now() - 60000,
         sessionSets: {
           'ex-bench': [{ id: 'set_ex-bench_0', weight: '100', reps: '5', done: true }]
-        }
+        },
+        routineSnapshot: { name: 'Push A', type: 'push' },
+        exerciseSnapshots: {},
       };
 
       let activeTab: ActiveTab = 'session';
@@ -376,7 +309,7 @@ describe('GAINLOG Loading and Transition Refinement Suite (Behavioral)', () => {
         <FitnessContext.Provider value={mockFitness}>
           <Layout activeTab={tab} onTabChange={(t) => { activeTab = t; }}>
             <div id="session-status">
-              {mockFitness.activeSession ? `Active: ${mockFitness.activeSession.workoutId}` : 'No active session'}
+              {mockFitness.activeSession ? `Active: ${mockFitness.activeSession.routineId}` : 'No active session'}
             </div>
           </Layout>
         </FitnessContext.Provider>
@@ -394,7 +327,7 @@ describe('GAINLOG Loading and Transition Refinement Suite (Behavioral)', () => {
         root.render(<NavigationPreservationHarness tab={activeTab} />);
       });
       // Active session state survives in canonical context
-      expect(mockFitness.activeSession?.workoutId).toBe('w-push-1');
+      expect(mockFitness.activeSession?.routineId).toBe('w-push-1');
       expect(mockFitness.activeSession?.sessionSets['ex-bench'][0].weight).toBe('100');
 
       // Return to Session view

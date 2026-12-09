@@ -1,10 +1,12 @@
-import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
-import { ChevronLeft, Dumbbell, Repeat } from 'lucide-react';
-import { Workout, Exercise } from '../../types/fitness';
+import React, { useMemo, useState } from 'react';
+import { ChevronLeft, Dumbbell, LayoutList, Repeat } from 'lucide-react';
+import { ExerciseDefinition, RoutineExercise } from '../../types/fitness';
 import { useFitness } from '../../context/FitnessContext';
-import { useConfirm } from '../../context/ConfirmContext';
+import { generateId } from '../../utils/generateId';
 import { haptics } from '../../utils/haptics';
-import { CycleEditor } from './CycleEditor';
+import { ProgramList } from './ProgramList';
+import { ProgramScheduleEditor } from './ProgramScheduleEditor';
+import { RoutineList } from './RoutineList';
 import { WorkoutEditor } from './WorkoutEditor';
 import { ExerciseEditor } from './ExerciseEditor';
 import { ExerciseLibrary } from './ExerciseLibrary';
@@ -15,193 +17,178 @@ import {
   TYPOGRAPHY,
   BORDER,
   EDITOR_HEADER,
-  CONTROL_HEIGHT
+  CONTROL_HEIGHT,
+  EmptyState,
 } from '../ui';
 import { cn } from '../../lib/utils';
 
+export type ProgramEditorArea = 'setup' | 'routines' | 'exercises';
+
 export interface ProgramEditorProps {
+  initialArea?: ProgramEditorArea;
   onBackToManage: () => void;
 }
 
-export const ProgramEditor: React.FC<ProgramEditorProps> = ({ onBackToManage }) => {
+export const ProgramEditor: React.FC<ProgramEditorProps> = ({
+  initialArea = 'setup',
+  onBackToManage,
+}) => {
   const {
-    workouts,
+    programs,
+    activeProgram,
+    routines,
     exerciseDefinitions,
-    setWorkouts,
-    updateWorkout,
+    createProgram,
+    updateProgram,
+    duplicateProgram,
+    archiveProgram,
+    restoreProgram,
+    setActiveProgram,
+    updateProgramSchedule,
+    createRoutine,
+    updateRoutine,
+    duplicateRoutine,
+    archiveRoutine,
+    restoreRoutine,
+    reorderRoutines,
+    updateRoutineExercise,
     addExerciseDefinition,
-    deleteExerciseDefinition,
-    updateWorkoutExerciseProgramming
+    updateExerciseDefinition,
+    archiveExerciseDefinition,
+    unarchiveExerciseDefinition,
   } = useFitness();
-  const { confirm } = useConfirm();
 
-  // Mode: 'cycle' | 'exercises'
-  const [activeMode, setActiveMode] = useState<'cycle' | 'exercises'>('cycle');
-
-  // Drill-down selection state
-  const [selectedWorkoutId, setSelectedWorkoutId] = useState<string | null>(null);
-  const [editingExerciseContext, setEditingExerciseContext] = useState<{
-    exercise: Exercise;
-    workoutId?: string | null;
+  const [activeArea, setActiveArea] = useState<ProgramEditorArea>(initialArea);
+  const [selectedProgramId, setSelectedProgramId] = useState<string | null>(
+    () => activeProgram?.id ?? programs.find((p) => p.status !== 'archived')?.id ?? programs[0]?.id ?? null
+  );
+  const [selectedRoutineId, setSelectedRoutineId] = useState<string | null>(null);
+  const [editingContext, setEditingContext] = useState<{
+    definition: ExerciseDefinition;
+    assignment?: RoutineExercise | null;
+    routineId?: string | null;
   } | null>(null);
 
-  const selectedWorkout = useMemo(() => {
-    if (!selectedWorkoutId) return null;
-    return workouts.find(w => w.id === selectedWorkoutId) || null;
-  }, [workouts, selectedWorkoutId]);
-
-  const pendingSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingWorkoutRef = useRef<Workout | null>(null);
-  const updateWorkoutRef = useRef(updateWorkout);
-  updateWorkoutRef.current = updateWorkout;
-
-  const flushPendingWorkoutSync = useCallback(() => {
-    if (pendingSyncTimerRef.current !== null) {
-      clearTimeout(pendingSyncTimerRef.current);
-      pendingSyncTimerRef.current = null;
+  const selectedProgram = useMemo(() => {
+    if (selectedProgramId) {
+      const match = programs.find((p) => p.id === selectedProgramId);
+      if (match) return match;
     }
-    const pending = pendingWorkoutRef.current;
-    pendingWorkoutRef.current = null;
-    if (pending && updateWorkoutRef.current) {
-      void updateWorkoutRef.current(pending, { syncCloud: true, recordBackup: true });
-    }
-  }, []);
+    return activeProgram ?? programs.find((p) => p.status !== 'archived') ?? null;
+  }, [programs, selectedProgramId, activeProgram]);
 
-  useEffect(() => {
-    return () => {
-      flushPendingWorkoutSync();
-    };
-  }, [flushPendingWorkoutSync, selectedWorkoutId]);
+  const selectedRoutine = useMemo(() => {
+    if (!selectedRoutineId) return null;
+    return routines.find((r) => r.id === selectedRoutineId) || null;
+  }, [routines, selectedRoutineId]);
 
-  const handleSaveWorkout = (updatedWorkout: Workout) => {
-    if (updateWorkout) {
-      void updateWorkout(updatedWorkout, { syncCloud: false, recordBackup: false });
-      pendingWorkoutRef.current = updatedWorkout;
-      if (pendingSyncTimerRef.current !== null) {
-        clearTimeout(pendingSyncTimerRef.current);
-      }
-      pendingSyncTimerRef.current = setTimeout(() => {
-        flushPendingWorkoutSync();
-      }, 350);
-    } else {
-      void setWorkouts(prev => prev.map(w => w.id === updatedWorkout.id ? updatedWorkout : w));
-    }
-  };
+  const defMap = useMemo(
+    () => new Map(exerciseDefinitions.map((d) => [d.id, d])),
+    [exerciseDefinitions]
+  );
 
-  const handleSaveExercise = async (updatedExercise: Exercise) => {
-    const exDefId = updatedExercise.exerciseDefinitionId || updatedExercise.id;
-
-    if (editingExerciseContext?.workoutId) {
-      // 1. Editing from within a specific workout: update programming fields for that workout assignment
-      await updateWorkoutExerciseProgramming(editingExerciseContext.workoutId, exDefId, {
-        sets: updatedExercise.sets || 3,
-        reps: updatedExercise.reps || '10–12',
-        rest: updatedExercise.rest || '90s',
-        note: updatedExercise.note || '',
-        tags: updatedExercise.tags || []
-      });
-    } else {
-      // 2. Global Definition Update: update core definition fields in central Exercise Library
-      await addExerciseDefinition({
-        id: exDefId,
-        name: updatedExercise.name,
-        target: updatedExercise.target || 'General',
-        equipment: updatedExercise.equipment || '',
-        instructions: updatedExercise.instructions || '',
-        tags: updatedExercise.tags || [],
-        ...(updatedExercise.loadMode ? { loadMode: updatedExercise.loadMode } : {}),
-        ...(updatedExercise.movementPattern ? { movementPattern: updatedExercise.movementPattern } : {})
-      });
-    }
-
-    setEditingExerciseContext(null);
-  };
-
-  const handleDeleteExercise = async () => {
-    if (!editingExerciseContext || editingExerciseContext.workoutId) return;
-    const ex = editingExerciseContext.exercise;
-    const exDefId = ex.exerciseDefinitionId || ex.id;
-    const referencingWorkouts = workouts.filter(w =>
-      (w.exercises || []).some(e => e.exerciseDefinitionId === exDefId)
-    );
-    const usageNote = referencingWorkouts.length > 0
-      ? ` It will also be removed from ${referencingWorkouts.length} scheduled ${referencingWorkouts.length === 1 ? 'routine' : 'routines'}.`
-      : '';
-
-    const proceed = await confirm({
-      title: 'Delete Exercise Definition',
-      message: `Permanently delete "${ex.name || 'this exercise'}" from your Exercise Library?${usageNote} Historical logs will remain preserved.`,
-      isDanger: true
-    });
-    if (!proceed) return;
-
-    haptics.warning();
-    await deleteExerciseDefinition(exDefId);
-    setEditingExerciseContext(null);
-  };
-
-  const handleCreateNewLibraryExercise = () => {
-    const newId = `ex-${crypto.randomUUID()}`;
-    const newBlankExercise: Exercise = {
+  const handleOpenNewLibraryExercise = () => {
+    const newId = `ex-${generateId()}`;
+    const blank: ExerciseDefinition = {
       id: newId,
-      exerciseDefinitionId: newId,
       name: '',
+      aliases: [],
       target: '',
-      sets: 3,
-      reps: '10–12',
-      rest: '90s',
-      tags: [],
-      equipment: '',
+      primaryMuscles: [],
+      secondaryMuscles: [],
+      equipment: [],
+      loadMode: 'external',
+      trackingMode: 'weight_reps',
+      laterality: 'bilateral',
       instructions: '',
-      note: ''
+      tags: [],
     };
-    setEditingExerciseContext({ exercise: newBlankExercise, workoutId: null });
+    setEditingContext({ definition: blank, assignment: null, routineId: null });
   };
 
-  // 1. Deep Exercise Editor View
-  if (editingExerciseContext) {
-    const parentWorkout = editingExerciseContext.workoutId
-      ? workouts.find(w => w.id === editingExerciseContext.workoutId) || null
+  // 1. Deep ExerciseEditor View (either Global Definition or Routine Assignment Prescription)
+  if (editingContext) {
+    const parentRoutine = editingContext.routineId
+      ? routines.find((r) => r.id === editingContext.routineId) || null
       : null;
-    const editingDefId = editingExerciseContext.exercise.exerciseDefinitionId || editingExerciseContext.exercise.id;
-    const isExistingGlobalDef = !editingExerciseContext.workoutId &&
-      (exerciseDefinitions || []).some(d => d.id === editingDefId);
+    const isExistingDef = exerciseDefinitions.some((d) => d.id === editingContext.definition.id);
+    const isArchivedDef = Boolean(editingContext.definition.archivedAt);
 
     return (
       <ExerciseEditor
-        exercise={editingExerciseContext.exercise}
-        workout={parentWorkout}
-        onSave={handleSaveExercise}
-        onDelete={isExistingGlobalDef ? handleDeleteExercise : undefined}
-        onCancel={() => {
-          setEditingExerciseContext(null);
+        definition={editingContext.definition}
+        assignment={editingContext.assignment ?? null}
+        routine={parentRoutine}
+        allDefinitions={exerciseDefinitions}
+        routines={routines}
+        onSaveDefinition={async (savedDef) => {
+          if (isExistingDef) {
+            await updateExerciseDefinition(savedDef);
+          } else {
+            await addExerciseDefinition(savedDef);
+          }
+          setEditingContext(null);
         }}
+        onSaveAssignment={async (savedAssignment) => {
+          if (!parentRoutine) return;
+          await updateRoutineExercise(parentRoutine.id, savedAssignment.id, savedAssignment);
+          setEditingContext(null);
+        }}
+        onArchiveToggle={
+          isExistingDef && !parentRoutine
+            ? async () => {
+                if (isArchivedDef) {
+                  await unarchiveExerciseDefinition(editingContext.definition.id);
+                } else {
+                  await archiveExerciseDefinition(editingContext.definition.id);
+                }
+                setEditingContext(null);
+              }
+            : undefined
+        }
+        onCancel={() => setEditingContext(null)}
       />
     );
   }
 
-  // 2. Workout Editor View
-  if (selectedWorkout) {
+  // 2. Deep Routine / Workout Editor View
+  if (selectedRoutine) {
     return (
       <WorkoutEditor
-        workout={selectedWorkout}
-        allWorkouts={workouts}
-        onSaveWorkout={handleSaveWorkout}
-        onOpenExerciseEditor={(ex) => {
-          setEditingExerciseContext({
-            exercise: ex,
-            workoutId: selectedWorkout.id
+        routine={selectedRoutine}
+        allRoutines={routines}
+        onSaveRoutine={async (updated) => {
+          await updateRoutine(updated, { syncCloud: true, recordBackup: true });
+        }}
+        onOpenExerciseEditor={(assignment, resolved) => {
+          const def = defMap.get(assignment.exerciseDefinitionId) ?? {
+            id: assignment.exerciseDefinitionId,
+            name: resolved.name,
+            aliases: resolved.aliases,
+            target: resolved.target,
+            primaryMuscles: resolved.primaryMuscles,
+            secondaryMuscles: resolved.secondaryMuscles,
+            equipment: resolved.equipment,
+            loadMode: resolved.loadMode,
+            trackingMode: resolved.trackingMode,
+            laterality: resolved.laterality,
+            instructions: resolved.instructions,
+            tags: resolved.globalTags,
+          };
+          setEditingContext({
+            definition: def,
+            assignment,
+            routineId: selectedRoutine.id,
           });
         }}
-        onBack={() => setSelectedWorkoutId(null)}
+        onBack={() => setSelectedRoutineId(null)}
       />
     );
   }
 
-  // 3. Main Program Editor View (Cycle | Exercises toggle)
+  // 3. Main Manage Area View (Training Setup | Routines | Exercises)
   return (
     <Stack spacing="lg">
-      {/* Top Navigation Bar */}
       <div className={cn(EDITOR_HEADER.container, BORDER.standard)}>
         <div className="flex items-center gap-3">
           <Button
@@ -209,25 +196,25 @@ export const ProgramEditor: React.FC<ProgramEditorProps> = ({ onBackToManage }) 
             size="sm"
             onClick={onBackToManage}
             icon={<ChevronLeft size={16} />}
-            className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
+            className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[32px] sm:min-w-0')}
           >
             Back to Manage
           </Button>
           <div className={EDITOR_HEADER.divider} />
-          <span className={cn(TYPOGRAPHY.label, "text-zinc-400 font-bold")}>
-            Program Configuration
+          <span className={cn(TYPOGRAPHY.label, 'text-zinc-400 font-bold')}>
+            Training Management
           </span>
         </div>
 
-        {/* Cycle | Exercises Segmented Control */}
-        <SegmentedControl
-          value={activeMode}
+        <SegmentedControl<ProgramEditorArea>
+          value={activeArea}
           onChange={(val) => {
             haptics.selection();
-            setActiveMode(val as 'cycle' | 'exercises');
+            setActiveArea(val);
           }}
           options={[
-            { value: 'cycle', label: 'Cycle', icon: <Repeat size={13} /> },
+            { value: 'setup', label: 'Setup', icon: <Repeat size={13} /> },
+            { value: 'routines', label: 'Routines', icon: <LayoutList size={13} /> },
             { value: 'exercises', label: 'Exercises', icon: <Dumbbell size={13} /> },
           ]}
           accent="orange"
@@ -235,25 +222,62 @@ export const ProgramEditor: React.FC<ProgramEditorProps> = ({ onBackToManage }) 
         />
       </div>
 
-      {/* Mode Content */}
-      {activeMode === 'cycle' ? (
-        <CycleEditor
-          workouts={workouts}
-          onSelectWorkout={(id) => setSelectedWorkoutId(id)}
+      {activeArea === 'setup' && (
+        <Stack spacing="xl">
+          <ProgramList
+            programs={programs}
+            activeProgramId={activeProgram?.id ?? null}
+            selectedProgramId={selectedProgram?.id ?? null}
+            routines={routines}
+            onSelectProgramForSchedule={(pid) => setSelectedProgramId(pid)}
+            onActivateProgram={setActiveProgram}
+            onCreateProgram={createProgram}
+            onUpdateProgram={updateProgram}
+            onDuplicateProgram={duplicateProgram}
+            onArchiveProgram={archiveProgram}
+            onRestoreProgram={restoreProgram}
+          />
+
+          {selectedProgram ? (
+            <ProgramScheduleEditor
+              program={selectedProgram}
+              routines={routines}
+              onSaveSchedule={updateProgramSchedule}
+              onSelectRoutine={(routineId) => setSelectedRoutineId(routineId)}
+            />
+          ) : (
+            <EmptyState
+              icon={Repeat}
+              title="Select a Program to Edit Schedule"
+              description="Choose or create a training program above to configure rotation days or weekly slots."
+            />
+          )}
+        </Stack>
+      )}
+
+      {activeArea === 'routines' && (
+        <RoutineList
+          routines={routines}
+          programs={programs}
+          activeProgram={activeProgram}
+          onSelectRoutine={(routineId) => setSelectedRoutineId(routineId)}
+          onCreateRoutine={createRoutine}
+          onDuplicateRoutine={duplicateRoutine}
+          onArchiveRoutine={archiveRoutine}
+          onRestoreRoutine={restoreRoutine}
+          onReorderRoutines={reorderRoutines}
         />
-      ) : (
+      )}
+
+      {activeArea === 'exercises' && (
         <ExerciseLibrary
-          workouts={workouts}
-          onOpenExerciseEditor={(ex) => {
-            setEditingExerciseContext({
-              exercise: ex,
-              workoutId: null
-            });
-          }}
-          onCreateNewExercise={handleCreateNewLibraryExercise}
+          routines={routines}
+          onOpenExerciseEditor={(def) =>
+            setEditingContext({ definition: def, assignment: null, routineId: null })
+          }
+          onCreateNewExercise={handleOpenNewLibraryExercise}
         />
       )}
     </Stack>
   );
 };
-

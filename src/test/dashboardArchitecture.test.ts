@@ -10,6 +10,7 @@ import {
 } from '../utils/dashboardSelectors';
 import { buildFitnessIndex } from '../utils/fitnessDerivedSelectors';
 import { SessionLog } from '../types/fitness';
+import { makeTestSessionLog } from './testFixtures';
 
 describe('Dashboard Architecture & Selectors Suite', () => {
   describe('formatDateStr', () => {
@@ -37,8 +38,8 @@ describe('Dashboard Architecture & Selectors Suite', () => {
       const dStr = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
       const logs: Record<string, SessionLog> = {
-        log1: { id: 'log1', date: dStr(today), workoutId: 'w1', complete: true, durationMinutes: 45, sets: {} },
-        log2: { id: 'log2', date: dStr(yesterday), workoutId: 'w2', complete: true, durationMinutes: 50, sets: {} }
+        log1: makeTestSessionLog({ id: 'log1', date: dStr(today), routineId: 'w1', complete: true, durationMinutes: 45, sets: {} }),
+        log2: makeTestSessionLog({ id: 'log2', date: dStr(yesterday), routineId: 'w2', complete: true, durationMinutes: 50, sets: {} })
       };
 
       expect(buildFitnessIndex(logs).lifetimeStats.currentStreak).toBe(2);
@@ -54,8 +55,8 @@ describe('Dashboard Architecture & Selectors Suite', () => {
       const dStr = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
       const logs: Record<string, SessionLog> = {
-        log1: { id: 'log1', date: dStr(yesterday), workoutId: 'w1', complete: true, durationMinutes: 45, sets: {} },
-        log2: { id: 'log2', date: dStr(dayBefore), workoutId: 'w2', complete: true, durationMinutes: 60, sets: {} }
+        log1: makeTestSessionLog({ id: 'log1', date: dStr(yesterday), routineId: 'w1', complete: true, durationMinutes: 45, sets: {} }),
+        log2: makeTestSessionLog({ id: 'log2', date: dStr(dayBefore), routineId: 'w2', complete: true, durationMinutes: 60, sets: {} })
       };
 
       expect(buildFitnessIndex(logs).lifetimeStats.currentStreak).toBe(2);
@@ -69,7 +70,7 @@ describe('Dashboard Architecture & Selectors Suite', () => {
       const dStr = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
       const logs: Record<string, SessionLog> = {
-        log1: { id: 'log1', date: dStr(threeDaysAgo), workoutId: 'w1', complete: true, durationMinutes: 45, sets: {} }
+        log1: makeTestSessionLog({ id: 'log1', date: dStr(threeDaysAgo), routineId: 'w1', complete: true, durationMinutes: 45, sets: {} })
       };
 
       expect(buildFitnessIndex(logs).lifetimeStats.currentStreak).toBe(0);
@@ -84,10 +85,10 @@ describe('Dashboard Architecture & Selectors Suite', () => {
 
     it('sums weight * reps for completed sets only in canonical index', () => {
       const logs: Record<string, SessionLog> = {
-        log1: {
+        log1: makeTestSessionLog({
           id: 'log1',
           date: '2026-08-01',
-          workoutId: 'w1',
+          routineId: 'w1',
           complete: true,
           durationMinutes: 50,
           sets: {
@@ -97,11 +98,11 @@ describe('Dashboard Architecture & Selectors Suite', () => {
               { id: 's3', weight: '100', reps: '10', done: false } // not done: 0
             ]
           }
-        },
-        log2: {
+        }),
+        log2: makeTestSessionLog({
           id: 'log2',
           date: '2026-08-02',
-          workoutId: 'w2',
+          routineId: 'w2',
           complete: true,
           durationMinutes: 40,
           sets: {
@@ -109,7 +110,7 @@ describe('Dashboard Architecture & Selectors Suite', () => {
               { id: 's4', weight: '50', reps: '10', done: true } // 500
             ]
           }
-        }
+        })
       };
 
       const index = buildFitnessIndex(logs);

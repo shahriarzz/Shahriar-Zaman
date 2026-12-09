@@ -1,5 +1,5 @@
 import { StrictMode, Component, ErrorInfo, ReactNode } from 'react';
-import { createRoot } from 'react-dom/client';
+import { createRoot, Root } from 'react-dom/client';
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
@@ -18,7 +18,7 @@ import '@fontsource/bebas-neue/400.css';
 import '@fontsource/jetbrains-mono/400.css';
 import '@fontsource/jetbrains-mono/600.css';
 import '../../index.css';
-import { ErrorFallback } from '../../components/ui';
+import { ErrorFallback, Card, Input } from '../../components/ui';
 
 interface Props {
   children?: ReactNode;
@@ -95,6 +95,48 @@ if (isFirebaseEmulatorEnabled) {
         return getAllBackupsFromDb();
       },
     },
+    ui: (() => {
+      let probeRoot: Root | null = null;
+      let probeHost: HTMLElement | null = null;
+      return {
+        mountFilledInputProbe(placeholder = 'Filled placeholder') {
+          if (probeRoot) {
+            probeRoot.unmount();
+            probeRoot = null;
+          }
+          if (probeHost) {
+            probeHost.remove();
+            probeHost = null;
+          }
+          const host = document.createElement('div');
+          host.id = 'gainlog-e2e-ui-probe';
+          host.className = 'p-4';
+          document.body.appendChild(host);
+          probeHost = host;
+          probeRoot = createRoot(host);
+          probeRoot.render(
+            <Card variant="standard" padding="standard">
+              <Input
+                data-testid="e2e-filled-input-probe"
+                variant="filled"
+                placeholder={placeholder}
+                aria-label="Filled input contrast probe"
+              />
+            </Card>
+          );
+        },
+        unmountUiProbes() {
+          if (probeRoot) {
+            probeRoot.unmount();
+            probeRoot = null;
+          }
+          if (probeHost) {
+            probeHost.remove();
+            probeHost = null;
+          }
+        },
+      };
+    })(),
   };
 }
 

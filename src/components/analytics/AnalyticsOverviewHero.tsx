@@ -1,8 +1,10 @@
 import React, { useMemo } from 'react';
 import { TrendingUp, TrendingDown } from 'lucide-react';
+import { TrainingProgram, UnitSystem } from '../../types/fitness';
 import { AdherenceInsight, PerformanceScoreInsight, StreakInsight } from '../../utils/trainingIntelligence';
 import { PeriodMetricComparison } from '../../utils/fitnessDerivedSelectors';
 import { formatCompactWeight } from '../../utils/fitnessHelpers';
+import { convertWeightForDisplay, getWeightUnitLabel } from '../../utils/unitConversion';
 import { AnalyticsFocusSection } from '../../types/tabViewState';
 import { TimeRange } from '../../hooks/useAnalyticsData';
 import { cn } from '../../lib/utils';
@@ -18,6 +20,8 @@ import {
 
 export interface AnalyticsOverviewHeroProps {
   timeRange: TimeRange;
+  unitSystem?: UnitSystem;
+  activeProgram?: TrainingProgram | null;
   trainingStreak: StreakInsight;
   adherenceInsight: AdherenceInsight;
   performanceScore: PerformanceScoreInsight;
@@ -29,6 +33,8 @@ export interface AnalyticsOverviewHeroProps {
 
 export const AnalyticsOverviewHero: React.FC<AnalyticsOverviewHeroProps> = ({
   timeRange,
+  unitSystem = 'metric' as UnitSystem,
+  activeProgram,
   trainingStreak,
   adherenceInsight,
   performanceScore,
@@ -37,6 +43,12 @@ export const AnalyticsOverviewHero: React.FC<AnalyticsOverviewHeroProps> = ({
   volumeComparison,
   onFocusSection
 }) => {
+  const unitLabel = getWeightUnitLabel(unitSystem);
+  const programPeriodDescription = !activeProgram
+    ? 'No active training program selected.'
+    : activeProgram.schedule.mode === 'rotation'
+    ? `Active ${activeProgram.schedule.cycleLength}-day rotation schedule through today.`
+    : 'Active weekly training schedule through today.';
   const scoreComponents = useMemo(() => {
     const c = performanceScore?.components;
     if (!c) return [];
@@ -78,10 +90,10 @@ export const AnalyticsOverviewHero: React.FC<AnalyticsOverviewHeroProps> = ({
         }}
         info={{
           title: 'Scheduled Training Streak',
-          measures: 'Consecutive scheduled core cycle workouts completed in sequence.',
-          calculation: 'Increments by 1 for each expected core workout completed on its scheduled day.',
-          period: 'Active 8-day cycle history through today.',
-          excludes: "Scheduled rest days, bonus workouts, and today's uncompleted workout do not break or inflate the streak.",
+          measures: 'Consecutive scheduled training workouts completed in sequence.',
+          calculation: 'Increments by 1 for each expected workout completed on its scheduled day.',
+          period: programPeriodDescription,
+          excludes: "Scheduled rest days, unassigned days, bonus workouts, and today's uncompleted workout do not break or inflate the streak.",
           limitations: 'Skipping a past scheduled training day resets the current streak to 0.'
         }}
       />
@@ -92,7 +104,7 @@ export const AnalyticsOverviewHero: React.FC<AnalyticsOverviewHeroProps> = ({
         value={adherenceInsight.evaluatedScheduledWorkouts === 0 ? '—' : adherenceInsight.percent}
         unit={adherenceInsight.evaluatedScheduledWorkouts === 0 ? undefined : '%'}
         isUnavailable={adherenceInsight.evaluatedScheduledWorkouts === 0}
-        unavailableLabel="Building baseline"
+        unavailableLabel={!activeProgram ? 'No active program' : 'Building baseline'}
         accent={
           adherenceInsight.evaluatedScheduledWorkouts === 0
             ? 'zinc'
@@ -103,7 +115,9 @@ export const AnalyticsOverviewHero: React.FC<AnalyticsOverviewHeroProps> = ({
             : 'red'
         }
         sublabel={
-          adherenceInsight.evaluatedScheduledWorkouts === 0
+          !activeProgram
+            ? 'No active training program selected'
+            : adherenceInsight.evaluatedScheduledWorkouts === 0
             ? 'Complete 1 scheduled workout'
             : adherenceInsight.pendingScheduledWorkouts > 0
             ? `Rolling 28D · ${adherenceInsight.completedScheduled}/${adherenceInsight.evaluatedScheduledWorkouts} evaluated · ${adherenceInsight.pendingScheduledWorkouts} pending`
@@ -116,20 +130,20 @@ export const AnalyticsOverviewHero: React.FC<AnalyticsOverviewHeroProps> = ({
         }}
         info={{
           title: 'Adherence Rate',
-          measures: 'Percentage of due scheduled core workouts completed.',
-          calculation: 'Completed scheduled workouts divided by evaluated scheduled core days (completed + missed past core days).',
-          period: 'Rolling 28-day window within your active 8-day cycle.',
-          excludes: "Scheduled rest days, bonus workouts, and today's uncompleted workout.",
-          limitations: 'Requires at least 1 evaluated scheduled workout before a percentage is shown.'
+          measures: 'Percentage of due scheduled workouts completed.',
+          calculation: 'Completed scheduled workouts divided by evaluated scheduled workout days (completed + missed past workout days).',
+          period: activeProgram ? `Rolling 28-day window within ${activeProgram.name}.` : 'No active training program selected.',
+          excludes: "Scheduled rest days, unassigned days, bonus workouts, and today's uncompleted workout.",
+          limitations: 'Requires an active program and at least 1 evaluated scheduled workout before a percentage is shown.'
         }}
       />
 
       {/* 3. Window Volume with Validated Period-over-Period Trend */}
       <StatCard
         label="Window Volume"
-        value={rangeVolume}
+        value={convertWeightForDisplay(rangeVolume, unitSystem)}
         formatValue={formatCompactWeight}
-        unit="kg"
+        unit={unitLabel}
         accent={
           volumePeriodChangePct !== null
             ? volumePeriodChangePct > 0

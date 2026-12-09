@@ -1,26 +1,11 @@
 import { format, parseISO, subDays, differenceInCalendarDays, isValid } from 'date-fns';
-import { ExerciseDefinition } from '../types/fitness';
+import { ExerciseDefinition, ExerciseSnapshot, MuscleGroup } from '../types/fitness';
+
+export type { MuscleGroup };
 
 // -------------------------------------------------------------
 // 15 CANONICAL ANATOMICAL GROUPS
 // -------------------------------------------------------------
-
-export type MuscleGroup =
-  | 'chest'
-  | 'front_delts'
-  | 'side_delts'
-  | 'rear_delts'
-  | 'lats'
-  | 'upper_back'
-  | 'lower_back'
-  | 'biceps'
-  | 'triceps'
-  | 'forearms'
-  | 'quads'
-  | 'hamstrings'
-  | 'glutes'
-  | 'calves'
-  | 'core';
 
 export const ALL_MUSCLE_GROUPS: readonly MuscleGroup[] = [
   'chest',
@@ -583,36 +568,131 @@ export function inferMuscleProfileFromTarget(targetStr: string | null | undefine
   };
 }
 
+const ALL_MUSCLE_GROUP_SET = new Set<string>(ALL_MUSCLE_GROUPS);
+
+function buildStructuredInvolvements(
+  primaryMuscles?: readonly string[] | null,
+  secondaryMuscles?: readonly string[] | null
+): MuscleInvolvement[] {
+  const seen = new Set<MuscleGroup>();
+  const involvements: MuscleInvolvement[] = [];
+
+  if (Array.isArray(primaryMuscles)) {
+    for (const m of primaryMuscles) {
+      if (ALL_MUSCLE_GROUP_SET.has(m) && !seen.has(m as MuscleGroup)) {
+        const mg = m as MuscleGroup;
+        seen.add(mg);
+        involvements.push({ muscle: mg, role: 'primary' });
+      }
+    }
+  }
+
+  if (Array.isArray(secondaryMuscles)) {
+    for (const m of secondaryMuscles) {
+      if (ALL_MUSCLE_GROUP_SET.has(m) && !seen.has(m as MuscleGroup)) {
+        const mg = m as MuscleGroup;
+        seen.add(mg);
+        involvements.push({ muscle: mg, role: 'secondary_strong' });
+      }
+    }
+  }
+
+  return involvements;
+}
+
+function structuredMatchesCurated(
+  curated: CuratedProfileDefinition,
+  primaryMuscles?: readonly string[] | null,
+  secondaryMuscles?: readonly string[] | null
+): boolean {
+  const curatedPrimary = curated.involvements.filter((i) => i.role === 'primary').map((i) => i.muscle).sort();
+  const curatedSecondary = curated.involvements.filter((i) => i.role !== 'primary').map((i) => i.muscle).sort();
+  const p = Array.isArray(primaryMuscles) ? [...primaryMuscles].sort() : [];
+  const s = Array.isArray(secondaryMuscles) ? [...secondaryMuscles].sort() : [];
+  return (
+    curatedPrimary.length === p.length &&
+    curatedSecondary.length === s.length &&
+    curatedPrimary.every((val, idx) => val === p[idx]) &&
+    curatedSecondary.every((val, idx) => val === s[idx])
+  );
+}
+
 /**
- * Resolves an exercise definition to its ExerciseMuscleProfile.
- * - Matches built-in exercise IDs (e1 to e41) ONLY when target fingerprint also matches.
- * - Falls back to conservative target-text inference if fingerprint differs or if custom exercise.
- * - Returns unclassified if target text is missing or uninformative.
+ * Resolves an exercise definition (or snapshot-like object) to its ExerciseMuscleProfile.
+ * - Matches built-in curated WSE profiles when ID and target/structured muscles still align.
+ * - Honors explicit structured primaryMuscles / secondaryMuscles whenever present.
+ * - Falls back to conservative target-text inference only when structured muscles are absent.
+ * - Returns unclassified when metadata is incomplete or unknown (never fabricates muscles).
  */
 export function resolveExerciseMuscleProfile(
-  def: Partial<ExerciseDefinition> | null | undefined
+  def: (Partial<ExerciseDefinition> & { metadataIncomplete?: boolean }) | null | undefined
 ): ExerciseMuscleProfile {
-  if (!def || !def.id) {
+  if (!def) {
     return { source: 'unclassified', involvements: [] };
   }
 
-  const curated = CURATED_EXERCISE_PROFILES[def.id];
+  const structuredInvolvements = buildStructuredInvolvements(def.primaryMuscles, def.secondaryMuscles);
+  const id = def.id;
+  const curated = id ? CURATED_EXERCISE_PROFILES[id] : undefined;
   const currentFp = normalizeTargetFingerprint(def.target);
 
   if (curated) {
-    if (currentFp === curated.targetFingerprint) {
+    const hasStructured = structuredInvolvements.length > 0;
+    const fpMatches = currentFp === curated.targetFingerprint;
+    const structuredAligned = !hasStructured || structuredMatchesCurated(curated, def.primaryMuscles, def.secondaryMuscles);
+
+    if (fpMatches && structuredAligned) {
       return {
         source: 'curated',
         involvements: curated.involvements,
         targetFingerprint: currentFp,
       };
     }
-    // Target fingerprint mismatch on a built-in exercise: fallback to conservative inference
+
+    if (hasStructured) {
+      return {
+        source: 'curated',
+        involvements: structuredInvolvements,
+        ...(currentFp ? { targetFingerprint: currentFp } : {}),
+      };
+    }
+
     return inferMuscleProfileFromTarget(def.target);
   }
 
-  // Custom or non-curated exercise: infer from target
+  if (structuredInvolvements.length > 0) {
+    return {
+      source: 'curated',
+      involvements: structuredInvolvements,
+      ...(currentFp ? { targetFingerprint: currentFp } : {}),
+    };
+  }
+
+  if (def.metadataIncomplete) {
+    return inferMuscleProfileFromTarget(def.target);
+  }
+
   return inferMuscleProfileFromTarget(def.target);
+}
+
+/**
+ * Resolves muscle attribution strictly from an immutable ExerciseSnapshot when present,
+ * falling back to the current ExerciseDefinition only for legacy logs lacking a valid snapshot.
+ */
+export function resolveSnapshotMuscleProfile(
+  snapshot: ExerciseSnapshot | null | undefined,
+  fallbackDef?: ExerciseDefinition | null
+): ExerciseMuscleProfile {
+  if (snapshot) {
+    return resolveExerciseMuscleProfile({
+      id: snapshot.exerciseDefinitionId,
+      target: snapshot.target || '',
+      primaryMuscles: snapshot.primaryMuscles,
+      secondaryMuscles: snapshot.secondaryMuscles,
+      metadataIncomplete: snapshot.metadataIncomplete,
+    });
+  }
+  return resolveExerciseMuscleProfile(fallbackDef);
 }
 
 // -------------------------------------------------------------

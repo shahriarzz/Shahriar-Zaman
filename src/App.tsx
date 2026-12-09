@@ -47,16 +47,16 @@ import {
   initialNavigationState,
   navigationTransition,
   getActiveTabFromRoute,
-  getSelectedWorkoutId
+  getSelectedRoutineId
 } from './state/app/navigationMachine';
 
 function AppContent() {
-  const { workouts } = useFitness();
+  const { routines, activeProgram } = useFitness();
   const { activeSession, clearActiveSession } = useActiveSessionMeta();
   const { confirm } = useConfirm();
   const [navState, dispatchNav] = React.useReducer(navigationTransition, initialNavigationState);
   const activeTab = getActiveTabFromRoute(navState);
-  const selectedWorkoutId = getSelectedWorkoutId(navState);
+  const selectedRoutineId = getSelectedRoutineId(navState);
   const [historyNavTarget, setHistoryNavTarget] = useState<HistoryNavigationTarget | null>(null);
   const [analyticsFocusSection, setAnalyticsFocusSection] = useState<AnalyticsFocusSection | null>(null);
 
@@ -205,9 +205,12 @@ function AppContent() {
     };
   }, []);
 
-  const handleStartSession = useCallback(async (workoutId: string) => {
+  const activeProgramRef = useRef(activeProgram);
+  activeProgramRef.current = activeProgram;
+
+  const handleStartSession = useCallback(async (routineId: string) => {
     const active = activeSessionRef.current;
-    if (active && active.workoutId !== workoutId) {
+    if (active && active.routineId !== routineId) {
       const confirmed = await confirmRef.current({
         title: 'Discard Unfinished Session?',
         message: 'All unsubmitted progress and logged sets in this active session will be lost.',
@@ -219,11 +222,15 @@ function AppContent() {
       }
       clearActiveSessionRef.current();
     }
-    dispatchNav({ type: 'START_SESSION', workoutId });
+    dispatchNav({
+      type: 'START_SESSION',
+      routineId,
+      programId: active?.routineId === routineId ? active.programId : activeProgramRef.current?.id,
+    });
   }, []);
 
-  const workoutsRef = useRef(workouts);
-  workoutsRef.current = workouts;
+  const routinesRef = useRef(routines);
+  routinesRef.current = routines;
 
   const handleStartSessionRef = useRef(handleStartSession);
   handleStartSessionRef.current = handleStartSession;
@@ -235,16 +242,20 @@ function AppContent() {
     }
 
     if (action.tab === 'session') {
-      const targetExists = workoutsRef.current.some((w) => w.id === action.workoutId);
+      const targetExists = routinesRef.current.some((r) => r.id === action.routineId);
       if (!targetExists) {
         return false;
       }
       prewarmTab('session');
-      if (activeSessionRef.current?.workoutId === action.workoutId) {
-        dispatchNav({ type: 'RESUME_SESSION', workoutId: action.workoutId });
+      if (activeSessionRef.current?.routineId === action.routineId) {
+        dispatchNav({
+          type: 'RESUME_SESSION',
+          routineId: action.routineId,
+          programId: activeSessionRef.current.programId ?? activeProgramRef.current?.id,
+        });
         return true;
       }
-      await handleStartSessionRef.current(action.workoutId);
+      await handleStartSessionRef.current(action.routineId);
       return true;
     }
 
@@ -331,7 +342,11 @@ function AppContent() {
       await leaveSession(tab as ActiveTab);
     } else if (tab === 'session') {
       if (activeSession) {
-        dispatchNav({ type: 'RESUME_SESSION', workoutId: activeSession.workoutId });
+        dispatchNav({
+          type: 'RESUME_SESSION',
+          routineId: activeSession.routineId,
+          programId: activeSession.programId,
+        });
       }
     } else {
       dispatchNav({ type: 'NAVIGATE', to: tab as ActiveTab });
@@ -354,7 +369,7 @@ function AppContent() {
         >
           {activeTab === 'session' ? (
             <SessionView
-              workoutId={selectedWorkoutId}
+              routineId={selectedRoutineId}
               onExit={() => {
                 dispatchNav({ type: 'SESSION_COMPLETED' });
               }}
@@ -375,6 +390,10 @@ function AppContent() {
                     prewarmTab('analytics');
                     setAnalyticsFocusSection(section);
                     dispatchNav({ type: 'NAVIGATE', to: 'analytics' });
+                  }}
+                  onNavigateToManage={() => {
+                    prewarmTab('manage');
+                    dispatchNav({ type: 'NAVIGATE', to: 'manage' });
                   }}
                 />
               )}

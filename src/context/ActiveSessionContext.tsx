@@ -1,29 +1,37 @@
 import React, { createContext, useContext, useMemo, useState, useCallback, useRef } from 'react';
 import {
   useActiveSession,
-  ActiveSession,
+  ActiveSessionDraft,
   ActiveSessionMeta,
-  ActiveSessionPersistenceResult
+  ActiveSessionPersistenceResult,
+  StartActiveSessionInput,
 } from '../hooks/useActiveSession';
-import { SetLog } from '../types/fitness';
+import { ExerciseDefinition, Routine, SetLog } from '../types/fitness';
 
 export interface ActiveSessionMetaContextType {
   activeSession: ActiveSessionMeta | null;
   activeSessionMeta: ActiveSessionMeta | null;
-  startActiveSession: (workoutId: string, sets: Record<string, SetLog[]>, startTime?: number) => void | ActiveSessionPersistenceResult;
+  startActiveSession: (input: StartActiveSessionInput) => void | ActiveSessionPersistenceResult;
+  reconcileLoadedDraft: (routines: readonly Routine[], defsMap: Map<string, ExerciseDefinition>, activeProgramId?: string | null) => void;
   clearActiveSession: () => void | ActiveSessionPersistenceResult;
   flushActiveSession: (options?: { onlyIfPending?: boolean }) => void | ActiveSessionPersistenceResult;
   persistenceError?: string | null;
 }
 
 export interface ActiveSessionContextType {
-  activeSession: ActiveSession | null;
+  activeSession: ActiveSessionDraft | null;
   activeSessionMeta: ActiveSessionMeta | null;
-  startActiveSession: (workoutId: string, sets: Record<string, SetLog[]>, startTime?: number) => void | ActiveSessionPersistenceResult;
+  startActiveSession: (input: StartActiveSessionInput) => void | ActiveSessionPersistenceResult;
   updateActiveSessionSets: (
     updater: Record<string, SetLog[]> | ((prev: Record<string, SetLog[]>) => Record<string, SetLog[]>),
     flushImmediately?: boolean
   ) => void;
+  substituteExerciseInSession: (
+    routineExerciseId: string,
+    performedExercise: ExerciseDefinition,
+    plannedExerciseDefinitionId: string
+  ) => ActiveSessionPersistenceResult | void;
+  reconcileLoadedDraft: (routines: readonly Routine[], defsMap: Map<string, ExerciseDefinition>, activeProgramId?: string | null) => void;
   clearActiveSession: () => void | ActiveSessionPersistenceResult;
   flushActiveSession: (options?: { onlyIfPending?: boolean }) => void | ActiveSessionPersistenceResult;
   recordCompletionLogId?: (logId: string) => void | ActiveSessionPersistenceResult;
@@ -33,7 +41,6 @@ export interface ActiveSessionContextType {
 const ActiveSessionMetaContext = createContext<ActiveSessionMetaContextType | undefined>(undefined);
 const ActiveSessionContext = createContext<ActiveSessionContextType | undefined>(undefined);
 
-// Registration for test mocks that provide FitnessContext directly without ActiveSessionProvider
 let fallbackFitnessContextRef: React.Context<any> | null = null;
 export function registerFitnessContextForFallback(ctx: React.Context<any>) {
   fallbackFitnessContextRef = ctx;
@@ -46,15 +53,17 @@ export const ActiveSessionProvider: React.FC<{ children: React.ReactNode }> = ({
     activeSession: sessionManager.activeSessionMeta,
     activeSessionMeta: sessionManager.activeSessionMeta,
     startActiveSession: sessionManager.startActiveSession,
+    reconcileLoadedDraft: sessionManager.reconcileLoadedDraft,
     clearActiveSession: sessionManager.clearActiveSession,
     flushActiveSession: sessionManager.flushActiveSession,
-    persistenceError: sessionManager.persistenceError
+    persistenceError: sessionManager.persistenceError,
   }), [
     sessionManager.activeSessionMeta,
     sessionManager.startActiveSession,
+    sessionManager.reconcileLoadedDraft,
     sessionManager.clearActiveSession,
     sessionManager.flushActiveSession,
-    sessionManager.persistenceError
+    sessionManager.persistenceError,
   ]);
 
   const combinedValue = useMemo<ActiveSessionContextType>(() => ({
@@ -62,19 +71,23 @@ export const ActiveSessionProvider: React.FC<{ children: React.ReactNode }> = ({
     activeSessionMeta: sessionManager.activeSessionMeta,
     startActiveSession: sessionManager.startActiveSession,
     updateActiveSessionSets: sessionManager.updateActiveSessionSets,
+    substituteExerciseInSession: sessionManager.substituteExerciseInSession,
+    reconcileLoadedDraft: sessionManager.reconcileLoadedDraft,
     clearActiveSession: sessionManager.clearActiveSession,
     flushActiveSession: sessionManager.flushActiveSession,
     recordCompletionLogId: sessionManager.recordCompletionLogId,
-    persistenceError: sessionManager.persistenceError
+    persistenceError: sessionManager.persistenceError,
   }), [
     sessionManager.activeSession,
     sessionManager.activeSessionMeta,
     sessionManager.startActiveSession,
     sessionManager.updateActiveSessionSets,
+    sessionManager.substituteExerciseInSession,
+    sessionManager.reconcileLoadedDraft,
     sessionManager.clearActiveSession,
     sessionManager.flushActiveSession,
     sessionManager.recordCompletionLogId,
-    sessionManager.persistenceError
+    sessionManager.persistenceError,
   ]);
 
   return (
@@ -88,11 +101,6 @@ export const ActiveSessionProvider: React.FC<{ children: React.ReactNode }> = ({
 
 const DummyFallbackContext = createContext<any>(null);
 
-/**
- * Lightweight hook for components that only need session metadata (workoutId, startTime)
- * or session lifecycle actions (clear, start, flush).
- * Will NOT trigger re-renders when sets, reps, weights, or done flags change.
- */
 export const useActiveSessionMeta = (): ActiveSessionMetaContextType => {
   const meta = useContext(ActiveSessionMetaContext);
   const fitness = useContext(fallbackFitnessContextRef ?? DummyFallbackContext);
@@ -100,15 +108,20 @@ export const useActiveSessionMeta = (): ActiveSessionMetaContextType => {
 
   if (fallbackFitnessContextRef && fitness && (fitness.activeSession !== undefined || fitness.startActiveSession !== undefined)) {
     const metaObj: ActiveSessionMeta | null = fitness.activeSession
-      ? { workoutId: fitness.activeSession.workoutId, startTime: fitness.activeSession.startTime }
+      ? {
+          routineId: fitness.activeSession.routineId,
+          ...(fitness.activeSession.programId !== undefined ? { programId: fitness.activeSession.programId } : {}),
+          startTime: fitness.activeSession.startTime,
+        }
       : null;
     return {
       activeSession: metaObj,
       activeSessionMeta: metaObj,
       startActiveSession: fitness.startActiveSession ?? (() => {}),
+      reconcileLoadedDraft: () => {},
       clearActiveSession: fitness.clearActiveSession ?? (() => {}),
       flushActiveSession: () => {},
-      persistenceError: null
+      persistenceError: null,
     };
   }
 
@@ -116,40 +129,57 @@ export const useActiveSessionMeta = (): ActiveSessionMetaContextType => {
     activeSession: null,
     activeSessionMeta: null,
     startActiveSession: () => {},
+    reconcileLoadedDraft: () => {},
     clearActiveSession: () => {},
     flushActiveSession: () => {},
-    persistenceError: null
+    persistenceError: null,
   };
 };
 
-/**
- * Full session context for components that need active set data (e.g. SessionView).
- */
 export const useActiveSessionContext = (): ActiveSessionContextType => {
   const context = useContext(ActiveSessionContext);
   const rawFallbackFitness = useContext(fallbackFitnessContextRef ?? DummyFallbackContext);
   const fallbackFitness = fallbackFitnessContextRef ? rawFallbackFitness : null;
-  const [localFallbackSession, setLocalFallbackSession] = useState<ActiveSession | null>(
+  const [localFallbackSession, setLocalFallbackSession] = useState<ActiveSessionDraft | null>(
     () => fallbackFitness?.activeSession ?? null
   );
   const localFallbackSessionRef = useRef(localFallbackSession);
   localFallbackSessionRef.current = localFallbackSession;
 
-  const fallbackStartActiveSession = useCallback((workoutId: string, sets: Record<string, SetLog[]>, startTime?: number) => {
-    fallbackFitness?.startActiveSession?.(workoutId, sets, startTime);
+  const fallbackStartActiveSession = useCallback((input: StartActiveSessionInput) => {
+    fallbackFitness?.startActiveSession?.(input);
     setLocalFallbackSession({
-      workoutId,
-      sessionSets: sets,
-      startTime: startTime || Date.now()
+      draftSchemaVersion: 2,
+      routineId: input.routineId,
+      programId: input.programId,
+      sessionSets: input.sessionSets,
+      routineSnapshot: input.routineSnapshot,
+      exerciseSnapshots: input.exerciseSnapshots,
+      exerciseSubstitutions: input.exerciseSubstitutions,
+      startTime: input.startTime || Date.now(),
     });
   }, [fallbackFitness]);
 
-  const fallbackUpdateActiveSessionSets = useCallback((updater: Record<string, SetLog[]> | ((prev: Record<string, SetLog[]>) => Record<string, SetLog[]>)) => {
-    const prevSets = localFallbackSessionRef.current?.sessionSets || fallbackFitness?.activeSession?.sessionSets || {};
-    const nextSets = typeof updater === 'function' ? updater(prevSets) : updater;
-    fallbackFitness?.updateActiveSessionSets?.(nextSets);
-    setLocalFallbackSession(prev => prev ? { ...prev, sessionSets: nextSets } : { workoutId: '', startTime: Date.now(), sessionSets: nextSets });
-  }, [fallbackFitness]);
+  const fallbackUpdateActiveSessionSets = useCallback(
+    (updater: Record<string, SetLog[]> | ((prev: Record<string, SetLog[]>) => Record<string, SetLog[]>)) => {
+      const prevSets = localFallbackSessionRef.current?.sessionSets || fallbackFitness?.activeSession?.sessionSets || {};
+      const nextSets = typeof updater === 'function' ? updater(prevSets) : updater;
+      fallbackFitness?.updateActiveSessionSets?.(nextSets);
+      setLocalFallbackSession((prev) =>
+        prev
+          ? { ...prev, sessionSets: nextSets }
+          : {
+              draftSchemaVersion: 2,
+              routineId: '',
+              startTime: Date.now(),
+              sessionSets: nextSets,
+              routineSnapshot: { name: 'Session', type: 'custom' },
+              exerciseSnapshots: {},
+            }
+      );
+    },
+    [fallbackFitness]
+  );
 
   const fallbackClearActiveSession = useCallback(() => {
     fallbackFitness?.clearActiveSession?.();
@@ -158,11 +188,14 @@ export const useActiveSessionContext = (): ActiveSessionContextType => {
 
   if (context) return context;
 
-  // Fallback for tests that render components inside a mock FitnessContext.Provider without ActiveSessionProvider
   if (fallbackFitness) {
     const currentSession = localFallbackSession ?? fallbackFitness.activeSession ?? null;
     const metaObj: ActiveSessionMeta | null = currentSession
-      ? { workoutId: currentSession.workoutId, startTime: currentSession.startTime }
+      ? {
+          routineId: currentSession.routineId,
+          ...(currentSession.programId !== undefined ? { programId: currentSession.programId } : {}),
+          startTime: currentSession.startTime,
+        }
       : null;
 
     return {
@@ -170,8 +203,10 @@ export const useActiveSessionContext = (): ActiveSessionContextType => {
       activeSessionMeta: metaObj,
       startActiveSession: fallbackStartActiveSession,
       updateActiveSessionSets: fallbackUpdateActiveSessionSets,
+      substituteExerciseInSession: () => ({ success: true }),
+      reconcileLoadedDraft: () => {},
       clearActiveSession: fallbackClearActiveSession,
-      flushActiveSession: () => {}
+      flushActiveSession: () => {},
     };
   }
 
@@ -180,7 +215,9 @@ export const useActiveSessionContext = (): ActiveSessionContextType => {
     activeSessionMeta: null,
     startActiveSession: () => {},
     updateActiveSessionSets: () => {},
+    substituteExerciseInSession: () => {},
+    reconcileLoadedDraft: () => {},
     clearActiveSession: () => {},
-    flushActiveSession: () => {}
+    flushActiveSession: () => {},
   };
 };

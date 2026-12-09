@@ -1,102 +1,142 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { SetLog } from '../types/fitness';
+import {
+  ACTIVE_SESSION_DRAFT_VERSION,
+  ActiveSessionDraft,
+  ExerciseDefinition,
+  ExerciseSnapshot,
+  Routine,
+  RoutineSnapshot,
+  SetLog,
+} from '../types/fitness';
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../lib/safeStorage';
-import { parseStrictBoolean } from '../utils/fitnessCalculations';
+import { sanitizeSetLog } from '../utils/fitnessCalculations';
+import { buildExerciseSnapshotFromDef, migrateActiveSessionDraft } from '../utils/fitnessMigration';
 
-export interface ActiveSession {
-  workoutId: string;
-  startTime: number;
-  sessionSets: Record<string, SetLog[]>;
-  completionLogId?: string;
-}
+export type { ActiveSessionDraft };
+export type ActiveSession = ActiveSessionDraft;
 
 export interface ActiveSessionPersistenceResult {
   success: boolean;
   error?: string;
 }
 
-export type RawActiveSession = {
-  workoutId?: unknown;
-  startTime?: unknown;
-  sessionSets?: Record<string, unknown>;
-  completionLogId?: unknown;
-};
-
-interface RawSetItem {
-  id?: unknown;
-  weight?: unknown;
-  reps?: unknown;
-  done?: unknown;
-  completed?: unknown;
+export interface StartActiveSessionInput {
+  routineId: string;
+  programId?: string | null;
+  sessionSets: Record<string, SetLog[]>;
+  routineSnapshot: RoutineSnapshot;
+  exerciseSnapshots: Record<string, ExerciseSnapshot>;
+  exerciseSubstitutions?: Record<string, string>;
+  startTime?: number;
 }
 
-/**
- * Normalizes an ActiveSession at the persistence/migration boundary.
- * Guarantees deterministic set IDs, valid timestamps, and consistent types.
- */
-export function normalizeActiveSession(raw: unknown): ActiveSession | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const session = raw as RawActiveSession;
+export interface ActiveSessionMeta {
+  routineId: string;
+  programId?: string | null;
+  startTime: number;
+  routineSnapshot?: RoutineSnapshot;
+}
 
-  if (typeof session.workoutId !== 'string' && typeof session.workoutId !== 'number') {
-    return null;
+function normalizeDraftBasic(raw: unknown): {
+  draft: ActiveSessionDraft | null;
+  needsResolution: boolean;
+} {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { draft: null, needsResolution: false };
   }
-  const workoutId = String(session.workoutId).trim();
-  if (!workoutId) return null;
+  const obj = raw as Record<string, unknown>;
+  const rawRoutineId = obj.routineId ?? obj.workoutId;
+  if (typeof rawRoutineId !== 'string' && typeof rawRoutineId !== 'number') {
+    return { draft: null, needsResolution: false };
+  }
+  const routineId = String(rawRoutineId).trim();
+  if (!routineId) {
+    return { draft: null, needsResolution: false };
+  }
 
-  if (!session.sessionSets || typeof session.sessionSets !== 'object' || Array.isArray(session.sessionSets)) {
-    return null;
+  if (!obj.sessionSets || typeof obj.sessionSets !== 'object' || Array.isArray(obj.sessionSets)) {
+    return { draft: null, needsResolution: false };
   }
 
   const normalizedSets: Record<string, SetLog[]> = {};
-  
-  for (const [exId, sets] of Object.entries(session.sessionSets)) {
+  for (const [key, sets] of Object.entries(obj.sessionSets as Record<string, unknown>)) {
     if (Array.isArray(sets)) {
-      normalizedSets[exId] = sets.map((item: unknown, idx: number): SetLog => {
-        if (!item || typeof item !== 'object') {
-          return {
-            id: `set_${exId}_${idx}`,
-            weight: '',
-            reps: '',
-            done: false
-          };
-        }
-        const s = item as RawSetItem;
-        const id = typeof s.id === 'string' && s.id.trim() ? s.id : `set_${exId}_${idx}`;
-        const weight = typeof s.weight === 'number' || typeof s.weight === 'string' ? String(s.weight) : '';
-        const reps = typeof s.reps === 'number' || typeof s.reps === 'string' ? String(s.reps) : '';
-        const done = parseStrictBoolean(s.done ?? s.completed);
-
-        return { id, weight, reps, done };
-      });
+      normalizedSets[key] = sets.map((item, idx) => sanitizeSetLog(item, `set_${key}_${idx}`));
     }
   }
 
-  const startTime = typeof session.startTime === 'number' && Number.isFinite(session.startTime) && session.startTime > 0
-    ? session.startTime
-    : Date.now();
+  const startTime =
+    typeof obj.startTime === 'number' && Number.isFinite(obj.startTime) && obj.startTime > 0
+      ? obj.startTime
+      : Date.now();
 
   const completionLogId =
-    typeof session.completionLogId === 'string' && session.completionLogId.trim()
-      ? session.completionLogId.trim()
+    typeof obj.completionLogId === 'string' && obj.completionLogId.trim()
+      ? obj.completionLogId.trim()
       : undefined;
 
-  return completionLogId
-    ? {
-        workoutId,
-        startTime,
-        sessionSets: normalizedSets,
-        completionLogId
-      }
-    : {
-        workoutId,
-        startTime,
-        sessionSets: normalizedSets
-      };
+  const rawRoutineSnap = obj.routineSnapshot as Record<string, unknown> | undefined;
+  const routineSnapshot: RoutineSnapshot =
+    rawRoutineSnap && typeof rawRoutineSnap === 'object' && typeof rawRoutineSnap.name === 'string' && rawRoutineSnap.name.trim()
+      ? {
+          name: rawRoutineSnap.name.trim(),
+          type: (rawRoutineSnap.type as RoutineSnapshot['type']) || 'custom',
+          ...(typeof rawRoutineSnap.badge === 'string' && rawRoutineSnap.badge ? { badge: rawRoutineSnap.badge } : {}),
+        }
+      : {
+          name: 'In-Progress Session',
+          type: 'custom',
+        };
+
+  const exerciseSnapshots: Record<string, ExerciseSnapshot> =
+    obj.exerciseSnapshots && typeof obj.exerciseSnapshots === 'object' && !Array.isArray(obj.exerciseSnapshots)
+      ? (obj.exerciseSnapshots as Record<string, ExerciseSnapshot>)
+      : {};
+
+  const exerciseSubstitutions: Record<string, string> | undefined =
+    obj.exerciseSubstitutions && typeof obj.exerciseSubstitutions === 'object' && !Array.isArray(obj.exerciseSubstitutions)
+      ? Object.entries(obj.exerciseSubstitutions as Record<string, unknown>).reduce<Record<string, string>>(
+          (acc, [k, v]) => {
+            if (typeof v === 'string' && v.trim()) acc[k] = v.trim();
+            return acc;
+          },
+          {}
+        )
+      : undefined;
+
+  const draftVersion = typeof obj.draftSchemaVersion === 'number' ? obj.draftSchemaVersion : 1;
+  const programId =
+    typeof obj.programId === 'string' || obj.programId === null ? (obj.programId as string | null) : undefined;
+  const migrationWarning =
+    typeof obj.migrationWarning === 'string' && obj.migrationWarning.trim() ? obj.migrationWarning.trim() : undefined;
+
+  const draft: ActiveSessionDraft = {
+    draftSchemaVersion: ACTIVE_SESSION_DRAFT_VERSION,
+    routineId,
+    ...(programId !== undefined ? { programId } : {}),
+    startTime,
+    sessionSets: normalizedSets,
+    ...(exerciseSubstitutions && Object.keys(exerciseSubstitutions).length > 0 ? { exerciseSubstitutions } : {}),
+    routineSnapshot,
+    exerciseSnapshots,
+    ...(completionLogId ? { completionLogId } : {}),
+    ...(migrationWarning ? { migrationWarning } : {}),
+  };
+
+  return {
+    draft,
+    needsResolution: draftVersion < ACTIVE_SESSION_DRAFT_VERSION || Object.keys(exerciseSnapshots).length === 0,
+  };
+}
+
+export function normalizeActiveSession(raw: unknown): ActiveSessionDraft | null {
+  return normalizeDraftBasic(raw).draft;
 }
 
 function loadInitialActiveSessionState(): {
-  session: ActiveSession | null;
+  session: ActiveSessionDraft | null;
+  rawForMigration: unknown;
+  needsResolution: boolean;
   initialError: string | null;
   unreadableInitialStorage: boolean;
 } {
@@ -104,15 +144,19 @@ function loadInitialActiveSessionState(): {
   if (!readRes.ok) {
     return {
       session: null,
+      rawForMigration: null,
+      needsResolution: false,
       initialError: readRes.error.message || 'Unable to read active session draft from local storage.',
-      unreadableInitialStorage: true
+      unreadableInitialStorage: true,
     };
   }
   if (readRes.value === null || readRes.value.trim() === '') {
     return {
       session: null,
+      rawForMigration: null,
+      needsResolution: false,
       initialError: null,
-      unreadableInitialStorage: false
+      unreadableInitialStorage: false,
     };
   }
 
@@ -122,30 +166,31 @@ function loadInitialActiveSessionState(): {
   } catch (err: any) {
     return {
       session: null,
+      rawForMigration: null,
+      needsResolution: false,
       initialError: `Saved active session draft is corrupted and could not be restored (${err?.message || 'invalid JSON'}).`,
-      unreadableInitialStorage: true
+      unreadableInitialStorage: true,
     };
   }
 
-  const normalized = normalizeActiveSession(parsed);
-  if (!normalized) {
+  const { draft, needsResolution } = normalizeDraftBasic(parsed);
+  if (!draft) {
     return {
       session: null,
+      rawForMigration: null,
+      needsResolution: false,
       initialError: 'Saved active session draft has an invalid structure and could not be restored.',
-      unreadableInitialStorage: true
+      unreadableInitialStorage: true,
     };
   }
 
   return {
-    session: normalized,
+    session: draft,
+    rawForMigration: parsed,
+    needsResolution,
     initialError: null,
-    unreadableInitialStorage: false
+    unreadableInitialStorage: false,
   };
-}
-
-export interface ActiveSessionMeta {
-  workoutId: string;
-  startTime: number;
 }
 
 export function useActiveSession() {
@@ -154,7 +199,7 @@ export function useActiveSession() {
     initialLoadRef.current = loadInitialActiveSessionState();
   }
 
-  const [activeSession, setActiveSession] = useState<ActiveSession | null>(
+  const [activeSession, setActiveSession] = useState<ActiveSessionDraft | null>(
     () => initialLoadRef.current!.session
   );
   const [persistenceError, setPersistenceError] = useState<string | null>(
@@ -162,7 +207,7 @@ export function useActiveSession() {
   );
 
   const isMountedRef = useRef(true);
-  const latestSessionRef = useRef<ActiveSession | null>(activeSession);
+  const latestSessionRef = useRef<ActiveSessionDraft | null>(activeSession);
   latestSessionRef.current = activeSession;
   const persistenceErrorRef = useRef<string | null>(persistenceError);
   persistenceErrorRef.current = persistenceError;
@@ -170,9 +215,8 @@ export function useActiveSession() {
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasPendingWriteRef = useRef<boolean>(false);
   const hasPendingClearRef = useRef<boolean>(false);
-  const hasUnreadableInitialStorageRef = useRef<boolean>(
-    initialLoadRef.current.unreadableInitialStorage
-  );
+  const hasUnreadableInitialStorageRef = useRef<boolean>(initialLoadRef.current.unreadableInitialStorage);
+  const hasReconciledLegacyDraftRef = useRef<boolean>(!initialLoadRef.current.needsResolution);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -214,16 +258,15 @@ export function useActiveSession() {
         return { success: true };
       }
       hasPendingWriteRef.current = true;
-      console.warn("Failed to flush gl_active_session to localStorage", writeRes.error.message);
+      console.warn('Failed to flush gl_active_session to localStorage', writeRes.error.message);
       reportPersistenceError(writeRes.error.message);
       return { success: false, error: writeRes.error.message };
     }
 
-    // Never overwrite or remove unreadable/corrupt storage unless user explicitly cleared/discarded it.
     if (!hasPendingClearRef.current && hasUnreadableInitialStorageRef.current) {
       return {
         success: false,
-        error: persistenceErrorRef.current || 'Saved active session draft could not be read.'
+        error: persistenceErrorRef.current || 'Saved active session draft could not be read.',
       };
     }
 
@@ -237,25 +280,11 @@ export function useActiveSession() {
     }
 
     hasPendingClearRef.current = true;
-    console.warn("Failed to remove gl_active_session from localStorage", removeRes.error.message);
+    console.warn('Failed to remove gl_active_session from localStorage', removeRes.error.message);
     reportPersistenceError(removeRes.error.message);
     return { success: false, error: removeRes.error.message };
   }, [reportPersistenceError]);
 
-  /**
-   * Coalesces high-frequency weight/reps typing updates with a 250ms debounce to avoid
-   * synchronous JSON serialization + localStorage writes on every keystroke.
-   *
-   * Durability boundary:
-   * - Synchronous flushes run immediately on session start, discrete set done/add/delete
-   *   actions (`flushImmediately = true`), `finishSession()`, `SessionView` unmount,
-   *   `ActiveSessionProvider` unmount, `visibilitychange` (`hidden`), `pagehide`, and
-   *   `beforeunload`.
-   * - Remaining limitation: if the browser tab or Android WebView process is killed
-   *   abruptly (`SIGKILL`, Android Force Stop, or sudden power loss) without firing
-   *   lifecycle events within 250ms of the last unflushed keystroke, those keystrokes
-   *   within that <=250ms window are not guaranteed to be persisted.
-   */
   const scheduleDebouncedSave = useCallback((expectedRevision: number) => {
     hasPendingWriteRef.current = true;
     if (debounceTimerRef.current) {
@@ -263,7 +292,6 @@ export function useActiveSession() {
     }
     debounceTimerRef.current = setTimeout(() => {
       debounceTimerRef.current = null;
-      // Stale revision protection: ignore if session has advanced or cleared
       if (sessionRevisionRef.current !== expectedRevision) return;
       const currentSession = latestSessionRef.current;
       if (currentSession) {
@@ -275,7 +303,7 @@ export function useActiveSession() {
           reportPersistenceError(null);
         } else {
           hasPendingWriteRef.current = true;
-          console.warn("Failed to save debounced gl_active_session", writeRes.error.message);
+          console.warn('Failed to save debounced gl_active_session', writeRes.error.message);
           reportPersistenceError(writeRes.error.message);
         }
       } else if (hasPendingClearRef.current || !hasUnreadableInitialStorageRef.current) {
@@ -293,8 +321,6 @@ export function useActiveSession() {
     }, 250);
   }, [reportPersistenceError]);
 
-  // Flush synchronously on pagehide, beforeunload, visibilitychange (hidden), and provider unmount
-  // (best-effort lifecycle signals; abrupt SIGKILL / force-stop / power loss cannot fire these handlers).
   useEffect(() => {
     const handleLifecycleFlush = () => {
       flushActiveSession({ onlyIfPending: true });
@@ -320,17 +346,58 @@ export function useActiveSession() {
     };
   }, [flushActiveSession]);
 
-  const startActiveSession = useCallback((
-    workoutId: string, 
-    sets: Record<string, SetLog[]>, 
-    startTime = Date.now()
-  ): ActiveSessionPersistenceResult => {
+  /**
+   * Resolves a legacy v1 active-session draft (definition-ID keyed sets) into assignment-ID
+   * keyed v2 draft once canonical routines and exercise definitions have loaded.
+   */
+  const reconcileLoadedDraft = useCallback((
+    routines: readonly Routine[],
+    defsMap: Map<string, ExerciseDefinition>,
+    activeProgramId?: string | null
+  ): void => {
+    if (hasReconciledLegacyDraftRef.current) return;
+    const rawDraft = initialLoadRef.current?.rawForMigration;
+    if (!rawDraft || !latestSessionRef.current) {
+      hasReconciledLegacyDraftRef.current = true;
+      return;
+    }
+
+    const migrated = migrateActiveSessionDraft(rawDraft, routines, defsMap, activeProgramId);
+    hasReconciledLegacyDraftRef.current = true;
+    if (!migrated) return;
+
+    latestSessionRef.current = migrated;
+    setActiveSession(migrated);
+    const writeRes = safeSetItem('gl_active_session', JSON.stringify(migrated));
+    if (writeRes.ok) {
+      hasPendingWriteRef.current = false;
+      reportPersistenceError(null);
+    } else {
+      hasPendingWriteRef.current = true;
+      reportPersistenceError(writeRes.error.message);
+    }
+  }, [reportPersistenceError]);
+
+  const startActiveSession = useCallback((input: StartActiveSessionInput): ActiveSessionPersistenceResult => {
     if (debounceTimerRef.current) {
       clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
     }
     sessionRevisionRef.current += 1;
-    const session: ActiveSession = { workoutId, startTime, sessionSets: sets };
+    hasReconciledLegacyDraftRef.current = true;
+
+    const session: ActiveSessionDraft = {
+      draftSchemaVersion: ACTIVE_SESSION_DRAFT_VERSION,
+      routineId: input.routineId,
+      ...(input.programId !== undefined ? { programId: input.programId } : {}),
+      startTime: input.startTime ?? Date.now(),
+      sessionSets: input.sessionSets,
+      ...(input.exerciseSubstitutions && Object.keys(input.exerciseSubstitutions).length > 0
+        ? { exerciseSubstitutions: input.exerciseSubstitutions }
+        : {}),
+      routineSnapshot: input.routineSnapshot,
+      exerciseSnapshots: input.exerciseSnapshots,
+    };
     latestSessionRef.current = session;
     setActiveSession(session);
     hasPendingClearRef.current = false;
@@ -342,7 +409,7 @@ export function useActiveSession() {
       return { success: true };
     }
     hasPendingWriteRef.current = true;
-    console.warn("Failed to synchronously initialize gl_active_session", writeRes.error.message);
+    console.warn('Failed to synchronously initialize gl_active_session', writeRes.error.message);
     reportPersistenceError(writeRes.error.message);
     return { success: false, error: writeRes.error.message };
   }, [reportPersistenceError]);
@@ -357,9 +424,9 @@ export function useActiveSession() {
     sessionRevisionRef.current += 1;
     const currentRevision = sessionRevisionRef.current;
     const nextSets = typeof updater === 'function' ? updater(current.sessionSets) : updater;
-    const nextSession: ActiveSession = {
+    const nextSession: ActiveSessionDraft = {
       ...current,
-      sessionSets: nextSets
+      sessionSets: nextSets,
     };
 
     latestSessionRef.current = nextSession;
@@ -371,6 +438,60 @@ export function useActiveSession() {
       scheduleDebouncedSave(currentRevision);
     }
   }, [scheduleDebouncedSave, flushActiveSession]);
+
+  /**
+   * Performs a session-only substitution for a single assignment without modifying
+   * the underlying Routine template or any historical SessionLogs.
+   */
+  const substituteExerciseInSession = useCallback((
+    routineExerciseId: string,
+    performedExercise: ExerciseDefinition,
+    plannedExerciseDefinitionId: string
+  ): ActiveSessionPersistenceResult => {
+    const current = latestSessionRef.current;
+    if (!current) return { success: false, error: 'No active session in progress.' };
+
+    sessionRevisionRef.current += 1;
+    const nextSubstitutions: Record<string, string> = {
+      ...(current.exerciseSubstitutions || {}),
+    };
+    const isActualSwap = performedExercise.id !== plannedExerciseDefinitionId;
+    if (isActualSwap) {
+      nextSubstitutions[routineExerciseId] = performedExercise.id;
+    } else {
+      delete nextSubstitutions[routineExerciseId];
+    }
+
+    const nextSnapshot = buildExerciseSnapshotFromDef(
+      routineExerciseId,
+      performedExercise.id,
+      performedExercise,
+      isActualSwap
+        ? {
+            plannedExerciseDefinitionId,
+            isSubstitution: true,
+          }
+        : undefined
+    );
+
+    const nextSession: ActiveSessionDraft = {
+      ...current,
+      ...(Object.keys(nextSubstitutions).length > 0
+        ? { exerciseSubstitutions: nextSubstitutions }
+        : { exerciseSubstitutions: undefined }),
+      exerciseSnapshots: {
+        ...current.exerciseSnapshots,
+        [routineExerciseId]: nextSnapshot,
+      },
+    };
+    if (!nextSession.exerciseSubstitutions) {
+      delete nextSession.exerciseSubstitutions;
+    }
+
+    latestSessionRef.current = nextSession;
+    setActiveSession(nextSession);
+    return flushActiveSession();
+  }, [flushActiveSession]);
 
   const recordCompletionLogId = useCallback((logId: string): ActiveSessionPersistenceResult => {
     const current = latestSessionRef.current;
@@ -385,9 +506,9 @@ export function useActiveSession() {
     }
 
     sessionRevisionRef.current += 1;
-    const nextSession: ActiveSession = {
+    const nextSession: ActiveSessionDraft = {
       ...current,
-      completionLogId: logId
+      completionLogId: logId,
     };
     latestSessionRef.current = nextSession;
     setActiveSession(nextSession);
@@ -400,7 +521,7 @@ export function useActiveSession() {
       return { success: true };
     }
     hasPendingWriteRef.current = true;
-    console.warn("Failed to persist completionLogId to gl_active_session", writeRes.error.message);
+    console.warn('Failed to persist completionLogId to gl_active_session', writeRes.error.message);
     reportPersistenceError(writeRes.error.message);
     return { success: false, error: writeRes.error.message };
   }, [reportPersistenceError]);
@@ -411,6 +532,7 @@ export function useActiveSession() {
       debounceTimerRef.current = null;
     }
     sessionRevisionRef.current += 1;
+    hasReconciledLegacyDraftRef.current = true;
     latestSessionRef.current = null;
     setActiveSession(null);
     hasPendingWriteRef.current = false;
@@ -429,30 +551,34 @@ export function useActiveSession() {
   const activeSessionMeta = useMemo<ActiveSessionMeta | null>(() => {
     if (!activeSession) return null;
     return {
-      workoutId: activeSession.workoutId,
-      startTime: activeSession.startTime
+      routineId: activeSession.routineId,
+      ...(activeSession.programId !== undefined ? { programId: activeSession.programId } : {}),
+      startTime: activeSession.startTime,
+      ...(activeSession.routineSnapshot ? { routineSnapshot: activeSession.routineSnapshot } : {}),
     };
-  }, [activeSession?.workoutId, activeSession?.startTime]);
+  }, [activeSession?.routineId, activeSession?.programId, activeSession?.startTime, activeSession?.routineSnapshot]);
 
   return useMemo(() => ({
     activeSession,
     activeSessionMeta,
     startActiveSession,
     updateActiveSessionSets,
+    substituteExerciseInSession,
+    reconcileLoadedDraft,
     clearActiveSession,
     flushActiveSession,
     recordCompletionLogId,
-    persistenceError
+    persistenceError,
   }), [
     activeSession,
     activeSessionMeta,
     startActiveSession,
     updateActiveSessionSets,
+    substituteExerciseInSession,
+    reconcileLoadedDraft,
     clearActiveSession,
     flushActiveSession,
     recordCompletionLogId,
-    persistenceError
+    persistenceError,
   ]);
 }
-
-

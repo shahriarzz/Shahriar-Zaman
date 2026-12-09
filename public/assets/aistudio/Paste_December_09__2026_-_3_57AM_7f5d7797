@@ -1,0 +1,1358 @@
+GAINLOG — Manage Refactor Implementation Specification
+
+Scope: F1–F7, R1–R6, P2, P4, E1–E5, S1–S5, U1–U2, D1–D4
+Status: Approved scope for implementation planning. Do not implement until this specification and the migration approach have been reviewed.
+Objective: Refactor Manage into a complete, reliable training-configuration system without compromising GAINLOG’s existing minimalist identity, session performance, historical accuracy, or offline-first persistence.
+
+---
+
+1. Non-negotiable implementation principles
+
+1. One canonical data model. Programs, routines, exercise definitions, routine exercise assignments, and completed sessions must have distinct responsibilities.
+2. One canonical calculation pipeline. Dashboard, Calendar, Session, History, and Analytics must consume shared selectors and calculations. Do not create page-specific scheduling or exercise-classification logic.
+3. Stable identity. An exercise definition is not an exercise assignment. Every placement of an exercise inside a routine requires its own stable ID.
+4. Historical immutability. Editing a program, routine, exercise, or prescription must not rewrite what a user actually performed in an earlier session.
+5. Archive, do not destroy. Removing an exercise from the active library must not break historical records.
+6. Offline-first. Local persistence remains the mandatory durability boundary. Cloud sync is a separate operation and must not determine whether a locally committed change is considered saved.
+7. Backward compatibility. Existing schema-v2 data, backups, and active-session drafts must migrate safely.
+8. No unnecessary complexity. Implement the selected functionality without introducing social features, a public program marketplace, AI-generated programs, or other unselected product scope.
+
+2. Selected scope and traceability
+
+The selection payload contains the IDs, not the original checkbox descriptions. The following workstream mapping connects those IDs to the concrete gaps identified in the repository audit.
+
+Selected IDs| Implementation responsibility
+F1–F7| Core model separation, assignment identity, historical snapshots, archival, metadata separation, persistence boundaries
+R1–R6| Routine creation, editing, organization, duplication, ordering, and lifecycle
+P2, P4| Multiple programs, program selection, and flexible schedule configuration
+E1–E5| Structured exercise library and canonical exercise metadata
+S1–S5| Advanced exercise prescriptions, set-level details, substitutions, and grouped exercises
+U1–U2| Units and user training preferences
+D1–D4| Backup, export, restore, and data-maintenance safety
+
+Do not treat this list as permission to add unrelated features.
+
+---
+
+PHASE 0 — Mandatory pre-implementation audit
+
+Before changing code, the implementation agent must read:
+
+- "AGENTS.md"
+- Relevant sections of "ARCHITECTURE.md"
+- Relevant sections of "DATA_MODEL.md"
+- Relevant sections of "PRD.md"
+- "security_spec.md"
+- "DESIGN_SYSTEM.md"
+- "src/styles/tokens.ts"
+- Existing tests covering Manage, migration, sessions, history, scheduling, and sync
+
+Then trace every existing reference to:
+
+- "Workout"
+- "WorkoutExercise"
+- "exerciseDefinitionId"
+- "cycleDay"
+- "isCore"
+- "CYCLE_LENGTH"
+- "SessionLog.sets"
+- "sessionSets"
+- "cycleStart"
+
+Required output before implementation: a dependency map identifying every consumer of the current models and every existing test that depends on eight-day-cycle behavior.
+
+Do not begin with a visual redesign. Do not change the existing dashboard, Session, History, or Analytics layouts as part of the Manage refactor unless a data-contract change requires a specific downstream adjustment.
+
+PHASE 1 — Establish the canonical data model (F1–F7)
+
+3. Entity separation
+
+The current "Workout" object combines routine identity, exercise programming, schedule position, and core/bonus classification. Separate these concepts.
+
+3.1 Program
+
+A program is the user's overall training plan and schedule.
+
+Create a canonical "TrainingProgram" model:
+
+interface TrainingProgram {
+  id: string;
+  name: string;
+  description?: string;
+  routineIds: string[];
+  schedule: ProgramSchedule;
+  status: 'active' | 'archived';
+  createdAt: number;
+  updatedAt: number;
+}
+
+Requirements:
+
+- A user can own multiple programs.
+- Only one program is active at a time in the initial implementation.
+- A program references routines by stable ID.
+- Routine content must not be duplicated inside the program.
+- Program deletion must not silently delete routines or historical logs.
+- Archiving a program must preserve its routines and history.
+- Validate that the active program references existing, non-archived routines.
+- Store the active program ID in canonical application state.
+
+3.2 Routine
+
+A routine is a reusable workout template.
+
+Create a canonical "Routine" model:
+
+interface Routine {
+  id: string;
+  name: string;
+  description?: string;
+  type: WorkoutType;
+  exerciseAssignments: RoutineExercise[];
+  restNotes?: string[];
+  status: 'active' | 'archived';
+  createdAt: number;
+  updatedAt: number;
+}
+
+Requirements:
+
+- Routines must exist independently of programs.
+- The same routine may be referenced by multiple programs.
+- A routine can be edited without changing historical sessions.
+- Routine order is controlled by the program's routine references or schedule slots, not by mutating the routine's identity.
+- A routine may contain zero exercises while being drafted, but an empty routine must not be presented as a valid workout to start without an intentional user action.
+- Rest or recovery slots belong to the program schedule. Do not create fake exercise assignments for rest days.
+
+3.3 Exercise definition
+
+An "ExerciseDefinition" represents the canonical identity and reusable metadata of an exercise.
+
+Keep its identity independent of every routine in which it appears.
+
+3.4 Routine exercise assignment
+
+Replace the current definition-only assignment identity with a unique "RoutineExercise" ID.
+
+interface RoutineExercise {
+  id: string;
+  exerciseDefinitionId: string;
+  order: number;
+
+  // Default prescription
+  prescribedSets: number;
+  prescribedReps: string;
+  restSeconds?: number;
+
+  note?: string;
+  tags?: string[];
+
+  // Optional advanced programming
+  setPrescriptions?: SetPrescription[];
+  alternativeExerciseDefinitionIds?: string[];
+  supersetGroupId?: string;
+}
+
+The key invariant is:
+
+"RoutineExercise.id" identifies a specific placement of an exercise in a routine. "exerciseDefinitionId" identifies the exercise itself.
+
+Two placements of the same exercise definition in one routine must have different assignment IDs.
+
+Do not use array indexes as runtime identity. Array indexes may be used for display ordering only.
+
+3.5 Temporary compatibility with existing names
+
+The current application uses "Workout" and "WorkoutExercise" throughout the codebase.
+
+During the migration:
+
+- Update internal consumers to use the canonical types.
+- Temporary type aliases are acceptable where they reduce unnecessary churn.
+- Do not maintain two competing persisted models.
+- Do not leave the old "workouts" array and a new "routines" array as independently editable sources of truth.
+- Remove legacy fields such as "cycleDay" and "isCore" from the canonical runtime model once the compatibility adapter and downstream migration are complete.
+
+4. Session identity and historical snapshots
+
+4.1 Change set-map keys
+
+Current problem:
+
+sets: Record<string, SetLog[]>;
+// Current key: exerciseDefinitionId
+
+Required runtime structure:
+
+sets: Record<string, SetLog[]>;
+// New key: routineExerciseId
+
+This change must be implemented in:
+
+- Session initialization
+- Active-session creation
+- Active-session updates
+- Set completion
+- Set insertion/deletion
+- Session completion
+- History selectors
+- Exercise progression selectors
+- Migration and backup restore
+
+All runtime set updates must target the assignment ID.
+
+Never look up a logged set collection using only "exerciseDefinitionId".
+
+4.2 Session snapshots
+
+Extend "SessionLog" with immutable context:
+
+interface SessionLog {
+  id: string;
+  routineId: string;
+  programId?: string;
+  date: string;
+  sets: Record<string, SetLog[]>;
+
+  routineSnapshot: {
+    name: string;
+    type: WorkoutType;
+  };
+
+  exerciseSnapshots: Record<string, {
+    routineExerciseId: string;
+    exerciseDefinitionId: string;
+    name: string;
+    primaryMuscles: string[];
+    secondaryMuscles: string[];
+    equipment: string[];
+    movementPattern?: MovementPattern;
+    loadMode?: ExerciseLoadMode;
+  }>;
+
+  complete: boolean;
+  durationMinutes: number;
+  updatedAt?: number;
+}
+
+The snapshots must represent the exercise and routine at the time the session was performed.
+
+Rules:
+
+- Renaming an exercise definition must not rename the historical snapshot.
+- Editing routine prescriptions must not change earlier targets or results.
+- Archiving or removing an exercise must not break History.
+- Renaming a routine must not rewrite old routine names.
+- If an exercise is substituted in a session, record both the planned assignment and the performed exercise.
+- Do not calculate historical muscle attribution from a mutable current exercise definition when a valid historical snapshot exists.
+
+4.3 Preserve existing session data
+
+Old session logs do not contain full metadata snapshots.
+
+During migration:
+
+- Build snapshots from the existing definition and routine data when available.
+- If the referenced definition no longer exists, preserve the old ID and use a clearly marked fallback name such as "Unknown exercise".
+- Never discard the original set records because metadata is missing.
+- Add migration diagnostics for incomplete historical metadata.
+- Do not fabricate muscle classifications or equipment values.
+
+4.4 Duplicate assignment migration ambiguity
+
+Legacy logs keyed by definition ID cannot reliably distinguish two placements of the same exercise in one routine.
+
+Migration rule:
+
+- Generate one stable assignment ID per routine placement.
+- Map the old definition-keyed set collection to the first matching assignment in routine order.
+- Leave subsequent duplicate placements empty.
+- Do not duplicate the historical set collection across duplicate placements.
+- Record a migration warning so the ambiguity is visible in diagnostics.
+- Preserve all original set values.
+
+This is an unavoidable ambiguity in the old data model; do not pretend the original sets can be reconstructed separately.
+
+5. Archive and deletion behavior
+
+Replace destructive exercise-definition deletion with archival.
+
+Required behavior:
+
+- Add "archivedAt?: number" or an equivalent canonical archive status.
+- Archived definitions remain resolvable by historical records.
+- Archived definitions cannot be newly assigned by default.
+- Existing routines retain their references until the user explicitly replaces or removes the assignment.
+- Allow restore/unarchive.
+- If an archived exercise is still used in a routine, show its usage count and identify the affected routines.
+- Removing an exercise from a routine is separate from archiving its global definition.
+- Program and routine archival must follow the same non-destructive principle.
+
+Do not permanently delete referenced exercise definitions through the Manage UI.
+
+Permanent deletion, where technically necessary, must be a separate maintenance operation with explicit dependency checks. Historical session snapshots must remain intact.
+
+6. Separate global metadata from assignment metadata
+
+Current "ExerciseDefinition.tags" and "WorkoutExercise.tags" overlap, and the resolver merges them. Editing a routine can therefore copy global tags into the routine assignment.
+
+Separate the scopes:
+
+- Global exercise tags: library search and organization.
+- Routine assignment tags: context-specific programming labels.
+- Priority or frequency flags must be stored in the correct scope according to their meaning.
+- Do not copy the resolved combined tag array into either persisted entity.
+- Update "resolveWorkoutExercise" and related selectors to return a display-only merged object without mutating source objects.
+
+Add tests proving that editing a routine assignment does not change global exercise metadata, and editing a global definition does not overwrite assignment-specific labels.
+
+PHASE 2 — Program and routine management (R1–R6, P2, P4)
+
+7. Multiple program management
+
+Implement:
+
+- Create program
+- Rename program
+- Edit description
+- Duplicate program
+- Archive program
+- Restore archived program
+- Activate program
+- Switch active program
+
+Rules:
+
+- Switching active programs must not change historical logs.
+- A program's schedule must be resolved only from that program's schedule configuration.
+- A routine referenced by multiple programs must not be duplicated just because it is shared.
+- Duplicating a program must create new program identity and new schedule configuration while retaining references to routines unless the user explicitly chooses to duplicate those routines as well.
+- An archived program cannot be activated.
+- Prevent accidental creation of multiple active programs.
+
+The active program must be resolved through one canonical selector, not independently inside Dashboard, Calendar, and Manage.
+
+8. Routine management
+
+Implement a complete routine-management workflow.
+
+Required actions:
+
+- Create a routine
+- Edit routine name and description
+- Edit routine type
+- Duplicate routine
+- Archive routine
+- Restore routine
+- Reorder routines
+- Add exercise assignments
+- Remove exercise assignments
+- Reorder exercise assignments
+- Edit assignment prescription
+- Add routine-level notes
+
+Routine duplication must:
+
+- Generate a new routine ID.
+- Generate a new assignment ID for every copied exercise placement.
+- Preserve exercise definition references.
+- Preserve prescription values, notes, and superset grouping.
+- Generate new superset group IDs so the duplicated routine does not share grouping identity with the source.
+
+Routine deletion must not delete its referenced exercise definitions or historical sessions.
+
+9. Flexible scheduling
+
+The existing fixed eight-day cycle is embedded in "fitnessCalculations.ts", "fitnessDerivedSelectors.ts", "FitnessDerivedContext.tsx", "CycleEditor.tsx", and other downstream consumers.
+
+Do not solve this by changing "CYCLE_LENGTH" from 8 to another number.
+
+Create a canonical schedule model:
+
+type ProgramSchedule =
+  | {
+      mode: 'rotation';
+      anchorDate: string;
+      cycleLength: number;
+      slots: ScheduleSlot[];
+    }
+  | {
+      mode: 'weekly';
+      days: WeeklyScheduleSlot[];
+    };
+
+A schedule slot should support:
+
+- Routine assignment
+- Rest day
+- Optional recovery day
+- Optional label or note
+
+Rotation schedule
+
+- Preserve the existing eight-day program as a rotation schedule with "cycleLength: 8".
+- Support user-configurable rotation length.
+- Resolve dates using a single anchor date and deterministic local-calendar calculations.
+- Missed days must not silently shift the rotation unless the chosen schedule semantics explicitly say they should.
+- A completed session must not unexpectedly reset the schedule anchor.
+- Out-of-order core sessions must not create conflicting schedule states.
+
+Weekly schedule
+
+- Support seven weekdays.
+- Allow multiple routine days and rest days.
+- A missed scheduled workout must remain missed; it must not push the entire weekly plan forward.
+- If a routine is assigned to multiple weekdays, both occurrences must resolve independently.
+- A weekday may be intentionally unassigned.
+- Do not infer a workout from a previous day when the scheduled day is empty.
+
+Shared schedule resolver
+
+Create:
+
+"src/utils/programSchedule.ts"
+
+It must expose pure selectors for:
+
+- Schedule validation
+- Expected routine for a date
+- Rest/recovery state
+- Next scheduled session
+- Schedule occurrence identity
+- Adherence-eligible scheduled sessions
+
+Update all consumers to use these selectors.
+
+Do not duplicate date arithmetic or schedule rules inside page components.
+
+10. Schedule and routine editing interface
+
+Replace the current fixed cycle-only interface with a program and schedule editor.
+
+The user should be able to:
+
+- Select the active program.
+- View its schedule.
+- Change schedule mode.
+- Assign or remove routines from schedule positions.
+- Mark rest or recovery days.
+- Edit routine details.
+- Enter a routine from the schedule to configure its exercise assignments.
+
+Keep the existing eight-day schedule recognizable for existing users.
+
+Do not force existing users through a new-program onboarding flow after migration. Their current program should appear already configured.
+
+PHASE 3 — Exercise library refactor (E1–E5)
+
+11. Structured exercise metadata
+
+Extend "ExerciseDefinition" with structured fields.
+
+Recommended canonical fields:
+
+interface ExerciseDefinition {
+  id: string;
+  name: string;
+  aliases?: string[];
+
+  primaryMuscles: MuscleGroup[];
+  secondaryMuscles: MuscleGroup[];
+
+  equipment: EquipmentCategory[];
+  movementPattern?: MovementPattern;
+
+  loadMode: ExerciseLoadMode;
+  trackingMode: ExerciseTrackingMode;
+  laterality?: 'bilateral' | 'unilateral' | 'alternating' | 'not_applicable';
+
+  instructions?: string;
+  tags?: string[];
+
+  archivedAt?: number;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+Use the existing muscle-intelligence and exercise-resolver taxonomy as the foundation. Do not create a second competing list of muscle groups.
+
+Primary and secondary muscles
+
+- Primary muscles represent the main intended target.
+- Secondary muscles represent meaningful supporting involvement.
+- A muscle must not appear in both lists.
+- Empty or unknown classifications must remain unclassified.
+- Do not infer multiple primary muscles from free-text target fields without a controlled mapping.
+- Preserve the old "target" value during migration for display fallback and user correction.
+
+Movement pattern
+
+Reuse the existing taxonomy where possible:
+
+- Horizontal push
+- Vertical push
+- Horizontal pull
+- Vertical pull
+- Squat
+- Hinge
+- Lunge
+- Carry
+- Core stability
+- Rotation
+
+Allow "unclassified".
+
+Do not make a guessed movement classification mandatory for custom exercises.
+
+Equipment categories
+
+Replace unrestricted equipment text as the canonical filter mechanism with a controlled taxonomy.
+
+Keep a user-visible custom value available for uncommon equipment, but do not use arbitrary text as a substitute for a standardized category.
+
+Load and tracking modes
+
+Preserve the existing load modes:
+
+- External load
+- Bodyweight
+- Added load
+- Assistance
+
+Add a tracking mode that distinguishes:
+
+- Weight and repetitions
+- Repetitions only
+- Duration
+- Distance
+
+Do not make every exercise appear weight-based.
+
+Laterality
+
+Support:
+
+- Bilateral
+- Unilateral
+- Alternating
+- Not applicable
+
+This is exercise metadata. It does not automatically mean that left- and right-side results should be merged or treated as separate exercises.
+
+Aliases and search
+
+Exercise search must consider:
+
+- Name
+- Aliases
+- Primary and secondary muscles
+- Equipment
+- Movement pattern
+- User-created tags
+
+Search must be case-insensitive and trim input before matching.
+
+Do not create duplicate definitions merely because an exercise has an alternative name.
+
+12. Exercise library behavior
+
+Update "ExerciseLibrary.tsx" and "ExerciseEditor.tsx".
+
+Required behavior:
+
+- Search
+- Structured filters
+- Create custom exercise
+- Edit global definition
+- Archive/unarchive
+- Display exercise usage
+- Show primary and secondary muscle information
+- Show equipment, movement pattern, load mode, and tracking mode
+- Clearly distinguish archived items
+- Prevent accidental editing of global metadata through a routine-specific prescription editor
+
+Avoid displaying every metadata field on every library row. Show the exercise name and a compact useful summary; expose the full metadata in the editor.
+
+Do not turn the library into a large dashboard of cards or decorative category panels.
+
+PHASE 4 — Advanced exercise programming (S1–S5)
+
+13. Per-set prescriptions
+
+Support individual planned set targets instead of requiring every set in an exercise to share one generic target.
+
+interface SetPrescription {
+  id: string;
+  order: number;
+  type: 'warmup' | 'working' | 'drop' | 'failure' | 'amrap';
+
+  targetReps?: string;
+  targetWeightKg?: number;
+  targetRpe?: number;
+  targetRir?: number;
+  restSeconds?: number;
+  tempo?: string;
+}
+
+Rules:
+
+- Preserve current exercise-level "prescribedSets", "prescribedReps", and "restSeconds" as the simple/default prescription.
+- Individual set prescriptions override those defaults only when explicitly present.
+- A routine with three identical working sets should remain simple to configure.
+- Adding a complex set prescription must not force all users into a complex editor.
+- Validate RPE, RIR, rest, and numeric values before persistence.
+- Do not allow invalid values to reach analytics or set calculations.
+
+14. Actual set logs
+
+Extend "SetLog" to record supported performance data:
+
+interface SetLog {
+  id: string;
+  weight: string;
+  reps: string;
+  done: boolean;
+
+  setType?: 'warmup' | 'working' | 'drop' | 'failure' | 'amrap';
+  rpe?: number;
+  rir?: number;
+  durationSeconds?: number;
+  distanceMeters?: number;
+  tempo?: string;
+  note?: string;
+}
+
+Required behavior:
+
+- Weight/reps remain supported.
+- Duration and distance are available only for relevant tracking modes.
+- RPE and RIR are optional.
+- A warmup set must not automatically count as a working set in every training-volume or progression metric.
+- Failure and AMRAP sets remain completed sets when marked done.
+- Empty or incomplete set values must not be treated as zero performance.
+- Preserve the current set completion rules unless a metric explicitly defines a different eligible-set population.
+
+Update sanitizers and calculations before exposing these fields in the UI.
+
+15. Exercise alternatives and substitutions
+
+Allow a routine assignment to have alternative exercise definitions.
+
+Implement two distinct actions:
+
+1. Swap for this session: Change the performed exercise for the current session only.
+2. Replace in routine: Update the routine assignment for future sessions.
+
+Do not conflate the two.
+
+For a session-only swap:
+
+- Preserve the original planned assignment ID.
+- Store the performed exercise definition ID.
+- Store the actual exercise snapshot.
+- Keep history grouped and searchable by the performed exercise.
+- Retain the planned routine context for adherence and programming analysis.
+
+Prevent a routine-level replacement from rewriting earlier session records.
+
+16. Superset and grouped exercises
+
+Support a "supersetGroupId" on routine exercise assignments.
+
+Rules:
+
+- Group membership must be independent of exercise definition identity.
+- Group order follows routine exercise order.
+- Removing an exercise must not leave an invalid group reference.
+- Moving an exercise must update display order without changing its identity.
+- Duplicating a routine must generate new group IDs.
+- Ungrouping must preserve the exercise assignments and prescriptions.
+- Do not introduce complex group types unless the selected implementation requires them.
+
+The Session view should display grouped exercises compactly and preserve the existing fast logging workflow. Do not add large nested cards.
+
+17. Session logging integration
+
+Update "SessionView.tsx" to consume the new assignment and prescription models.
+
+Required behavior:
+
+- Initialize sets from the routine assignment's set prescriptions.
+- Give every assignment its own set collection.
+- Preserve the existing adaptive previous-performance behavior where applicable.
+- Preserve in-progress sets when the user leaves and returns to the session.
+- A session-only substitution must remain stable after refresh.
+- Adding or deleting a set must update only the selected assignment.
+- Completing one assignment must not complete another assignment that uses the same exercise definition.
+- Historical snapshots must be created from the actual routine and exercise state at session start or another explicitly defined immutable capture point.
+
+Do not rewrite the whole Session interface. Change the smallest surface necessary to support the new data contract.
+
+PHASE 5 — Units and preferences (U1–U2)
+
+18. Canonical storage units
+
+Use canonical units internally:
+
+- Weight: kilograms
+- Body weight: kilograms
+- Distance: meters
+- Duration: seconds
+
+The UI may display metric or imperial units.
+
+Add:
+
+interface UserPreferences {
+  unitSystem: 'metric' | 'imperial';
+  defaultRestSeconds: number;
+  weightIncrementKg: number;
+  distanceUnit?: 'km' | 'mi';
+}
+
+Store preferences in the canonical user/application state and include them in backups and sync.
+
+Conversion requirements
+
+- Convert only at input/output boundaries.
+- Never convert persisted values every time the UI renders.
+- Never convert values inside analytics calculations.
+- Preserve full internal precision; round only for display or explicit input increments.
+- Convert imported and exported values using an explicit unit declaration.
+- Existing schema-v2 weights should be interpreted according to the current application's storage convention, not guessed from their numeric value.
+- The default migrated unit system must preserve the existing experience.
+
+Use a dedicated utility:
+
+"src/utils/unitConversion.ts"
+
+It should provide tested conversion functions and formatting helpers.
+
+Default values
+
+- Preserve existing default rest behavior where possible.
+- Make rest defaults configurable.
+- Make weight increments configurable.
+- Reject negative, non-finite, or unreasonable preference values.
+- Do not silently reset user preferences when switching programs.
+
+PHASE 6 — Data management and maintenance (D1–D4)
+
+19. JSON backup and restore
+
+The JSON backup must contain the complete canonical database:
+
+- Schema version
+- Exercise definitions, including archived definitions
+- Programs
+- Routines
+- Routine exercise assignments
+- Session logs and historical snapshots
+- App state
+- User preferences
+
+Requirements:
+
+- Include an explicit schema version.
+- Include export timestamp.
+- Validate the complete file before modifying live data.
+- Do not partially import malformed data.
+- Preserve unknown future schema versions by rejecting restore safely rather than attempting a destructive downgrade.
+- Keep the current backup/restore durability and pending-cloud-reconciliation guarantees.
+
+A restore must use the canonical migration pipeline.
+
+20. CSV export
+
+Provide a history-oriented CSV export with one row per performed set.
+
+Include at minimum:
+
+- Session date
+- Session ID
+- Program name/ID where available
+- Routine name/ID
+- Planned exercise name
+- Performed exercise name
+- Exercise definition ID
+- Routine exercise assignment ID
+- Set number
+- Set type
+- Weight
+- Repetitions
+- Duration
+- Distance
+- RPE
+- RIR
+- Completion state
+
+Use canonical values with an explicit unit column or export setting.
+
+CSV export must be generated from canonical historical logs and snapshots, not from current routine templates.
+
+21. Import and restore safeguards
+
+Before committing imported data:
+
+- Validate schema version.
+- Validate IDs and references.
+- Validate date fields.
+- Validate set values.
+- Validate routine/program references.
+- Validate exercise metadata.
+- Detect duplicate IDs.
+- Detect invalid schedule references.
+- Display an import summary.
+- Require explicit confirmation for full replacement.
+
+Do not replace current data until validation succeeds.
+
+When merging is supported, define conflict resolution explicitly. Do not silently merge entities by name.
+
+22. Selective data maintenance
+
+Preserve existing data-maintenance behavior while making it safer.
+
+Any operation that deletes or purges records must:
+
+- Explain exactly what is affected.
+- Distinguish historical logs from templates and definitions.
+- Create a recoverable backup where applicable.
+- Update local persistence first.
+- Record cloud deletion tombstones where applicable.
+- Avoid allowing stale cloud data to reappear after deletion.
+- Surface local-save and cloud-sync outcomes separately.
+
+Do not introduce a destructive bulk action without a complete preview and explicit confirmation.
+
+PHASE 7 — Persistence, synchronization, and migration
+
+23. Exact data pipeline changes
+
+Update the canonical data pipeline in this order:
+
+1. Type definitions and sanitizers
+2. Schema migration
+3. Local snapshot persistence
+4. Domain actions and hooks
+5. Firestore serialization and deserialization
+6. Sync and conflict handling
+7. Backup/restore
+8. Derived selectors
+9. Session logging
+10. UI consumers
+
+Do not build the UI against temporary mock-only models.
+
+24. Schema migration: version 2 to version 3
+
+Current:
+
+export const CURRENT_SCHEMA_VERSION = 2;
+
+Target:
+
+export const CURRENT_SCHEMA_VERSION = 3;
+
+Implement a deterministic "migrateV2ToV3" migration.
+
+Migration mapping
+
+Existing data| New data
+"workouts"| "routines"
+"Workout.id"| "Routine.id"
+"Workout.name", "type", notes| Corresponding routine fields
+"Workout.exercises[]"| "Routine.exerciseAssignments[]"
+"WorkoutExercise.exerciseDefinitionId"| Same definition reference
+No assignment ID| Deterministic generated assignment ID
+"cycleDay", "isCore"| Program schedule slots
+"appState.cycleStart"| Existing program rotation anchor
+"ExerciseDefinition.target"| Legacy target plus structured metadata where safely mappable
+Existing "SessionLog.sets"| Assignment-ID-keyed sets
+Existing log metadata| Historical snapshots derived from available definitions/routines
+
+Assignment ID generation
+
+Migration must generate deterministic IDs from the legacy routine ID and placement index, or persist generated IDs atomically as part of the migration.
+
+Requirements:
+
+- Same old input produces the same IDs across devices.
+- Re-running migration must not generate new assignment IDs.
+- Duplicate use of one exercise definition in one routine must generate distinct assignment IDs.
+- Never use the exercise definition ID as the assignment ID.
+
+Existing eight-day program conversion
+
+Create one migrated program representing the existing configuration.
+
+- Preserve every existing routine.
+- Preserve the current "cycleStart" anchor.
+- Convert existing "cycleDay" positions into the equivalent rotation slots.
+- Preserve rest days and non-core routines.
+- Preserve the previous routine ordering.
+- Do not invent additional workouts to fill schedule gaps.
+- If duplicate or invalid cycle positions exist, preserve all routines and surface a migration warning instead of silently discarding one.
+- Preserve the active schedule as closely as the existing source data allows.
+
+Migration execution rules
+
+The migration must:
+
+1. Read and validate the current snapshot.
+2. Transform all entities in memory.
+3. Validate all cross-references.
+4. Produce a complete schema-v3 snapshot.
+5. Persist through the existing staged-write mechanism.
+6. Read back and verify the committed snapshot.
+7. Only then report migration success.
+8. Retain a recoverable pre-migration backup.
+9. Preserve existing staging recovery behavior.
+10. Avoid writing a partially migrated collection to Firestore.
+
+If migration fails, preserve the original v2 data and surface a recoverable error.
+
+Legacy active-session migration
+
+The separate "gl_active_session" draft also needs migration.
+
+Current active-session structure is defined in "src/hooks/useActiveSession.ts".
+
+Requirements:
+
+- Add a draft schema version.
+- Map legacy definition-keyed sets to assignment IDs using the active routine.
+- Preserve set IDs, weight, reps, completion flags, and start time.
+- Handle duplicate definitions using the same deterministic first-assignment rule.
+- Do not silently discard an active session if its routine is missing.
+- Preserve recoverable draft data and surface a clear recovery error if it cannot be safely transformed.
+
+Firestore migration
+
+Current Firestore operations use "exerciseDefinitions", "workouts", "logs", and the user document.
+
+Update "src/services/fitnessFirestore.ts" and "src/hooks/useFitnessSync.ts".
+
+Requirements:
+
+- Read and normalize legacy workout documents.
+- Introduce canonical program and routine persistence.
+- Keep document IDs stable.
+- Do not delete legacy cloud data until the new canonical records have been confirmed persisted.
+- Make migration idempotent.
+- Prevent duplicate routine creation on repeated sign-in or reconnect.
+- Handle remote records arriving during local migration.
+- Keep deletion tombstones working.
+- Define a clear compatibility policy for older app versions. Do not assume older clients understand multiple programs or the new assignment schema.
+- Do not claim full cross-version compatibility unless it is implemented and tested.
+
+The canonical local snapshot must remain authoritative for local durability. Firestore must not introduce a second independent model.
+
+PHASE 8 — Exact repository files
+
+25. Existing files to update
+
+Types and seed data
+
+- "src/types/fitness.ts"
+- "src/types/initialData.ts"
+
+Migration, validation, and calculations
+
+- "src/utils/fitnessMigration.ts"
+- "src/utils/fitnessCalculations.ts"
+- "src/utils/fitnessDerivedSelectors.ts"
+- "src/utils/exerciseResolver.ts"
+- "src/utils/fitnessHelpers.ts"
+- "src/utils/fitnessSyncHelpers.ts"
+- "src/utils/fitnessBackupDb.ts"
+
+State, hooks, and persistence
+
+- "src/context/FitnessContext.tsx"
+- "src/context/FitnessDerivedContext.tsx"
+- "src/context/ActiveSessionContext.tsx"
+- "src/hooks/useFitnessData.ts"
+- "src/hooks/useFitnessExercises.ts"
+- "src/hooks/useFitnessWorkouts.ts"
+- "src/hooks/useFitnessLogs.ts"
+- "src/hooks/useFitnessSync.ts"
+- "src/hooks/useFitnessBackups.ts"
+- "src/hooks/useActiveSession.ts"
+- "src/services/fitnessFirestore.ts"
+
+Manage interface
+
+- "src/components/ManageView.tsx"
+- "src/components/manage/ProgramEditor.tsx"
+- "src/components/manage/CycleEditor.tsx"
+- "src/components/manage/WorkoutEditor.tsx"
+- "src/components/manage/ExerciseLibrary.tsx"
+- "src/components/manage/ExerciseEditor.tsx"
+- "src/components/manage/ProgramIdentityCard.tsx"
+- "src/components/manage/AccountSection.tsx"
+- "src/components/manage/DataMaintenanceSection.tsx"
+
+Downstream consumers
+
+- "src/components/SessionView.tsx"
+- "src/components/Dashboard.tsx"
+- "src/components/Calendar.tsx"
+- "src/components/HistoryView.tsx"
+- "src/components/history/HistoryExercisesView.tsx"
+- "src/hooks/useDashboardData.ts"
+- "src/utils/calendarHelpers.ts"
+- "src/utils/dashboardSelectors.ts"
+- "src/utils/historySelectors.ts"
+
+26. New files recommended
+
+Create only where they provide a reusable canonical responsibility:
+
+File| Responsibility
+"src/utils/programSchedule.ts"| Shared program schedule validation and resolution
+"src/utils/unitConversion.ts"| Canonical unit conversion and formatting
+"src/components/manage/ProgramList.tsx"| Program selection and lifecycle
+"src/components/manage/ProgramScheduleEditor.tsx"| Weekly and rotation schedule editing
+"src/components/manage/RoutineList.tsx"| Routine organization and selection
+"src/components/manage/PreferencesSection.tsx"| User-level training preferences
+"src/components/manage/ExerciseAlternativePicker.tsx"| Reusable alternative selection
+"src/test/programSchedule.test.ts"| Pure schedule resolver tests
+"src/test/unitConversion.test.ts"| Unit-conversion tests
+"src/test/fitnessMigrationV3.test.ts"| Schema-v3 migration coverage
+
+If an existing primitive or component already performs one of these responsibilities, extend it instead of creating a duplicate.
+
+PHASE 9 — Downstream impact
+
+27. Dashboard
+
+- Resolve the active program through one canonical selector.
+- Display its next scheduled routine or rest state.
+- Preserve the existing dashboard information hierarchy.
+- Do not add multiple cards merely because multiple programs now exist.
+- An absent or archived active program must produce a valid empty state, not a fabricated next workout.
+
+28. Calendar
+
+- Use the shared schedule resolver.
+- Render weekly or rotation-based expectations correctly.
+- Distinguish scheduled, completed, missed, rest, and unscheduled dates.
+- Preserve actual completed sessions when the schedule changes.
+- Do not rewrite the date or routine identity of historical records.
+
+29. Session
+
+- Resolve a routine through the active program and selected schedule occurrence.
+- Use assignment IDs as set-map keys.
+- Support individual set prescriptions and substitutions.
+- Preserve current in-progress session durability.
+- Keep logging fast; advanced fields must remain optional and unobtrusive.
+
+30. History
+
+- Read names and classifications from historical snapshots first.
+- Fall back to current definitions only for old records without snapshots.
+- Display the performed exercise when a substitution occurred.
+- Preserve routine and program context.
+- Continue to support exercise-level history even if the definition is archived.
+
+31. Analytics
+
+- Use historical snapshots for attribution when available.
+- Use the canonical muscle taxonomy.
+- Exclude unclassified data from classified-only comparisons while reporting coverage honestly.
+- Do not count warmup sets as working volume unless the specific metric explicitly defines that behavior.
+- Do not double-count supersets or duplicated exercise assignments.
+- Keep exercise-level progression keyed to the performed definition while retaining assignment context where needed.
+- Ensure schedule-based adherence uses the active program's schedule and does not retroactively rewrite old expectations.
+
+PHASE 10 — Manage information architecture and visual requirements
+
+32. Manage structure
+
+Organize Manage into four clear areas:
+
+1. Training Setup — active program and schedule
+2. Routines — routine templates and workout programming
+3. Exercise Library — canonical exercise definitions
+4. Preferences & Data — units, defaults, account, backup, export, restore, and maintenance
+
+Do not add another bottom navigation item. Manage remains the configuration area.
+
+The main Manage page should summarize the current active program, schedule mode, and routine count. Deeper configuration belongs in drill-down editors.
+
+Do not display all routine details, exercise metadata, preferences, and backup controls on one long screen.
+
+33. Interaction requirements
+
+- Keep the existing compact list-and-editor pattern.
+- Prefer inline editing or focused drill-down screens over modal stacks.
+- Use the existing "Button", "Input", "DropdownSelect", "SegmentedControl", "Card", "ListRow", and other established UI primitives.
+- Use existing design tokens; no hardcoded spacing, color, radius, shadow, or motion values.
+- Use restrained workout identity colors only where they communicate workout type.
+- Keep primary actions obvious and secondary actions quiet.
+- Avoid repetitive cards around every setting.
+- Avoid decorative gradients, glows, large illustrations, and unnecessary icons.
+- Preserve touch-target accessibility.
+- Respect reduced-motion preferences.
+- Keep forms grouped by meaning, not by database structure.
+- Show advanced set fields only when relevant or requested.
+- Preserve a clear Save/Cancel state for edits.
+
+34. Design-system files
+
+Any new design token or global primitive must be justified and updated in:
+
+- "DESIGN_SYSTEM.md"
+- "src/styles/tokens.ts"
+- Relevant "src/components/ui/" primitive
+- "src/test/designSystemRegression.test.ts"
+
+Do not create one-off Manage-only components when the interaction is applicable elsewhere.
+
+PHASE 11 — Test requirements
+
+35. Model and identity tests
+
+Add tests proving:
+
+- Two assignments referencing the same definition have different IDs.
+- Reordering assignments does not change assignment identity.
+- Duplicating a routine generates new assignment IDs.
+- Duplicating a program does not duplicate routines unintentionally.
+- Archiving a definition preserves historical resolution.
+- Updating a definition does not rewrite historical snapshots.
+- Updating a routine does not rewrite completed-session prescriptions.
+- Assignment-specific tags never leak into global definitions.
+
+36. Migration tests
+
+Test:
+
+- Valid schema-v2 snapshot to schema-v3.
+- Missing optional fields.
+- Empty routines and empty exercise libraries.
+- Existing eight-day program conversion.
+- Invalid cycle positions.
+- Duplicate cycle positions.
+- Duplicate use of one exercise definition in one routine.
+- Legacy logs with valid definitions.
+- Legacy logs with missing definitions.
+- Legacy logs with ambiguous duplicate assignments.
+- Corrupted snapshot input.
+- Staging recovery.
+- Failed local commit.
+- Successful read-back verification.
+- Re-running migration without ID changes.
+- Legacy active-session draft restoration.
+- Schema-v3 backup export and restore.
+- Rejection of unsupported future schema versions.
+
+37. Schedule tests
+
+Test the pure resolver independently:
+
+- Every position in a rotation cycle.
+- Rotation lengths other than eight.
+- Weekly schedule mapping.
+- Multiple routines scheduled in one week.
+- Unassigned weekdays.
+- Rest and recovery days.
+- Missed workout behavior.
+- Out-of-order completed sessions.
+- Anchor-date changes.
+- Month and year boundaries.
+- Local timezone boundaries.
+- Invalid dates.
+- Missing routine references.
+- Archived routines referenced by old schedules.
+
+38. Session and logging tests
+
+Test:
+
+- Same exercise definition assigned twice in one routine.
+- Completing sets in the first assignment does not change the second.
+- Adding and deleting sets changes only the selected assignment.
+- Session-only substitution survives refresh.
+- Permanent routine replacement does not rewrite earlier history.
+- Individual set targets initialize correctly.
+- Set types persist and restore.
+- RPE/RIR validation.
+- Duration and distance tracking.
+- Active-session draft restoration after reload.
+- Session completion creates full historical snapshots.
+- Failed local persistence does not report a successful save.
+
+39. Units and data tests
+
+Test:
+
+- kg-to-lb and lb-to-kg conversion.
+- Meter-to-kilometer and meter-to-mile display conversion.
+- Round-trip conversion within a defined floating-point tolerance.
+- Existing metric data remains unchanged after migration.
+- Import files with explicit unit declarations.
+- Rejection of invalid preference values.
+- Backup includes archived definitions and all programs/routines.
+- CSV rows correspond to individual performed sets.
+- Exported values match the selected unit convention.
+- Import validation fails without modifying live data.
+- Restore preserves cloud reconciliation and tombstone behavior.
+
+40. Integration tests
+
+Update and extend:
+
+- "src/test/manageRegression.test.tsx"
+- "src/test/canonicalFitnessPipeline.test.ts"
+- "src/test/activeSessionDurabilityRegression.test.tsx"
+- "src/test/sessionViewIdentity.test.ts"
+- "src/test/historyResolution.test.ts"
+- "src/test/historySelectors.test.ts"
+- "src/test/integration/fitnessFirestore.integration.test.ts"
+- "src/test/integration/fitnessSync.integration.test.tsx"
+
+Add integration cases for:
+
+- Local-first save, then cloud sync.
+- Offline program/routine edits.
+- Reconnect after offline changes.
+- Remote update conflict.
+- Account switching.
+- Restore while cloud sync is pending.
+- Deletion tombstones.
+- Repeated sign-in without duplicate migration.
+- Old and new schema records coexisting during migration.
+
+41. Visual and performance tests
+
+Update Manage snapshots for desktop and mobile.
+
+Verify:
+
+- Empty library
+- Populated library
+- Archived exercises
+- Multiple programs
+- Weekly schedule
+- Rotation schedule
+- Routine editor
+- Advanced prescription editor
+- Preferences
+- Export/restore states
+
+Run existing design-quality snapshots and accessibility checks.
+
+Performance acceptance:
+
+- No repeated full-database commits on every editor keystroke.
+- No duplicate calculation pipeline for schedule or exercise metadata.
+- No unnecessary provider-wide re-renders from Manage draft state.
+- No animation or transition that causes bottom navigation, list scrolling, or routine editing to jitter.
+- Large exercise libraries and long histories must remain usable without noticeable input lag.
+
+PHASE 12 — Acceptance criteria and completion gate
+
+42. Functional acceptance
+
+The refactor is complete only when:
+
+- A user can create and manage multiple programs.
+- A user can activate one program and configure its schedule.
+- Existing eight-day users retain their current schedule and anchor.
+- Weekly and rotation schedules resolve correctly.
+- Routines can be created, edited, duplicated, reordered, archived, and restored.
+- Exercise assignments have unique stable IDs.
+- The same exercise can appear multiple times in a routine without set collisions.
+- Exercise definitions contain structured metadata.
+- Global and assignment-specific metadata remain separate.
+- Individual set prescriptions work.
+- Supported set types and optional RPE/RIR values persist.
+- Exercise alternatives and superset groups work without corrupting history.
+- Metric/imperial display settings work while canonical stored data remains consistent.
+- JSON backup, restore, and CSV export include the new model.
+- Archived or edited exercises do not break historical records.
+- Active-session drafts survive reload and migration.
+- Dashboard, Calendar, Session, History, and Analytics remain consistent.
+
+43. Data-integrity acceptance
+
+All must pass:
+
+- No historical set data is lost.
+- No historical session is silently deleted.
+- No exercise definition is destructively removed through ordinary Manage editing.
+- No assignment identity changes because of reordering.
+- No duplicate assignment shares a set-map key.
+- No migrated ID changes on repeated migration.
+- No schema migration is reported successful before local snapshot verification.
+- No imported file partially overwrites live state.
+- No stale cloud document can silently resurrect a user-deleted record.
+- No current schedule change retroactively changes the actual session record.
+
+44. Design acceptance
+
+- Manage retains the established dark, understated, compact GAINLOG identity.
+- The page is organized around tasks rather than database fields.
+- Advanced settings do not dominate the default interface.
+- Existing shared primitives and tokens are reused.
+- No unnecessary card inflation or decorative UI has been introduced.
+- Mobile layouts remain compact, readable, and touch-friendly.
+- Reduced-motion behavior is respected.
+- The Manage refactor does not make Session logging slower or more complicated.
+
+45. Required verification commands
+
+Run and report results for:
+
+npm run lint
+npm run typecheck:unused
+npm run test
+npm run test:firebase
+npm run build
+npm run test:e2e
+npm run design:check
+npm run bench:performance
+
+Run the Android build after the web build and core data migration are stable:
+
+npm run android:debug
+
+Do not claim a command passed unless it was actually executed successfully.
+
+46. Final implementation report
+
+The coding agent must provide:
+
+1. Files changed and newly created.
+2. Final schema-v3 model and migration behavior.
+3. Exact legacy-data compatibility rules.
+4. Any migration warnings or irrecoverable historical ambiguities.
+5. Updated downstream consumers.
+6. Test results by command.
+7. Build and Android build results.
+8. Before/after Manage screenshots at mobile and desktop sizes.
+9. Any deferred requirement, with the reason and its impact.
+
+Completion rule: Do not call the refactor complete because Manage looks correct. It is complete only when the data model, migration, session identity, persistence, sync, historical records, downstream selectors, and UI all pass their acceptance criteria.
+
+---
+
+Implementation order
+
+Do not parallelize work in a way that creates competing data contracts.
+
+Order| Work package| Must be stable before next package
+1| Canonical models and schema-v3 migration| Types, migration, validation, snapshots
+2| Domain hooks, persistence, Firestore, backups| Local-first save, sync, restore
+3| Program and schedule engine| Pure schedule resolver and selectors
+4| Routine and program management| CRUD and schedule configuration
+5| Exercise library metadata| Definition/assignment separation
+6| Advanced prescriptions| Session logging, substitutions, supersets
+7| Units and data tools| Conversion, export, import, restore
+8| Downstream integration| Dashboard, Calendar, Session, History, Analytics
+9| Visual polish and verification| Design snapshots, tests, performance, Android build
+
+Do not start Phase 4 or later against temporary or partially migrated models. The canonical schema and its migration must be the first implementation milestone.

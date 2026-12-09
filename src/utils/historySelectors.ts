@@ -1,5 +1,5 @@
 import { format, isValid, parseISO } from 'date-fns';
-import { SessionLog, SetLog, Workout } from '../types/fitness';
+import { DistanceUnit, LegacyWorkout, Routine, SessionLog, SetLog, UnitSystem } from '../types/fitness';
 import {
   HistoryChartRange,
   HistoryExerciseMetric,
@@ -15,6 +15,13 @@ import {
   parseStrictReps,
   parseStrictWeight,
 } from './fitnessCalculations';
+import {
+  convertWeightForDisplay,
+  formatDistance,
+  formatDurationSeconds,
+  formatWeight,
+  getWeightUnitLabel,
+} from './unitConversion';
 import {
   MuscleCategory,
   ResolvedExerciseMeta,
@@ -38,47 +45,55 @@ export interface HistoryMetricConfig {
   value: HistoryExerciseMetric;
   label: string;
   shortLabel: string;
-  unit: 'kg' | 'reps';
+  unit: 'kg' | 'lbs' | 'reps';
 }
 
-export const HISTORY_METRIC_CONFIGS: Record<HistoryExerciseMetric, HistoryMetricConfig> = {
-  e1rm: {
-    value: 'e1rm',
-    label: 'Estimated 1RM',
-    shortLabel: 'Est. 1RM',
-    unit: 'kg',
-  },
-  maxWeight: {
-    value: 'maxWeight',
-    label: 'Max Weight',
-    shortLabel: 'Max Weight',
-    unit: 'kg',
-  },
-  sessionVolume: {
-    value: 'sessionVolume',
-    label: 'Session Volume',
-    shortLabel: 'Volume',
-    unit: 'kg',
-  },
-  bestSetReps: {
-    value: 'bestSetReps',
-    label: 'Best Set Reps',
-    shortLabel: 'Best Reps',
-    unit: 'reps',
-  },
-  totalReps: {
-    value: 'totalReps',
-    label: 'Total Reps',
-    shortLabel: 'Total Reps',
-    unit: 'reps',
-  },
-  maxAddedLoad: {
-    value: 'maxAddedLoad',
-    label: 'Max Added Load',
-    shortLabel: 'Added Load',
-    unit: 'kg',
-  },
-};
+export function getHistoryMetricConfigs(
+  unitSystem: UnitSystem = 'metric'
+): Record<HistoryExerciseMetric, HistoryMetricConfig> {
+  const weightUnit = getWeightUnitLabel(unitSystem);
+  return {
+    e1rm: {
+      value: 'e1rm',
+      label: 'Estimated 1RM',
+      shortLabel: 'Est. 1RM',
+      unit: weightUnit,
+    },
+    maxWeight: {
+      value: 'maxWeight',
+      label: 'Max Weight',
+      shortLabel: 'Max Weight',
+      unit: weightUnit,
+    },
+    sessionVolume: {
+      value: 'sessionVolume',
+      label: 'Session Volume',
+      shortLabel: 'Volume',
+      unit: weightUnit,
+    },
+    bestSetReps: {
+      value: 'bestSetReps',
+      label: 'Best Set Reps',
+      shortLabel: 'Best Reps',
+      unit: 'reps',
+    },
+    totalReps: {
+      value: 'totalReps',
+      label: 'Total Reps',
+      shortLabel: 'Total Reps',
+      unit: 'reps',
+    },
+    maxAddedLoad: {
+      value: 'maxAddedLoad',
+      label: 'Max Added Load',
+      shortLabel: 'Added Load',
+      unit: weightUnit,
+    },
+  };
+}
+
+export const HISTORY_METRIC_CONFIGS: Record<HistoryExerciseMetric, HistoryMetricConfig> =
+  getHistoryMetricConfigs('metric');
 
 export interface MonthlySummary {
   monthKey: string;
@@ -118,6 +133,7 @@ export interface HistoryExerciseListItem {
   sessions90dCount: number;
   latestPerformanceLabel: string;
   historicalWorkoutTypes: string[];
+  archivedAt?: number | null;
 }
 
 export interface HistoryExerciseListModel {
@@ -133,7 +149,7 @@ export interface ExerciseChartPoint {
   date: string;
   displayDate: string;
   value: number;
-  unit: 'kg' | 'reps';
+  unit: 'kg' | 'lbs' | 'reps';
   metricLabel: string;
   setDetail: string;
   workoutName: string;
@@ -212,9 +228,26 @@ export function formatWorkoutTypeLabel(type: string): string {
   return type;
 }
 
+function resolveLogRoutineMeta(
+  log: SessionLog | undefined,
+  workoutMap: Map<string, Routine | LegacyWorkout>
+): { id: string; name: string; type: string } {
+  const rId = log?.routineId || (log as { workoutId?: string } | undefined)?.workoutId || '';
+  const routine = rId ? workoutMap.get(rId) : undefined;
+  const snapName = log?.routineSnapshot?.name?.trim();
+  const hasMeaningfulSnapshot = Boolean(snapName) && snapName !== 'Archived / Removed Routine';
+  return {
+    id: rId,
+    name: hasMeaningfulSnapshot ? snapName! : (routine?.name || 'Custom Protocol'),
+    type: hasMeaningfulSnapshot
+      ? (log?.routineSnapshot?.type || routine?.type || 'custom')
+      : (routine?.type || 'unresolved'),
+  };
+}
+
 /**
  * Aggregates monthly training metrics strictly from eligible completed, non-future sessions
- * and canonical index/PR selectors. Unresolved workout definitions are tracked explicitly
+ * and canonical index/PR selectors. Unresolved routine definitions are tracked explicitly
  * under the `'unresolved'` bucket instead of being silently omitted.
  */
 export function compileMonthlySummaries({
@@ -226,7 +259,7 @@ export function compileMonthlySummaries({
   todayStr,
 }: {
   sortedLogs: SessionLog[];
-  workoutMap: Map<string, Workout>;
+  workoutMap: Map<string, Routine | LegacyWorkout>;
   exerciseMetaById: Map<string, ResolvedExerciseMeta>;
   prEvents: PREvent[];
   getVolumeForRange: (start: string, end: string) => number;
@@ -273,26 +306,28 @@ export function compileMonthlySummaries({
     summary.sessionsCount += 1;
     summary.totalDuration += log.durationMinutes || 0;
 
-    const workout = log.workoutId ? workoutMap.get(log.workoutId) : undefined;
-    const typeKey = workout?.type || 'unresolved';
-    summary.workoutsByType[typeKey] = (summary.workoutsByType[typeKey] || 0) + 1;
+    const routineMeta = resolveLogRoutineMeta(log, workoutMap);
+    summary.workoutsByType[routineMeta.type] = (summary.workoutsByType[routineMeta.type] || 0) + 1;
 
     let fallbackLogVolume = 0;
 
-    Object.entries(log.sets || {}).forEach(([exId, sets]) => {
+    Object.entries(log.sets || {}).forEach(([assignmentKey, sets]) => {
       const doneSets = (sets as SetLog[]).filter((s) => s.done);
       if (doneSets.length === 0) return;
 
-      const meta = exerciseMetaById.get(exId);
-      const normId = meta?.id || exId;
-      const exerciseName = meta?.name || 'Deleted or Custom Exercise';
-      const loadMode = meta?.resolvedLoadMode ?? 'external';
+      const workingDoneSets = doneSets.filter((s) => s.setType !== 'warmup');
+      const snap = log.exerciseSnapshots?.[assignmentKey];
+      const performedDefId = snap?.exerciseDefinitionId || assignmentKey;
+      const meta = exerciseMetaById.get(performedDefId);
+      const normId = meta?.id || performedDefId;
+      const exerciseName = snap?.name || meta?.name || 'Deleted or Custom Exercise';
+      const loadMode = snap?.loadMode ?? meta?.resolvedLoadMode ?? 'external';
 
-      fallbackLogVolume += calculateSetsVolume(doneSets, loadMode);
+      fallbackLogVolume += calculateSetsVolume(workingDoneSets, loadMode);
 
       if (loadMode === 'external') {
         let logMaxWeight = 0;
-        for (const s of doneSets) {
+        for (const s of workingDoneSets) {
           const w = parseStrictWeight(s.weight, 0.0001, 5000);
           if (w !== null && w > logMaxWeight) {
             logMaxWeight = w;
@@ -483,27 +518,29 @@ export function getSessionPREvents(
 // Capability classification is owned and re-exported from ./exerciseResolver
 
 export function getAvailableMetricsForExercise(
-  classification: ExerciseLoadClassification
+  classification: ExerciseLoadClassification,
+  unitSystem: UnitSystem = 'metric'
 ): HistoryMetricConfig[] {
+  const configs = getHistoryMetricConfigs(unitSystem);
   if (classification.capability === 'weighted') {
     return [
-      HISTORY_METRIC_CONFIGS.e1rm,
-      HISTORY_METRIC_CONFIGS.maxWeight,
-      HISTORY_METRIC_CONFIGS.sessionVolume,
+      configs.e1rm,
+      configs.maxWeight,
+      configs.sessionVolume,
     ];
   }
 
   if (classification.hasMeaningfulAddedLoad && !classification.isAssisted) {
     return [
-      HISTORY_METRIC_CONFIGS.bestSetReps,
-      HISTORY_METRIC_CONFIGS.totalReps,
-      HISTORY_METRIC_CONFIGS.maxAddedLoad,
+      configs.bestSetReps,
+      configs.totalReps,
+      configs.maxAddedLoad,
     ];
   }
 
   return [
-    HISTORY_METRIC_CONFIGS.bestSetReps,
-    HISTORY_METRIC_CONFIGS.totalReps,
+    configs.bestSetReps,
+    configs.totalReps,
   ];
 }
 
@@ -513,7 +550,10 @@ export function getDefaultMetricForExercise(
   return classification.capability === 'weighted' ? 'e1rm' : 'bestSetReps';
 }
 
-function summarizeSessionRepsAndLoad(sets: SetLog[]): {
+function summarizeSessionRepsAndLoad(
+  sets: SetLog[],
+  unitSystem: UnitSystem = 'metric'
+): {
   bestSetReps: number;
   totalReps: number;
   bestAddedLoad: number;
@@ -527,7 +567,7 @@ function summarizeSessionRepsAndLoad(sets: SetLog[]): {
   let bestAddedLoadDetail = '';
 
   for (const s of sets) {
-    if (!s.done) continue;
+    if (!s.done || s.setType === 'warmup') continue;
     const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
     const w = parseStrictWeight(s.weight, 0.0001, 5000) ?? 0;
     totalReps += r;
@@ -537,7 +577,8 @@ function summarizeSessionRepsAndLoad(sets: SetLog[]): {
     if (w > 0 && (w > bestAddedLoad || (w === bestAddedLoad && r > bestRepsForBestLoad))) {
       bestAddedLoad = w;
       bestRepsForBestLoad = r;
-      bestAddedLoadDetail = r > 0 ? `+${w}kg × ${r} reps` : `+${w}kg`;
+      const wLabel = formatWeight(w, unitSystem);
+      bestAddedLoadDetail = r > 0 ? `+${wLabel} × ${r} reps` : `+${wLabel}`;
     }
   }
 
@@ -554,14 +595,43 @@ function summarizeSessionRepsAndLoad(sets: SetLog[]): {
 
 function formatLatestPerformanceSummary(
   latestSession: ExerciseSessionHistoryEntry,
-  classification: ExerciseLoadClassification
+  classification: ExerciseLoadClassification,
+  trackingMode?: string,
+  unitSystem: UnitSystem = 'metric',
+  distanceUnit: DistanceUnit = 'km'
 ): string {
+  const workingSets = latestSession.sets.filter((s) => s.done && s.setType !== 'warmup');
+  const candidateSets = workingSets.length > 0 ? workingSets : latestSession.sets.filter((s) => s.done);
+
+  if (trackingMode === 'duration') {
+    let bestSec = 0;
+    for (const s of candidateSets) {
+      if (typeof s.durationSeconds === 'number' && s.durationSeconds > bestSec) {
+        bestSec = s.durationSeconds;
+      }
+    }
+    if (bestSec > 0) {
+      return formatDurationSeconds(bestSec);
+    }
+  }
+
+  if (trackingMode === 'distance') {
+    let bestDist = 0;
+    for (const s of candidateSets) {
+      if (typeof s.distanceMeters === 'number' && s.distanceMeters > bestDist) {
+        bestDist = s.distanceMeters;
+      }
+    }
+    if (bestDist > 0) {
+      return formatDistance(bestDist, distanceUnit);
+    }
+  }
+
   if (classification.capability === 'weighted') {
     let bestWeight = 0;
     let bestWeightReps = 0;
     let bestRepsOnly = 0;
-    for (const s of latestSession.sets) {
-      if (!s.done) continue;
+    for (const s of candidateSets) {
       const w = parseStrictWeight(s.weight, 0.0001, 5000) ?? 0;
       const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
       if (w > bestWeight || (w === bestWeight && r > bestWeightReps)) {
@@ -573,7 +643,8 @@ function formatLatestPerformanceSummary(
       }
     }
     if (bestWeight > 0) {
-      return bestWeightReps > 0 ? `${bestWeight}kg × ${bestWeightReps}` : `${bestWeight}kg`;
+      const wLabel = formatWeight(bestWeight, unitSystem);
+      return bestWeightReps > 0 ? `${wLabel} × ${bestWeightReps}` : wLabel;
     }
     if (bestRepsOnly > 0) {
       return `${bestRepsOnly} reps`;
@@ -581,20 +652,20 @@ function formatLatestPerformanceSummary(
     return `${latestSession.doneSetsCount} sets`;
   }
 
-  const { bestSetReps, bestAddedLoad, totalReps } = summarizeSessionRepsAndLoad(latestSession.sets);
+  const { bestSetReps, bestAddedLoad, totalReps } = summarizeSessionRepsAndLoad(candidateSets, unitSystem);
   if (!classification.isAssisted && bestAddedLoad > 0) {
     let repsAtBestAdded = 0;
-    for (const s of latestSession.sets) {
-      if (!s.done) continue;
+    for (const s of candidateSets) {
       const w = parseStrictWeight(s.weight, 0.0001, 5000) ?? 0;
       const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
       if (w === bestAddedLoad && r > repsAtBestAdded) {
         repsAtBestAdded = r;
       }
     }
+    const wLabel = formatWeight(bestAddedLoad, unitSystem);
     return repsAtBestAdded > 0
-      ? `+${bestAddedLoad}kg × ${repsAtBestAdded}`
-      : `+${bestAddedLoad}kg`;
+      ? `+${wLabel} × ${repsAtBestAdded}`
+      : `+${wLabel}`;
   }
   if (bestSetReps > 0) {
     return `${bestSetReps} reps best · ${totalReps} total`;
@@ -612,11 +683,15 @@ export function selectHistoryExerciseListModel({
   workoutMap,
   filters,
   todayStr,
+  unitSystem = 'metric',
+  distanceUnit = 'km',
 }: {
   index: FitnessIndex;
-  workoutMap: Map<string, Workout>;
+  workoutMap: Map<string, Routine | LegacyWorkout>;
   filters: HistoryExerciseListFilters;
   todayStr?: string;
+  unitSystem?: UnitSystem;
+  distanceUnit?: DistanceUnit;
 }): HistoryExerciseListModel {
   const cutoffToday = resolveTodayCutoff(todayStr ?? index.referenceTodayStr);
   const range90 = getRollingDateRange(cutoffToday, 90);
@@ -645,8 +720,7 @@ export function selectHistoryExerciseListModel({
         recent90LogIds.add(session.logId || `${session.date}_${i}`);
       }
       const parentLog = logById.get(session.logId);
-      const wo = parentLog?.workoutId ? workoutMap.get(parentLog.workoutId) : undefined;
-      const typeKey = wo?.type || 'unresolved';
+      const { type: typeKey } = resolveLogRoutineMeta(parentLog, workoutMap);
       exWorkoutTypes.add(typeKey);
       workoutTypesSet.add(typeKey);
     }
@@ -663,8 +737,15 @@ export function selectHistoryExerciseListModel({
       lastCompletedDisplayDate: formatDisplayDateShort(latestCompleted.date),
       completedSessionCount: eligibleSessions.length,
       sessions90dCount: recent90LogIds.size,
-      latestPerformanceLabel: formatLatestPerformanceSummary(latestCompleted, classification),
+      latestPerformanceLabel: formatLatestPerformanceSummary(
+        latestCompleted,
+        classification,
+        entry.resolvedExercise.trackingMode,
+        unitSystem,
+        distanceUnit
+      ),
       historicalWorkoutTypes: Array.from(exWorkoutTypes),
+      archivedAt: entry.resolvedExercise.archivedAt ?? null,
     });
   });
 
@@ -748,9 +829,10 @@ export function selectHistoryExerciseListModel({
 function computeSessionMetricValue(
   session: ExerciseSessionHistoryEntry,
   metric: HistoryExerciseMetric,
-  classification: ExerciseLoadClassification
+  classification: ExerciseLoadClassification,
+  unitSystem: UnitSystem = 'metric'
 ): { value: number | null; setDetail: string } {
-  const doneSets = session.sets.filter((s) => s.done);
+  const doneSets = session.sets.filter((s) => s.done && s.setType !== 'warmup');
   if (doneSets.length === 0) {
     return { value: null, setDetail: '' };
   }
@@ -766,12 +848,13 @@ function computeSessionMetricValue(
           const e1rm = calculateE1RM(w, r);
           if (e1rm > bestE1RM) {
             bestE1RM = e1rm;
-            bestDetail = `${w}kg × ${r} reps`;
+            bestDetail = `${formatWeight(w, unitSystem)} × ${r} reps`;
           }
         }
       }
+      const displayVal = convertWeightForDisplay(bestE1RM, unitSystem);
       return bestE1RM > 0
-        ? { value: Math.round(bestE1RM * 10) / 10, setDetail: bestDetail }
+        ? { value: Math.round(displayVal * 10) / 10, setDetail: bestDetail }
         : { value: null, setDetail: '' };
     }
 
@@ -788,30 +871,41 @@ function computeSessionMetricValue(
           }
         }
       }
+      const displayW = convertWeightForDisplay(bestW, unitSystem);
+      const wLabel = formatWeight(bestW, unitSystem);
       return bestW > 0
         ? {
-            value: bestW,
-            setDetail: bestR > 0 ? `${bestW}kg × ${bestR} reps` : `${bestW}kg`,
+            value: unitSystem === 'metric' ? bestW : Math.round(displayW * 10) / 10,
+            setDetail: bestR > 0 ? `${wLabel} × ${bestR} reps` : wLabel,
           }
         : { value: null, setDetail: '' };
     }
 
     // 'sessionVolume'
     const vol = session.volume;
+    const displayVol = convertWeightForDisplay(vol, unitSystem);
+    const unitLabel = getWeightUnitLabel(unitSystem);
     return vol > 0
-      ? { value: Math.round(vol * 10) / 10, setDetail: `${doneSets.length} sets · ${Math.round(vol)}kg` }
+      ? {
+          value: Math.round(displayVol * 10) / 10,
+          setDetail: `${doneSets.length} sets · ${Math.round(displayVol)}${unitLabel}`,
+        }
       : { value: null, setDetail: '' };
   }
 
   // Bodyweight & assisted metrics
   const { bestSetReps, totalReps, bestAddedLoad, bestRepsSetDetail, bestAddedLoadDetail } =
-    summarizeSessionRepsAndLoad(doneSets);
+    summarizeSessionRepsAndLoad(doneSets, unitSystem);
 
   if (metric === 'maxAddedLoad') {
     if (classification.isAssisted || !classification.hasMeaningfulAddedLoad || bestAddedLoad <= 0) {
       return { value: null, setDetail: '' };
     }
-    return { value: bestAddedLoad, setDetail: bestAddedLoadDetail };
+    const displayAdded = convertWeightForDisplay(bestAddedLoad, unitSystem);
+    return {
+      value: unitSystem === 'metric' ? bestAddedLoad : Math.round(displayAdded * 10) / 10,
+      setDetail: bestAddedLoadDetail,
+    };
   }
 
   if (metric === 'totalReps') {
@@ -839,14 +933,16 @@ export function selectExerciseDetailModel({
   workoutMap,
   prEvents,
   todayStr,
+  unitSystem = 'metric',
 }: {
   index: FitnessIndex;
   exerciseDefinitionId: string;
   range: HistoryChartRange;
   requestedMetric?: HistoryExerciseMetric | null;
-  workoutMap: Map<string, Workout>;
+  workoutMap: Map<string, Routine | LegacyWorkout>;
   prEvents: PREvent[];
   todayStr?: string;
+  unitSystem?: UnitSystem;
 }): ExerciseDetailModel | null {
   const entry = index.exerciseIndex.get(exerciseDefinitionId);
   if (!entry) return null;
@@ -858,13 +954,13 @@ export function selectExerciseDetailModel({
   if (eligibleNewestFirst.length === 0) return null;
 
   const classification = classifyExerciseCapability(entry.resolvedExercise, entry, cutoffToday);
-  const availableMetrics = getAvailableMetricsForExercise(classification);
+  const availableMetrics = getAvailableMetricsForExercise(classification, unitSystem);
   const fallbackMetric = getDefaultMetricForExercise(classification);
   const activeMetric =
     requestedMetric && availableMetrics.some((m) => m.value === requestedMetric)
       ? requestedMetric
       : fallbackMetric;
-  const activeMetricConfig = HISTORY_METRIC_CONFIGS[activeMetric];
+  const activeMetricConfig = getHistoryMetricConfigs(unitSystem)[activeMetric];
 
   const logById = buildLogByIdMap(index.sortedLogsDescending);
   const exercisePREvents = (prEvents || []).filter(
@@ -894,15 +990,17 @@ export function selectExerciseDetailModel({
   for (let i = eligibleNewestFirst.length - 1; i >= 0; i--) {
     const session = eligibleNewestFirst[i];
     const parentLog = logById.get(session.logId);
-    const wo = parentLog?.workoutId ? workoutMap.get(parentLog.workoutId) : undefined;
-    const workoutName = wo?.name || 'Custom Protocol';
-    const workoutType = wo?.type || 'unresolved';
+    const { id: resolvedWorkoutId, name: workoutName, type: workoutType } = resolveLogRoutineMeta(
+      parentLog,
+      workoutMap
+    );
 
-    const repSummary = summarizeSessionRepsAndLoad(session.sets);
+    const repSummary = summarizeSessionRepsAndLoad(session.sets, unitSystem);
     const { value: metricValue, setDetail: metricDetail } = computeSessionMetricValue(
       session,
       activeMetric,
-      classification
+      classification,
+      unitSystem
     );
 
     if (
@@ -919,7 +1017,7 @@ export function selectExerciseDetailModel({
 
     if (classification.capability === 'weighted') {
       for (const s of session.sets) {
-        if (!s.done) continue;
+        if (!s.done || s.setType === 'warmup') continue;
         const w = parseStrictWeight(s.weight, 0.0001, 5000);
         if (w === null) continue;
         const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
@@ -947,7 +1045,7 @@ export function selectExerciseDetailModel({
               reps: r,
               date: session.date,
               logId: session.logId,
-              setDetail: `${w}kg × ${r} reps`,
+              setDetail: `${formatWeight(w, unitSystem)} × ${r} reps`,
               category: entry.category,
             };
           }
@@ -960,7 +1058,7 @@ export function selectExerciseDetailModel({
     ) {
       let repsAtBest = 0;
       for (const s of session.sets) {
-        if (!s.done) continue;
+        if (!s.done || s.setType === 'warmup') continue;
         const w = parseStrictWeight(s.weight, 0.0001, 5000) ?? 0;
         const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
         if (w === repSummary.bestAddedLoad && r > repsAtBest) {
@@ -973,6 +1071,7 @@ export function selectExerciseDetailModel({
         (repSummary.bestAddedLoad === bestAddedLoadPerformance.weight &&
           repsAtBest > bestAddedLoadPerformance.reps)
       ) {
+        const wLabel = formatWeight(repSummary.bestAddedLoad, unitSystem);
         bestAddedLoadPerformance = {
           weight: repSummary.bestAddedLoad,
           reps: repsAtBest,
@@ -980,8 +1079,8 @@ export function selectExerciseDetailModel({
           logId: session.logId,
           setDetail:
             repsAtBest > 0
-              ? `+${repSummary.bestAddedLoad}kg × ${repsAtBest} reps`
-              : `+${repSummary.bestAddedLoad}kg`,
+              ? `+${wLabel} × ${repsAtBest} reps`
+              : `+${wLabel}`,
         };
       }
     }
@@ -1008,7 +1107,7 @@ export function selectExerciseDetailModel({
       logId: session.logId,
       date: session.date,
       displayDate,
-      workoutId: parentLog?.workoutId || '',
+      workoutId: resolvedWorkoutId,
       workoutName,
       workoutType,
       sets: session.sets,

@@ -1,13 +1,41 @@
-import { Workout, SessionLog, AppState, WorkoutExercise, ExerciseDefinition, CURRENT_SCHEMA_VERSION } from '../types/fitness';
-import { INITIAL_WORKOUTS, INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
+import {
+  AppState,
+  CURRENT_SCHEMA_VERSION,
+  ExerciseDefinition,
+  ExerciseSnapshot,
+  FitnessDatabase,
+  LegacyWorkout,
+  LegacyWorkoutExercise,
+  Routine,
+  RoutineExercise,
+  RoutineSnapshot,
+  ScheduleSlot,
+  SessionLog,
+  SetLog,
+  TrainingProgram,
+  UnitSystem,
+} from '../types/fitness';
+import {
+  createInitialProgram,
+  DEFAULT_PROGRAM_ID,
+  INITIAL_EXERCISE_DEFINITIONS,
+  INITIAL_PROGRAM_SLOTS,
+  INITIAL_ROUTINES,
+} from '../types/initialData';
 import { dk, generateId } from './fitnessHelpers';
 import {
-  sanitizeSessionLog,
-  sanitizeDeletedWeightDatesMap,
-  sanitizeTimestamp,
+  BODY_WEIGHT_LIMITS,
   isValidCalendarDate,
   parseStrictBoolean,
-  sanitizeWorkoutSetCount
+  parseStrictWeight,
+  sanitizeAppState,
+  sanitizeDeletedWeightDatesMap,
+  sanitizeExerciseDefinition,
+  sanitizeRoutine,
+  sanitizeSessionLog,
+  sanitizeTimestamp,
+  sanitizeTrainingProgram,
+  sanitizeWorkoutSetCount,
 } from './fitnessCalculations';
 import {
   SafeStorageError,
@@ -17,26 +45,66 @@ import {
   safeSetItem,
 } from '../lib/safeStorage';
 import {
+  applyBuiltInExerciseDefaults,
   backfillBuiltInExerciseDefinitions,
   isValidExerciseLoadMode,
-  isValidMovementPattern
+  isValidMovementPattern,
 } from './exerciseResolver';
+import {
+  convertWeightInputToKg,
+  DEFAULT_USER_PREFERENCES,
+  parseDurationToSeconds,
+  sanitizeUserPreferences,
+} from './unitConversion';
+
+export const PRE_V3_MIGRATION_BACKUP_KEY = 'gl_pre_v3_migration_backup';
+
+function deriveInitialLegacyWorkouts(): LegacyWorkout[] {
+  const slotByRoutineId = new Map<string, ScheduleSlot>();
+  INITIAL_PROGRAM_SLOTS.forEach((slot) => {
+    if (slot.routineId) slotByRoutineId.set(slot.routineId, slot);
+  });
+
+  return INITIAL_ROUTINES.map((routine) => {
+    const slot = slotByRoutineId.get(routine.id);
+    return {
+      id: routine.id,
+      name: routine.name,
+      badge: routine.badge,
+      type: routine.type,
+      exercises: routine.exerciseAssignments.map((a) => ({
+        exerciseDefinitionId: a.exerciseDefinitionId,
+        sets: a.prescribedSets,
+        reps: a.prescribedReps,
+        rest: `${a.restSeconds ?? DEFAULT_USER_PREFERENCES.defaultRestSeconds}s`,
+        note: a.note ?? '',
+        tags: a.tags ?? [],
+      })),
+      cardio: routine.cardio ?? null,
+      cycleDay: slot ? slot.position : null,
+      isCore: Boolean(slot),
+      restNotes: routine.restNotes ?? [],
+      updatedAt: routine.updatedAt,
+    };
+  });
+}
 
 function cleanOptionalExerciseMetadata(def: ExerciseDefinition): ExerciseDefinition {
-  const { loadMode: rawLoadMode, movementPattern: rawPattern, ...rest } = def;
+  const sanitized = sanitizeExerciseDefinition(def, def.id);
+  const { loadMode: rawLoadMode, movementPattern: rawPattern, ...rest } = sanitized;
   return {
     ...rest,
-    ...(isValidExerciseLoadMode(rawLoadMode) ? { loadMode: rawLoadMode } : {}),
-    ...(isValidMovementPattern(rawPattern) ? { movementPattern: rawPattern } : {})
+    loadMode: isValidExerciseLoadMode(rawLoadMode) ? rawLoadMode : 'external',
+    ...(isValidMovementPattern(rawPattern) ? { movementPattern: rawPattern } : {}),
   };
 }
 
-// Extract exercise definitions from workouts if migrating legacy data
+// Extract exercise definitions from legacy workouts if migrating v1/v2 data
 export function canonicalizeWorkoutExercise(
   rawEx: any,
   fallbackDefMap?: Map<string, ExerciseDefinition>,
   nameToIdMap?: Map<string, string>
-): WorkoutExercise {
+): LegacyWorkoutExercise & { exerciseDefinitionId: string; sets: number; reps: string; rest: string; note: string; tags: string[] } {
   if (!rawEx || typeof rawEx !== 'object') {
     return {
       exerciseDefinitionId: `ex-${generateId()}`,
@@ -44,12 +112,10 @@ export function canonicalizeWorkoutExercise(
       reps: '10–12',
       rest: '90s',
       note: '',
-      tags: []
+      tags: [],
     };
   }
 
-  // Legacy V1 compatibility only.
-  // Canonical runtime identifier is exerciseDefinitionId.
   let defId = rawEx.exerciseDefinitionId || rawEx.exerciseId || rawEx.id;
 
   if (rawEx.name && nameToIdMap && (!defId || (fallbackDefMap && !fallbackDefMap.has(defId)))) {
@@ -64,25 +130,24 @@ export function canonicalizeWorkoutExercise(
   }
 
   return {
-    exerciseDefinitionId: defId,
-    sets: sanitizeWorkoutSetCount(rawEx.sets, 3),
-    reps: String(rawEx.reps || '10–12'),
-    rest: String(rawEx.rest || '90s'),
+    exerciseDefinitionId: String(defId).trim(),
+    sets: sanitizeWorkoutSetCount(rawEx.sets ?? rawEx.prescribedSets, 3),
+    reps: String(rawEx.reps ?? rawEx.prescribedReps ?? '10–12'),
+    rest: rawEx.restSeconds !== undefined ? `${rawEx.restSeconds}s` : String(rawEx.rest || '90s'),
     note: String(rawEx.note || ''),
-    tags: Array.isArray(rawEx.tags) ? rawEx.tags : []
+    tags: Array.isArray(rawEx.tags) ? rawEx.tags : [],
   };
 }
 
 export function extractExerciseDefinitionsFromWorkouts(
   rawWorkouts: any[],
   existingDefs?: ExerciseDefinition[]
-): { defs: ExerciseDefinition[]; workouts: Workout[] } {
+): { defs: ExerciseDefinition[]; workouts: LegacyWorkout[] } {
   const defMap = new Map<string, ExerciseDefinition>();
   const nameToIdMap = new Map<string, string>();
 
-  // Pre-seed with existingDefs if provided
   if (Array.isArray(existingDefs)) {
-    existingDefs.forEach(def => {
+    existingDefs.forEach((def) => {
       if (def && def.id) {
         defMap.set(def.id, cleanOptionalExerciseMetadata(def));
         if (def.name) {
@@ -92,25 +157,31 @@ export function extractExerciseDefinitionsFromWorkouts(
     });
   }
 
-  const migratedWorkouts: Workout[] = (rawWorkouts || []).map(w => {
-    const migratedExercises: WorkoutExercise[] = (w.exercises || []).map((ex: any) => {
+  const migratedWorkouts: LegacyWorkout[] = (rawWorkouts || []).map((w) => {
+    const rawList = Array.isArray(w?.exercises) ? w.exercises : Array.isArray(w?.exerciseAssignments) ? w.exerciseAssignments : [];
+    const migratedExercises: LegacyWorkoutExercise[] = rawList.map((ex: any) => {
       const canonicalEx = canonicalizeWorkoutExercise(ex, defMap, nameToIdMap);
       const defId = canonicalEx.exerciseDefinitionId;
 
       if (!defMap.has(defId)) {
-        const defName = ex.name?.trim() || 'Exercise';
-        const validLoadMode = isValidExerciseLoadMode(ex.loadMode) ? ex.loadMode : undefined;
-        const validPattern = isValidMovementPattern(ex.movementPattern) ? ex.movementPattern : undefined;
-        const newDef: ExerciseDefinition = {
-          id: defId,
-          name: defName,
-          target: ex.target || 'General',
-          equipment: ex.equipment || '',
-          instructions: ex.instructions || '',
-          tags: Array.isArray(ex.tags) ? ex.tags : [],
-          ...(validLoadMode ? { loadMode: validLoadMode } : {}),
-          ...(validPattern ? { movementPattern: validPattern } : {})
-        };
+        const defName = ex?.name?.trim() || 'Exercise';
+        const newDef = sanitizeExerciseDefinition(
+          {
+            id: defId,
+            name: defName,
+            target: ex?.target || '',
+            equipment: ex?.equipment ?? [],
+            primaryMuscles: ex?.primaryMuscles ?? [],
+            secondaryMuscles: ex?.secondaryMuscles ?? [],
+            instructions: ex?.instructions || '',
+            tags: Array.isArray(ex?.tags) ? ex.tags : [],
+            loadMode: ex?.loadMode,
+            movementPattern: ex?.movementPattern,
+            trackingMode: ex?.trackingMode,
+            laterality: ex?.laterality,
+          },
+          defId
+        );
         defMap.set(defId, newDef);
         nameToIdMap.set(defName.toLowerCase(), defId);
       }
@@ -120,36 +191,39 @@ export function extractExerciseDefinitionsFromWorkouts(
 
     return {
       ...w,
-      exercises: migratedExercises
+      exercises: migratedExercises,
     };
   });
 
   return {
     defs: Array.from(defMap.values()),
-    workouts: migratedWorkouts
+    workouts: migratedWorkouts,
   };
 }
 
 export function migrateV1ToV2(raw: {
   rawDefs: ExerciseDefinition[] | null;
-  rawWorkouts: Workout[] | null;
-  rawLogs: Record<string, SessionLog> | null;
+  rawWorkouts: LegacyWorkout[] | null;
+  rawLogs: Record<string, any> | null;
   rawState: any | null;
 }): {
   defs: ExerciseDefinition[];
-  workouts: Workout[];
+  workouts: LegacyWorkout[];
   logs: Record<string, SessionLog>;
   appState: AppState;
 } {
-  // 1. Resolve exercise definitions & workouts
   let initialDefs = raw.rawDefs ?? undefined;
-  
-  // If rawDefs is null and rawWorkouts is null, seed with INITIAL_EXERCISE_DEFINITIONS
+
   if (raw.rawDefs === null && raw.rawWorkouts === null) {
     initialDefs = INITIAL_EXERCISE_DEFINITIONS;
   }
 
-  const workoutsToMigrate = raw.rawWorkouts !== null ? raw.rawWorkouts : (raw.rawDefs === null ? INITIAL_WORKOUTS : []);
+  const workoutsToMigrate =
+    raw.rawWorkouts !== null
+      ? raw.rawWorkouts
+      : raw.rawDefs === null
+        ? deriveInitialLegacyWorkouts()
+        : [];
 
   const { defs: extractedDefs, workouts: migratedWorkouts } = extractExerciseDefinitionsFromWorkouts(
     workoutsToMigrate,
@@ -157,24 +231,27 @@ export function migrateV1ToV2(raw: {
   );
   const { defs: finalDefs } = backfillBuiltInExerciseDefinitions(extractedDefs);
 
-  // 2. Resolve logs
   const logs: Record<string, SessionLog> = {};
   if (raw.rawLogs && typeof raw.rawLogs === 'object') {
     Object.entries(raw.rawLogs).forEach(([id, logVal]: [string, any]) => {
       if (logVal && typeof logVal === 'object') {
         logs[id] = sanitizeSessionLog({
           ...logVal,
-          id
+          id,
         });
       }
     });
   }
 
-  // 3. Resolve AppState
-  let appState: AppState = { cycleStart: dk() };
+  let appState: AppState = {
+    activeProgramId: DEFAULT_PROGRAM_ID,
+    preferences: { ...DEFAULT_USER_PREFERENCES },
+    cycleStart: dk(),
+  };
+
   if (raw.rawState && typeof raw.rawState === 'object') {
     const rawCycleStart = raw.rawState.cycleStart;
-    const cycleStart = isValidCalendarDate(rawCycleStart) ? rawCycleStart : dk();
+    const cycleStart = isValidCalendarDate(rawCycleStart) ? rawCycleStart.trim() : dk();
     let weightLog: Record<string, number | { weight: number; updatedAt?: number }> = {};
 
     if (raw.rawState.weightLog && typeof raw.rawState.weightLog === 'object') {
@@ -194,6 +271,11 @@ export function migrateV1ToV2(raw: {
     const sanitizedDeletedWeightDates = sanitizeDeletedWeightDatesMap(raw.rawState.deletedWeightDates);
 
     appState = {
+      activeProgramId:
+        typeof raw.rawState.activeProgramId === 'string' || raw.rawState.activeProgramId === null
+          ? raw.rawState.activeProgramId
+          : DEFAULT_PROGRAM_ID,
+      preferences: sanitizeUserPreferences(raw.rawState.preferences),
       cycleStart,
       ...(raw.rawState.cycleStartUpdatedAt !== undefined
         ? { cycleStartUpdatedAt: sanitizeTimestamp(raw.rawState.cycleStartUpdatedAt, 0) }
@@ -204,7 +286,7 @@ export function migrateV1ToV2(raw: {
         : {}),
       ...(raw.rawState.updatedAt !== undefined
         ? { updatedAt: sanitizeTimestamp(raw.rawState.updatedAt, 0) }
-        : {})
+        : {}),
     };
   }
 
@@ -212,37 +294,865 @@ export function migrateV1ToV2(raw: {
     defs: finalDefs,
     workouts: migratedWorkouts,
     logs,
-    appState
+    appState,
   };
 }
 
-export function validateAndSanitizeFitnessData(parsed: any): {
+export function buildExerciseSnapshotFromDef(
+  routineExerciseId: string,
+  defId: string,
+  def: ExerciseDefinition | undefined,
+  options?: { plannedExerciseDefinitionId?: string; isSubstitution?: boolean }
+): ExerciseSnapshot {
+  if (!def) {
+    return {
+      routineExerciseId,
+      exerciseDefinitionId: defId || 'unknown',
+      ...(options?.plannedExerciseDefinitionId
+        ? { plannedExerciseDefinitionId: options.plannedExerciseDefinitionId }
+        : {}),
+      ...(options?.isSubstitution ? { isSubstitution: true } : {}),
+      name: 'Unknown Exercise',
+      primaryMuscles: [],
+      secondaryMuscles: [],
+      equipment: [],
+      metadataIncomplete: true,
+    };
+  }
+
+  return {
+    routineExerciseId,
+    exerciseDefinitionId: def.id,
+    ...(options?.plannedExerciseDefinitionId
+      ? { plannedExerciseDefinitionId: options.plannedExerciseDefinitionId }
+      : {}),
+    ...(options?.isSubstitution ? { isSubstitution: true } : {}),
+    name: def.name,
+    primaryMuscles: [...(def.primaryMuscles || [])],
+    secondaryMuscles: [...(def.secondaryMuscles || [])],
+    equipment: [...(def.equipment || [])],
+    ...(def.customEquipment ? { customEquipment: def.customEquipment } : {}),
+    ...(def.movementPattern ? { movementPattern: def.movementPattern } : {}),
+    ...(def.loadMode ? { loadMode: def.loadMode } : {}),
+    ...(def.trackingMode ? { trackingMode: def.trackingMode } : {}),
+    ...(def.laterality ? { laterality: def.laterality } : {}),
+    ...(def.target ? { target: def.target } : {}),
+    ...(def.primaryMuscles.length === 0 && !def.target ? { metadataIncomplete: true } : {}),
+  };
+}
+
+function convertWeightStringIfImperial(weightStr: string, importUnitSystem?: UnitSystem): string {
+  if (importUnitSystem !== 'imperial' || !weightStr.trim()) return weightStr;
+  const parsed = parseStrictWeight(weightStr, 0.0001, 10000);
+  if (parsed === null) return weightStr;
+  const kg = convertWeightInputToKg(parsed, 'imperial');
+  return String(Math.round(kg * 10000) / 10000);
+}
+
+export interface MigrateV2ToV3Input {
+  defs?: any[] | null;
+  workouts?: any[] | null;
+  programs?: any[] | null;
+  routines?: any[] | null;
+  logs?: Record<string, any> | null;
+  appState?: any | null;
+  importUnitSystem?: UnitSystem;
+}
+
+export interface MigrateV2ToV3Result {
+  defs: ExerciseDefinition[];
+  programs: TrainingProgram[];
+  routines: Routine[];
+  logs: Record<string, SessionLog>;
+  appState: AppState;
+  migrationWarnings: string[];
+}
+
+/**
+ * Deterministic, idempotent schema v2 -> v3 migration.
+ * - Converts legacy Workouts -> Routines with deterministic placement IDs (`${routineId}__ex_${idx}`),
+ *   never reusing `exerciseDefinitionId` as `RoutineExercise.id`.
+ * - Converts 8-day `cycleDay` / `isCore` / `cycleStart` into a canonical `TrainingProgram`,
+ *   recording warnings on duplicate or invalid cycle positions without discarding any routine.
+ * - Rekeys `SessionLog.sets` from `exerciseDefinitionId` -> `routineExerciseId` (first placement on
+ *   duplicate definitions with a warning; never duplicates sets across placements) and builds
+ *   immutable historical `routineSnapshot` & `exerciseSnapshots` without fabricating missing metadata.
+ */
+export function migrateV2ToV3(input: MigrateV2ToV3Input): MigrateV2ToV3Result {
+  const migrationWarnings: string[] = [];
+  const rawDefs = Array.isArray(input.defs) ? input.defs : [];
+
+  // 1. Definitions (sanitized + safe built-in defaults only)
+  const defs: ExerciseDefinition[] = [];
+  const defMap = new Map<string, ExerciseDefinition>();
+  rawDefs.forEach((rawDef, idx) => {
+    if (!rawDef || typeof rawDef !== 'object') return;
+    const sanitized = sanitizeExerciseDefinition(rawDef, rawDef.id || `ex_${idx}`);
+    if (!sanitized.id || defMap.has(sanitized.id)) return;
+    const { def: withDefaults } = applyBuiltInExerciseDefaults(sanitized);
+    defMap.set(withDefaults.id, withDefaults);
+    defs.push(withDefaults);
+  });
+
+  const isAlreadyV3Routines = Array.isArray(input.routines);
+  const rawWorkouts = Array.isArray(input.workouts) ? input.workouts : [];
+
+  // 2. Routines
+  const routines: Routine[] = [];
+  const routineSeen = new Set<string>();
+  const legacyWorkoutMetaById = new Map<string, { rawCycleDay: unknown; cycleDay: number | null; isCore: boolean; name: string; type: string }>();
+
+  if (isAlreadyV3Routines) {
+    (input.routines || []).forEach((rawRoutine, idx) => {
+      if (!rawRoutine || typeof rawRoutine !== 'object') return;
+      const sanitized = sanitizeRoutine(rawRoutine, rawRoutine.id || `routine_${idx}`);
+      if (!sanitized.id || routineSeen.has(sanitized.id)) return;
+      routineSeen.add(sanitized.id);
+      if (input.importUnitSystem === 'imperial') {
+        sanitized.exerciseAssignments = sanitized.exerciseAssignments.map((a) =>
+          a.setPrescriptions
+            ? {
+                ...a,
+                setPrescriptions: a.setPrescriptions.map((sp) =>
+                  sp.targetWeightKg !== undefined
+                    ? { ...sp, targetWeightKg: Math.round(convertWeightInputToKg(sp.targetWeightKg, 'imperial') * 10000) / 10000 }
+                    : sp
+                ),
+              }
+            : a
+        );
+      }
+      routines.push(sanitized);
+    });
+  } else {
+    rawWorkouts.forEach((rawW, wIdx) => {
+      if (!rawW || typeof rawW !== 'object') return;
+      const routineId = String(rawW.id || `routine_${wIdx}`).trim();
+      if (!routineId || routineSeen.has(routineId)) return;
+      routineSeen.add(routineId);
+
+      const rawList = Array.isArray(rawW.exercises)
+        ? rawW.exercises
+        : Array.isArray(rawW.exerciseAssignments)
+          ? rawW.exerciseAssignments
+          : [];
+
+      const seenPlacementIds = new Set<string>();
+      const assignments: RoutineExercise[] = rawList.map((rawEx: any, exIdx: number) => {
+        const defId = String(rawEx?.exerciseDefinitionId || rawEx?.exerciseId || rawEx?.id || '').trim();
+        const rawAssignmentId = typeof rawEx?.id === 'string' ? rawEx.id.trim() : '';
+        let assignmentId =
+          rawAssignmentId && rawAssignmentId !== defId ? rawAssignmentId : `${routineId}__ex_${exIdx}`;
+        let suffix = 1;
+        while (seenPlacementIds.has(assignmentId)) {
+          assignmentId = `${routineId}__ex_${exIdx}_${suffix++}`;
+        }
+        seenPlacementIds.add(assignmentId);
+
+        const restSeconds =
+          parseDurationToSeconds(rawEx?.restSeconds ?? rawEx?.rest) ?? DEFAULT_USER_PREFERENCES.defaultRestSeconds;
+
+        return {
+          id: assignmentId,
+          exerciseDefinitionId: defId,
+          order: exIdx,
+          prescribedSets: sanitizeWorkoutSetCount(rawEx?.prescribedSets ?? rawEx?.sets, 3),
+          prescribedReps: String(rawEx?.prescribedReps ?? rawEx?.reps ?? '10–12').trim() || '10–12',
+          restSeconds,
+          ...(rawEx?.note ? { note: String(rawEx.note).trim() } : {}),
+          ...(Array.isArray(rawEx?.tags) && rawEx.tags.length > 0
+            ? { tags: Array.from(new Set(rawEx.tags.map(String).map((t: string) => t.trim()).filter(Boolean))) }
+            : {}),
+          ...(Array.isArray(rawEx?.alternativeExerciseDefinitionIds) && rawEx.alternativeExerciseDefinitionIds.length > 0
+            ? { alternativeExerciseDefinitionIds: rawEx.alternativeExerciseDefinitionIds.map(String) }
+            : {}),
+          ...(typeof rawEx?.supersetGroupId === 'string' && rawEx.supersetGroupId.trim()
+            ? { supersetGroupId: rawEx.supersetGroupId.trim() }
+            : {}),
+        };
+      });
+
+      const sanitizedRoutine = sanitizeRoutine(
+        {
+          id: routineId,
+          name: rawW.name,
+          badge: rawW.badge,
+          description: rawW.description,
+          type: rawW.type,
+          exerciseAssignments: assignments,
+          cardio: rawW.cardio ?? null,
+          restNotes: rawW.restNotes,
+          status: rawW.status === 'archived' ? 'archived' : 'active',
+          createdAt: rawW.createdAt ?? rawW.updatedAt ?? 0,
+          updatedAt: rawW.updatedAt ?? 0,
+        },
+        routineId
+      );
+
+      routines.push(sanitizedRoutine);
+
+      const rawCycleDay = rawW.cycleDay;
+      const validCycleDay =
+        typeof rawCycleDay === 'number' && Number.isInteger(rawCycleDay) && rawCycleDay >= 1 && rawCycleDay <= 8
+          ? rawCycleDay
+          : null;
+      legacyWorkoutMetaById.set(routineId, {
+        rawCycleDay,
+        cycleDay: validCycleDay,
+        isCore: parseStrictBoolean(rawW.isCore),
+        name: sanitizedRoutine.name,
+        type: sanitizedRoutine.type,
+      });
+    });
+  }
+
+  const routinesById = new Map<string, Routine>(routines.map((r) => [r.id, r]));
+
+  // 3. AppState base (anchorDate & preferences)
+  const rawState = input.appState && typeof input.appState === 'object' ? input.appState : {};
+  const fallbackAnchor = isValidCalendarDate(rawState.cycleStart) ? rawState.cycleStart.trim() : dk();
+  const baseAppState = sanitizeAppState({
+    ...rawState,
+    cycleStart: fallbackAnchor,
+  });
+
+  if (input.importUnitSystem === 'imperial' && baseAppState.weightLog) {
+    const convertedWeights: Record<string, number | { weight: number; updatedAt?: number }> = {};
+    Object.entries(baseAppState.weightLog).forEach(([date, entry]) => {
+      const val = typeof entry === 'number' ? entry : entry.weight;
+      const kg = Math.round(convertWeightInputToKg(val, 'imperial') * 100) / 100;
+      if (kg >= BODY_WEIGHT_LIMITS.min && kg <= BODY_WEIGHT_LIMITS.max) {
+        convertedWeights[date] =
+          typeof entry === 'number' ? kg : { ...entry, weight: kg };
+      }
+    });
+    baseAppState.weightLog = convertedWeights;
+  }
+
+  // 4. Programs
+  let programs: TrainingProgram[] = [];
+  if (Array.isArray(input.programs) && input.programs.length > 0) {
+    const seenProg = new Set<string>();
+    input.programs.forEach((rawProg, idx) => {
+      if (!rawProg || typeof rawProg !== 'object') return;
+      const sanitizedProg = sanitizeTrainingProgram(rawProg, rawProg.id || `program_${idx}`);
+      if (!sanitizedProg.id || seenProg.has(sanitizedProg.id)) return;
+      seenProg.add(sanitizedProg.id);
+      programs.push(sanitizedProg);
+    });
+  } else {
+    // Convert legacy v2 8-day split into one canonical TrainingProgram without inventing missing routines
+    const slotByPos = new Map<number, ScheduleSlot>();
+    routines.forEach((routine) => {
+      const meta = legacyWorkoutMetaById.get(routine.id);
+      if (!meta) return;
+
+      if (meta.rawCycleDay !== null && meta.rawCycleDay !== undefined && meta.cycleDay === null) {
+        migrationWarnings.push(
+          `Invalid cycle position (${String(meta.rawCycleDay)}) on routine "${routine.name}"; preserved in routine library.`
+        );
+        return;
+      }
+
+      if (meta.cycleDay !== null) {
+        const shouldOccupySlot = meta.isCore || meta.type === 'rest';
+        if (shouldOccupySlot) {
+          if (slotByPos.has(meta.cycleDay)) {
+            migrationWarnings.push(
+              `Duplicate cycle position Day ${meta.cycleDay} for routine "${routine.name}"; preserved routine without overwriting existing slot.`
+            );
+          } else {
+            slotByPos.set(meta.cycleDay, {
+              position: meta.cycleDay,
+              kind: routine.type === 'rest' ? 'recovery' : 'routine',
+              routineId: routine.id,
+              ...(routine.type === 'rest' ? { label: routine.name } : {}),
+            });
+          }
+        }
+      }
+    });
+
+    const slots: ScheduleSlot[] = Array.from({ length: 8 }, (_, idx) => {
+      const pos = idx + 1;
+      return slotByPos.get(pos) ?? { position: pos, kind: 'rest' };
+    });
+
+    programs = [
+      {
+        id: DEFAULT_PROGRAM_ID,
+        name: '8-Day Hypertrophy Split',
+        description: 'Push / Pull / Hybrid 8-day rotation with scheduled recovery days.',
+        routineIds: routines.map((r) => r.id),
+        schedule: {
+          mode: 'rotation',
+          anchorDate: fallbackAnchor,
+          cycleLength: 8,
+          slots,
+          progressionMode: 'carry_forward',
+        },
+        status: 'active',
+        createdAt: sanitizeTimestamp(rawState.updatedAt, 0),
+        updatedAt: sanitizeTimestamp(rawState.updatedAt, 0),
+      },
+    ];
+  }
+
+  // Ensure activeProgramId resolves cleanly (never auto-activating an archived program)
+  const programMap = new Map(programs.map((p) => [p.id, p]));
+  let activeProgramId: string | null = baseAppState.activeProgramId;
+  if (!Array.isArray(input.programs) && rawState.activeProgramId === undefined) {
+    activeProgramId = programs[0]?.id ?? null;
+  } else if (activeProgramId) {
+    const activeProg = programMap.get(activeProgramId);
+    if (!activeProg || activeProg.status === 'archived') {
+      activeProgramId = null;
+    }
+  }
+
+  const defaultProgramId = activeProgramId ?? programs[0]?.id;
+
+  // 5. SessionLogs: migrate sets from definition keys -> assignment IDs & capture snapshots
+  const logs: Record<string, SessionLog> = {};
+  if (input.logs && typeof input.logs === 'object') {
+    Object.entries(input.logs).forEach(([logId, rawLog]) => {
+      if (!rawLog || typeof rawLog !== 'object') return;
+      const routineId = String(rawLog.routineId || rawLog.workoutId || '').trim();
+      const routine = routineId ? routinesById.get(routineId) : undefined;
+      const logWarnings: string[] = Array.isArray(rawLog.migrationWarnings)
+        ? rawLog.migrationWarnings.filter((w: unknown): w is string => typeof w === 'string' && w.trim().length > 0)
+        : [];
+
+      let routineSnapshot: RoutineSnapshot;
+      if (rawLog.routineSnapshot && typeof rawLog.routineSnapshot.name === 'string' && rawLog.routineSnapshot.name.trim()) {
+        routineSnapshot = {
+          name: rawLog.routineSnapshot.name.trim(),
+          type: rawLog.routineSnapshot.type || 'custom',
+          ...(rawLog.routineSnapshot.badge ? { badge: rawLog.routineSnapshot.badge } : {}),
+        };
+      } else if (routine) {
+        routineSnapshot = {
+          name: routine.name,
+          type: routine.type,
+          ...(routine.badge ? { badge: routine.badge } : {}),
+        };
+      } else {
+        routineSnapshot = {
+          name: 'Archived / Removed Routine',
+          type: 'custom',
+        };
+        if (routineId) {
+          logWarnings.push(`Missing routine "${routineId}" for historical session "${logId}".`);
+        }
+      }
+
+      const assignments = routine?.exerciseAssignments || [];
+      const assignmentById = new Map<string, RoutineExercise>(assignments.map((a) => [a.id, a]));
+      const firstAssignmentByDefId = new Map<string, RoutineExercise>();
+      const defCountInRoutine = new Map<string, number>();
+
+      assignments.forEach((a) => {
+        defCountInRoutine.set(a.exerciseDefinitionId, (defCountInRoutine.get(a.exerciseDefinitionId) ?? 0) + 1);
+        if (!firstAssignmentByDefId.has(a.exerciseDefinitionId)) {
+          firstAssignmentByDefId.set(a.exerciseDefinitionId, a);
+        }
+      });
+
+      const migratedSets: Record<string, SetLog[]> = {};
+      const existingSnapshots: Record<string, ExerciseSnapshot> =
+        rawLog.exerciseSnapshots && typeof rawLog.exerciseSnapshots === 'object'
+          ? { ...rawLog.exerciseSnapshots }
+          : {};
+      const migratedSnapshots: Record<string, ExerciseSnapshot> = {};
+
+      const rawSetsObj = rawLog.sets && typeof rawLog.sets === 'object' ? rawLog.sets : {};
+      Object.entries(rawSetsObj).forEach(([rawKey, rawSetList]) => {
+        if (!Array.isArray(rawSetList)) return;
+
+        const convertedSetList = rawSetList.map((s: any) =>
+          s && typeof s === 'object' && input.importUnitSystem === 'imperial' && s.weight !== undefined
+            ? { ...s, weight: convertWeightStringIfImperial(String(s.weight), 'imperial') }
+            : s
+        );
+
+        const existingSnap = existingSnapshots[rawKey];
+        const isAlreadyAssignmentKey =
+          assignmentById.has(rawKey) ||
+          Boolean(
+            existingSnap &&
+              typeof existingSnap === 'object' &&
+              existingSnap.routineExerciseId === rawKey &&
+              rawKey !== existingSnap.exerciseDefinitionId
+          ) ||
+          rawKey.startsWith('unassigned_');
+
+        if (isAlreadyAssignmentKey) {
+          migratedSets[rawKey] = convertedSetList;
+          if (existingSnap && typeof existingSnap === 'object') {
+            migratedSnapshots[rawKey] = existingSnap as ExerciseSnapshot;
+          } else {
+            const matchedAssignment = assignmentById.get(rawKey);
+            const defId = matchedAssignment?.exerciseDefinitionId || rawKey;
+            migratedSnapshots[rawKey] = buildExerciseSnapshotFromDef(rawKey, defId, defMap.get(defId));
+          }
+          return;
+        }
+
+        // Legacy definition-keyed entry: resolve against routine assignments
+        const matchedFirst = firstAssignmentByDefId.get(rawKey);
+        const targetKey = matchedFirst ? matchedFirst.id : `unassigned_${routineId || 'unknown'}_${rawKey}`;
+
+        if (matchedFirst && (defCountInRoutine.get(rawKey) ?? 0) > 1) {
+          const warnMsg = `Ambiguous duplicate exercise "${rawKey}" in routine "${routine?.name || routineId}"; mapped legacy sets to first placement (${matchedFirst.id}).`;
+          if (!logWarnings.includes(warnMsg)) logWarnings.push(warnMsg);
+        } else if (!matchedFirst) {
+          const warnMsg = `Exercise "${rawKey}" is no longer assigned in routine "${routine?.name || routineId}"; preserved sets under "${targetKey}".`;
+          if (!logWarnings.includes(warnMsg)) logWarnings.push(warnMsg);
+        }
+
+        // Never overwrite/duplicate if targetKey already received data
+        if (!migratedSets[targetKey]) {
+          migratedSets[targetKey] = convertedSetList;
+        } else {
+          migratedSets[targetKey] = [...migratedSets[targetKey], ...convertedSetList];
+        }
+
+        const def = defMap.get(rawKey) ?? (matchedFirst ? defMap.get(matchedFirst.exerciseDefinitionId) : undefined);
+        if (!def) {
+          const missingMsg = `Missing exercise definition "${rawKey}" for session "${logId}"; metadata preserved as incomplete.`;
+          if (!logWarnings.includes(missingMsg)) logWarnings.push(missingMsg);
+        }
+        migratedSnapshots[targetKey] = buildExerciseSnapshotFromDef(targetKey, rawKey, def);
+      });
+
+      // Preserve any orphaned snapshots present on a v3 log
+      Object.entries(existingSnapshots).forEach(([snapKey, snap]) => {
+        if (!migratedSnapshots[snapKey] && snap && typeof snap === 'object') {
+          migratedSnapshots[snapKey] = snap as ExerciseSnapshot;
+        }
+      });
+
+      const uniqueWarnings = Array.from(new Set(logWarnings));
+      uniqueWarnings.forEach((w) => {
+        if (!migrationWarnings.includes(w)) migrationWarnings.push(w);
+      });
+
+      logs[logId] = sanitizeSessionLog({
+        ...rawLog,
+        id: logId,
+        routineId,
+        programId: rawLog.programId || defaultProgramId,
+        sets: migratedSets,
+        routineSnapshot,
+        exerciseSnapshots: migratedSnapshots,
+        ...(uniqueWarnings.length > 0 ? { migrationWarnings: uniqueWarnings } : {}),
+      });
+    });
+  }
+
+  return {
+    defs,
+    programs,
+    routines,
+    logs,
+    appState: {
+      ...baseAppState,
+      activeProgramId,
+    },
+    migrationWarnings,
+  };
+}
+
+export interface LegacyActiveSessionRaw {
+  draftSchemaVersion?: unknown;
+  workoutId?: unknown;
+  routineId?: unknown;
+  programId?: unknown;
+  startTime?: unknown;
+  sessionSets?: Record<string, unknown>;
+  exerciseSubstitutions?: Record<string, unknown>;
+  routineSnapshot?: unknown;
+  exerciseSnapshots?: Record<string, unknown>;
+  completionLogId?: unknown;
+  migrationWarning?: unknown;
+}
+
+export interface MigratedActiveSessionDraftResult {
+  draftSchemaVersion: 2;
+  routineId: string;
+  programId?: string | null;
+  startTime: number;
+  sessionSets: Record<string, SetLog[]>;
+  exerciseSubstitutions?: Record<string, string>;
+  routineSnapshot: RoutineSnapshot;
+  exerciseSnapshots: Record<string, ExerciseSnapshot>;
+  completionLogId?: string;
+  migrationWarning?: string;
+}
+
+/**
+ * Safely migrates a legacy `gl_active_session` (v1 workoutId + exerciseDefinitionId-keyed sets)
+ * or normalizes a v2 `ActiveSessionDraft` without silently discarding drafts when routines are missing.
+ */
+export function migrateActiveSessionDraft(
+  raw: unknown,
+  routines: readonly Routine[],
+  defsMap: Map<string, ExerciseDefinition>,
+  activeProgramId?: string | null
+): MigratedActiveSessionDraftResult | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as LegacyActiveSessionRaw;
+
+  const routineIdRaw = obj.routineId ?? obj.workoutId;
+  if (typeof routineIdRaw !== 'string' && typeof routineIdRaw !== 'number') {
+    return null;
+  }
+  const routineId = String(routineIdRaw).trim();
+  if (!routineId) return null;
+
+  if (!obj.sessionSets || typeof obj.sessionSets !== 'object' || Array.isArray(obj.sessionSets)) {
+    return null;
+  }
+
+  const startTime =
+    typeof obj.startTime === 'number' && Number.isFinite(obj.startTime) && obj.startTime > 0
+      ? obj.startTime
+      : Date.now();
+
+  const completionLogId =
+    typeof obj.completionLogId === 'string' && obj.completionLogId.trim()
+      ? obj.completionLogId.trim()
+      : undefined;
+
+  const routine = routines.find((r) => r.id === routineId);
+  const warnings: string[] = [];
+  if (typeof obj.migrationWarning === 'string' && obj.migrationWarning.trim()) {
+    warnings.push(obj.migrationWarning.trim());
+  }
+
+  const routineSnapshot: RoutineSnapshot =
+    obj.routineSnapshot &&
+    typeof obj.routineSnapshot === 'object' &&
+    typeof (obj.routineSnapshot as any).name === 'string' &&
+    (obj.routineSnapshot as any).name.trim()
+      ? {
+          name: (obj.routineSnapshot as any).name.trim(),
+          type: (obj.routineSnapshot as any).type || 'custom',
+          ...((obj.routineSnapshot as any).badge ? { badge: String((obj.routineSnapshot as any).badge) } : {}),
+        }
+      : routine
+        ? {
+            name: routine.name,
+            type: routine.type,
+            ...(routine.badge ? { badge: routine.badge } : {}),
+          }
+        : {
+            name: 'Unavailable Routine',
+            type: 'custom',
+          };
+
+  if (!routine && obj.draftSchemaVersion !== 2) {
+    warnings.push(`Routine "${routineId}" is no longer available; recovered unsaved session draft.`);
+  }
+
+  const assignments = routine?.exerciseAssignments || [];
+  const assignmentById = new Map<string, RoutineExercise>(assignments.map((a) => [a.id, a]));
+  const firstAssignmentByDefId = new Map<string, RoutineExercise>();
+  const defCountInRoutine = new Map<string, number>();
+
+  assignments.forEach((a) => {
+    defCountInRoutine.set(a.exerciseDefinitionId, (defCountInRoutine.get(a.exerciseDefinitionId) ?? 0) + 1);
+    if (!firstAssignmentByDefId.has(a.exerciseDefinitionId)) {
+      firstAssignmentByDefId.set(a.exerciseDefinitionId, a);
+    }
+  });
+
+  const substitutions: Record<string, string> = {};
+  if (obj.exerciseSubstitutions && typeof obj.exerciseSubstitutions === 'object') {
+    Object.entries(obj.exerciseSubstitutions).forEach(([k, v]) => {
+      if (typeof v === 'string' && v.trim()) substitutions[k] = v.trim();
+    });
+  }
+
+  const existingSnaps =
+    obj.exerciseSnapshots && typeof obj.exerciseSnapshots === 'object'
+      ? (obj.exerciseSnapshots as Record<string, ExerciseSnapshot>)
+      : {};
+
+  const sessionSets: Record<string, SetLog[]> = {};
+  const exerciseSnapshots: Record<string, ExerciseSnapshot> = {};
+
+  Object.entries(obj.sessionSets).forEach(([rawKey, rawList]) => {
+    if (!Array.isArray(rawList)) return;
+
+    const existingSnap = existingSnaps[rawKey];
+    const isAlreadyAssignmentKey =
+      obj.draftSchemaVersion === 2 ||
+      assignmentById.has(rawKey) ||
+      Boolean(existingSnap && existingSnap.routineExerciseId === rawKey && rawKey !== existingSnap.exerciseDefinitionId) ||
+      rawKey.startsWith('unassigned_');
+
+    let targetKey = rawKey;
+    let matchedAssignment: RoutineExercise | undefined = assignmentById.get(rawKey);
+    if (!isAlreadyAssignmentKey) {
+      matchedAssignment = firstAssignmentByDefId.get(rawKey);
+      if (matchedAssignment) {
+        targetKey = matchedAssignment.id;
+        if ((defCountInRoutine.get(rawKey) ?? 0) > 1) {
+          warnings.push(`Duplicate exercise "${rawKey}" in active session mapped to first placement.`);
+        }
+      } else {
+        targetKey = `unassigned_${routineId}_${rawKey}`;
+      }
+    }
+
+    const mappedSets: SetLog[] = rawList.map((item: unknown, idx: number): SetLog => {
+      if (!item || typeof item !== 'object') {
+        return { id: `set_${targetKey}_${idx}`, weight: '', reps: '', done: false };
+      }
+      const s = item as Record<string, unknown>;
+      return {
+        id: typeof s.id === 'string' && s.id.trim() ? s.id : `set_${targetKey}_${idx}`,
+        weight: typeof s.weight === 'number' || typeof s.weight === 'string' ? String(s.weight) : '',
+        reps: typeof s.reps === 'number' || typeof s.reps === 'string' ? String(s.reps) : '',
+        done: parseStrictBoolean(s.done ?? s.completed),
+        ...(typeof s.setType === 'string' ? { setType: s.setType as SetLog['setType'] } : {}),
+        ...(typeof s.rpe === 'number' && Number.isFinite(s.rpe) ? { rpe: s.rpe } : {}),
+        ...(typeof s.rir === 'number' && Number.isFinite(s.rir) ? { rir: s.rir } : {}),
+        ...(typeof s.durationSeconds === 'number' && Number.isFinite(s.durationSeconds)
+          ? { durationSeconds: s.durationSeconds }
+          : {}),
+        ...(typeof s.distanceMeters === 'number' && Number.isFinite(s.distanceMeters)
+          ? { distanceMeters: s.distanceMeters }
+          : {}),
+        ...(typeof s.tempo === 'string' && s.tempo ? { tempo: s.tempo } : {}),
+        ...(typeof s.note === 'string' && s.note ? { note: s.note } : {}),
+      };
+    });
+
+    sessionSets[targetKey] = mappedSets;
+
+    if (existingSnap && typeof existingSnap === 'object') {
+      exerciseSnapshots[targetKey] = existingSnap;
+    } else if (existingSnaps[targetKey] && typeof existingSnaps[targetKey] === 'object') {
+      exerciseSnapshots[targetKey] = existingSnaps[targetKey];
+    } else {
+      const subDefId = substitutions[targetKey];
+      const plannedDefId = matchedAssignment?.exerciseDefinitionId || rawKey;
+      const performedDefId = subDefId || plannedDefId;
+      exerciseSnapshots[targetKey] = buildExerciseSnapshotFromDef(
+        targetKey,
+        performedDefId,
+        defsMap.get(performedDefId),
+        subDefId && subDefId !== plannedDefId
+          ? { plannedExerciseDefinitionId: plannedDefId, isSubstitution: true }
+          : undefined
+      );
+    }
+  });
+
+  const programId: string | null | undefined =
+    typeof obj.programId === 'string' || obj.programId === null
+      ? (obj.programId as string | null)
+      : activeProgramId ?? undefined;
+  const migrationWarning = warnings.length > 0 ? Array.from(new Set(warnings)).join(' ') : undefined;
+
+  return {
+    draftSchemaVersion: 2,
+    routineId,
+    ...(programId !== undefined ? { programId } : {}),
+    startTime,
+    sessionSets,
+    ...(Object.keys(substitutions).length > 0 ? { exerciseSubstitutions: substitutions } : {}),
+    routineSnapshot,
+    exerciseSnapshots,
+    ...(completionLogId ? { completionLogId } : {}),
+    ...(migrationWarning ? { migrationWarning } : {}),
+  };
+}
+
+export interface ImportValidationSummary {
+  sourceSchemaVersion: number;
+  programsCount: number;
+  routinesCount: number;
+  exerciseDefinitionsCount: number;
+  archivedDefinitionsCount: number;
+  logsCount: number;
+  warnings: string[];
+}
+
+export function validateAndSanitizeFitnessData(
+  parsed: any,
+  options?: { importUnitSystem?: UnitSystem }
+): {
   success: boolean;
   message?: string;
-  data?: {
-    schemaVersion: number;
-    exportDate?: string;
-    exerciseDefinitions: ExerciseDefinition[];
-    workouts: Workout[];
-    logs: Record<string, SessionLog>;
-    appState: AppState;
-  };
+  summary?: ImportValidationSummary;
+  data?: FitnessDatabase;
 } {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { success: false, message: 'Invalid JSON file structure.' };
   }
 
-  // Detect schema version
   const rawVersion = parsed.schemaVersion ?? parsed.version;
+  if (rawVersion !== undefined && (typeof rawVersion !== 'number' || !Number.isFinite(rawVersion) || rawVersion <= 0)) {
+    return { success: false, message: 'Invalid backup schema version.' };
+  }
   const version = typeof rawVersion === 'number' ? rawVersion : 1;
 
   if (version > CURRENT_SCHEMA_VERSION) {
     return {
       success: false,
-      message: `Unsupported backup schema version (v${version}). Please update GainLog to import this file.`
+      message: `Unsupported backup schema version (v${version}). Please update GainLog to import this file.`,
     };
   }
 
+  // Schema v3 strict import validation before migration/sanitization
+  if (version === 3) {
+    const payload = parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data) ? parsed.data : parsed;
+    if (
+      !Array.isArray(payload.exerciseDefinitions) ||
+      !Array.isArray(payload.programs) ||
+      !Array.isArray(payload.routines) ||
+      !payload.logs ||
+      typeof payload.logs !== 'object' ||
+      Array.isArray(payload.logs) ||
+      !payload.appState ||
+      typeof payload.appState !== 'object' ||
+      Array.isArray(payload.appState)
+    ) {
+      return {
+        success: false,
+        message: 'Schema v3 backup is missing required programs, routines, exerciseDefinitions, logs, or appState fields.',
+      };
+    }
+
+    // Duplicate ID checks
+    const defIds = new Set<string>();
+    for (const d of payload.exerciseDefinitions) {
+      if (!d || typeof d !== 'object' || typeof d.id !== 'string' || !d.id.trim() || typeof d.name !== 'string') {
+        return { success: false, message: 'Backup contains malformed exercise definition entry.' };
+      }
+      if (defIds.has(d.id)) {
+        return { success: false, message: `Backup contains duplicate exercise definition ID "${d.id}".` };
+      }
+      defIds.add(d.id);
+    }
+
+    const routineIds = new Set<string>();
+    for (const r of payload.routines) {
+      if (!r || typeof r !== 'object' || typeof r.id !== 'string' || !r.id.trim() || typeof r.name !== 'string') {
+        return { success: false, message: 'Backup contains malformed routine entry.' };
+      }
+      if (routineIds.has(r.id)) {
+        return { success: false, message: `Backup contains duplicate routine ID "${r.id}".` };
+      }
+      routineIds.add(r.id);
+
+      const assignIds = new Set<string>();
+      const assigns = Array.isArray(r.exerciseAssignments) ? r.exerciseAssignments : [];
+      for (const a of assigns) {
+        if (!a || typeof a !== 'object' || typeof a.id !== 'string' || !a.id.trim()) {
+          return { success: false, message: `Routine "${r.name}" contains an invalid assignment ID.` };
+        }
+        if (assignIds.has(a.id)) {
+          return { success: false, message: `Routine "${r.name}" contains duplicate assignment ID "${a.id}".` };
+        }
+        assignIds.add(a.id);
+      }
+    }
+
+    const progIds = new Set<string>();
+    for (const p of payload.programs) {
+      if (!p || typeof p !== 'object' || typeof p.id !== 'string' || !p.id.trim() || typeof p.name !== 'string') {
+        return { success: false, message: 'Backup contains malformed training program entry.' };
+      }
+      if (progIds.has(p.id)) {
+        return { success: false, message: `Backup contains duplicate program ID "${p.id}".` };
+      }
+      progIds.add(p.id);
+
+      // Validate schedule fields & routine references
+      if (!p.schedule || typeof p.schedule !== 'object') {
+        return { success: false, message: `Program "${p.name}" is missing schedule configuration.` };
+      }
+      if (p.schedule.mode === 'rotation') {
+        const len = p.schedule.cycleLength;
+        if (!Number.isInteger(len) || len < 1 || len > 28) {
+          return { success: false, message: `Program "${p.name}" has an invalid rotation length (${len}).` };
+        }
+        if (!isValidCalendarDate(p.schedule.anchorDate)) {
+          return { success: false, message: `Program "${p.name}" has an invalid anchor date.` };
+        }
+        const slots = Array.isArray(p.schedule.slots) ? p.schedule.slots : [];
+        const seenPos = new Set<number>();
+        for (const slot of slots) {
+          if (seenPos.has(slot?.position)) {
+            return { success: false, message: `Program "${p.name}" has duplicate schedule position ${slot.position}.` };
+          }
+          seenPos.add(slot?.position);
+          if (slot?.routineId && !routineIds.has(slot.routineId)) {
+            return { success: false, message: `Program "${p.name}" references missing routine "${slot.routineId}".` };
+          }
+        }
+      } else if (p.schedule.mode === 'weekly') {
+        const days = Array.isArray(p.schedule.days) ? p.schedule.days : [];
+        for (const day of days) {
+          if (day?.routineId && !routineIds.has(day.routineId)) {
+            return { success: false, message: `Program "${p.name}" references missing routine "${day.routineId}".` };
+          }
+        }
+      } else {
+        return { success: false, message: `Program "${p.name}" has an unknown schedule mode.` };
+      }
+    }
+
+    // Validate log dates and set payloads
+    for (const [logId, logVal] of Object.entries<any>(payload.logs)) {
+      if (!logVal || typeof logVal !== 'object' || Array.isArray(logVal)) {
+        return { success: false, message: `Session log "${logId}" has invalid structure.` };
+      }
+      if (!isValidCalendarDate(logVal.date)) {
+        return { success: false, message: `Session log "${logId}" has invalid calendar date "${logVal.date}".` };
+      }
+    }
+
+    const migratedV3 = migrateV2ToV3({
+      defs: payload.exerciseDefinitions,
+      programs: payload.programs,
+      routines: payload.routines,
+      logs: payload.logs,
+      appState: payload.appState,
+      importUnitSystem: options?.importUnitSystem,
+    });
+
+    const summary: ImportValidationSummary = {
+      sourceSchemaVersion: 3,
+      programsCount: migratedV3.programs.length,
+      routinesCount: migratedV3.routines.length,
+      exerciseDefinitionsCount: migratedV3.defs.length,
+      archivedDefinitionsCount: migratedV3.defs.filter((d) => d.archivedAt !== undefined && d.archivedAt > 0).length,
+      logsCount: Object.keys(migratedV3.logs).length,
+      warnings: migratedV3.migrationWarnings,
+    };
+
+    return {
+      success: true,
+      summary,
+      data: {
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        exportDate: parsed.exportDate || new Date().toISOString(),
+        exerciseDefinitions: migratedV3.defs,
+        programs: migratedV3.programs,
+        routines: migratedV3.routines,
+        logs: migratedV3.logs,
+        appState: migratedV3.appState,
+        ...(migratedV3.migrationWarnings.length > 0 ? { migrationWarnings: migratedV3.migrationWarnings } : {}),
+      },
+    };
+  }
+
+  // Schema v1 / v2 import path
   let rawDefs: any[] | null = null;
   let rawWorkouts: any[] | null = null;
   let rawLogs: any = null;
@@ -254,7 +1164,6 @@ export function validateAndSanitizeFitnessData(parsed: any): {
     rawLogs = parsed.logs || {};
     rawState = parsed.appState || null;
   } else if (Array.isArray(parsed.workouts)) {
-    // Legacy v1 backup format
     rawDefs = Array.isArray(parsed.exerciseDefinitions) ? parsed.exerciseDefinitions : null;
     rawWorkouts = parsed.workouts;
     rawLogs = parsed.logs || {};
@@ -262,101 +1171,109 @@ export function validateAndSanitizeFitnessData(parsed: any): {
   } else {
     return {
       success: false,
-      message: 'Unrecognized backup format. File missing workouts or exerciseDefinitions array.'
+      message: 'Unrecognized backup format. File missing workouts, routines, or exerciseDefinitions array.',
     };
   }
 
-  // Perform migration/normalization
-  const migrated = migrateV1ToV2({
+  // Validate calendar dates on provided logs when date field is explicitly invalid (non-empty)
+  if (rawLogs && typeof rawLogs === 'object' && !Array.isArray(rawLogs)) {
+    for (const [logId, logVal] of Object.entries<any>(rawLogs)) {
+      if (logVal && typeof logVal === 'object' && logVal.date !== undefined && !isValidCalendarDate(logVal.date)) {
+        return {
+          success: false,
+          message: `Backup session log "${logId}" has invalid calendar date "${logVal.date}".`,
+        };
+      }
+    }
+  }
+
+  const migratedV2 = migrateV1ToV2({
     rawDefs,
     rawWorkouts,
     rawLogs,
-    rawState
+    rawState,
   });
 
-  // Ensure orphan-reference prevention across all workouts and logs
+  // Ensure orphan-reference prevention on legacy v1/v2 imports without fabricating muscles
   const defMap = new Map<string, ExerciseDefinition>();
-  migrated.defs.forEach(d => {
+  migratedV2.defs.forEach((d) => {
     if (d && d.id) defMap.set(d.id, { ...d });
   });
 
-  const sanitizedWorkouts: Workout[] = migrated.workouts.map(w => {
-    const sanitizedExercises: WorkoutExercise[] = (w.exercises || []).map((ex: any) => {
+  const normalizedWorkouts = migratedV2.workouts.map((w) => {
+    const normalizedExercises = (w.exercises || []).map((ex: any) => {
       const canonicalEx = canonicalizeWorkoutExercise(ex, defMap);
       const defId = canonicalEx.exerciseDefinitionId;
-
-      // If definition missing from defMap, auto-create fallback definition to prevent orphan references
       if (!defMap.has(defId)) {
-        const fallbackDef: ExerciseDefinition = {
-          id: defId,
-          name: ex.name?.trim() || 'Exercise',
-          target: ex.target || 'General',
-          equipment: ex.equipment || '',
-          instructions: ex.instructions || '',
-          tags: Array.isArray(ex.tags) ? ex.tags : []
-        };
-        defMap.set(defId, fallbackDef);
+        defMap.set(
+          defId,
+          sanitizeExerciseDefinition(
+            {
+              id: defId,
+              name: ex?.name?.trim() || 'Exercise',
+              target: ex?.target || '',
+              equipment: ex?.equipment ?? [],
+              primaryMuscles: [],
+              secondaryMuscles: [],
+              instructions: ex?.instructions || '',
+              tags: Array.isArray(ex?.tags) ? ex.tags : [],
+            },
+            defId
+          )
+        );
       }
-
       return canonicalEx;
     });
-
-    return {
-      id: w.id || generateId(),
-      name: w.name || 'Workout',
-      badge: w.badge || 'WORKOUT',
-      type: w.type || 'custom',
-      exercises: sanitizedExercises,
-      cardio: w.cardio ?? null,
-      cycleDay: typeof w.cycleDay === 'number' ? w.cycleDay : null,
-      isCore: parseStrictBoolean(w.isCore),
-      restNotes: Array.isArray(w.restNotes) ? w.restNotes : []
-    };
+    return { ...w, exercises: normalizedExercises };
   });
 
-  // Also check logs for exercise keys and synthesize definitions if missing
-  Object.values(migrated.logs || {}).forEach(log => {
-    if (log && log.sets && typeof log.sets === 'object') {
-      Object.keys(log.sets).forEach(exDefId => {
-        if (!defMap.has(exDefId)) {
-          defMap.set(exDefId, {
-            id: exDefId,
-            name: 'Exercise',
-            target: 'General',
-            equipment: '',
-            instructions: '',
-            tags: []
-          });
-        }
-      });
-    }
+  const migratedV3 = migrateV2ToV3({
+    defs: Array.from(defMap.values()),
+    workouts: normalizedWorkouts,
+    logs: migratedV2.logs,
+    appState: migratedV2.appState,
+    importUnitSystem: options?.importUnitSystem,
   });
 
-  const finalDefs = Array.from(defMap.values());
+  const summary: ImportValidationSummary = {
+    sourceSchemaVersion: version,
+    programsCount: migratedV3.programs.length,
+    routinesCount: migratedV3.routines.length,
+    exerciseDefinitionsCount: migratedV3.defs.length,
+    archivedDefinitionsCount: migratedV3.defs.filter((d) => d.archivedAt !== undefined && d.archivedAt > 0).length,
+    logsCount: Object.keys(migratedV3.logs).length,
+    warnings: migratedV3.migrationWarnings,
+  };
 
   return {
     success: true,
+    summary,
     data: {
       schemaVersion: CURRENT_SCHEMA_VERSION,
       exportDate: parsed.exportDate || new Date().toISOString(),
-      exerciseDefinitions: finalDefs,
-      workouts: sanitizedWorkouts,
-      logs: migrated.logs,
-      appState: migrated.appState
-    }
+      exerciseDefinitions: migratedV3.defs,
+      programs: migratedV3.programs,
+      routines: migratedV3.routines,
+      logs: migratedV3.logs,
+      appState: migratedV3.appState,
+      ...(migratedV3.migrationWarnings.length > 0 ? { migrationWarnings: migratedV3.migrationWarnings } : {}),
+    },
   };
 }
 
 export interface ValidatedSnapshotData {
+  schemaVersion: number;
   exerciseDefinitions: ExerciseDefinition[];
-  workouts: Workout[];
+  programs?: TrainingProgram[];
+  routines?: Routine[];
+  workouts?: LegacyWorkout[];
   logs: Record<string, SessionLog>;
   appState: AppState;
 }
 
 /**
- * Validates the schema version and full snapshot structure strictly.
- * Rejects objects with missing fields, wrong types, or unsupported schema versions.
+ * Validates the schema version (1..CURRENT_SCHEMA_VERSION) and full snapshot structure strictly.
+ * Rejects objects with missing fields, wrong types, or unsupported future schema versions.
  */
 export function validateSnapshotStructure(candidate: unknown): ValidatedSnapshotData | null {
   if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
@@ -364,47 +1281,56 @@ export function validateSnapshotStructure(candidate: unknown): ValidatedSnapshot
   }
 
   const obj = candidate as Record<string, any>;
-  
-  // 1. Validate schemaVersion: must be positive number <= CURRENT_SCHEMA_VERSION
+
   const schemaVer = obj.schemaVersion;
   if (typeof schemaVer !== 'number' || !Number.isFinite(schemaVer) || schemaVer <= 0 || schemaVer > CURRENT_SCHEMA_VERSION) {
     return null;
   }
 
-  // 2. Extract inner data payload or root
-  const data = (obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)) ? obj.data : obj;
+  const data = obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data) ? obj.data : obj;
 
-  // 3. Validate required fields existence and types
-  if (!Array.isArray(data.exerciseDefinitions)) {
-    return null;
-  }
-  if (!Array.isArray(data.workouts)) {
-    return null;
-  }
-  if (!data.logs || typeof data.logs !== 'object' || Array.isArray(data.logs)) {
-    return null;
-  }
-  if (!data.appState || typeof data.appState !== 'object' || Array.isArray(data.appState)) {
-    return null;
-  }
+  if (!Array.isArray(data.exerciseDefinitions)) return null;
+  if (!data.logs || typeof data.logs !== 'object' || Array.isArray(data.logs)) return null;
+  if (!data.appState || typeof data.appState !== 'object' || Array.isArray(data.appState)) return null;
 
-  // 4. Validate array contents are valid objects with basic required properties
-  const defsValid = data.exerciseDefinitions.every((d: any) => 
-    d && typeof d === 'object' && typeof d.id === 'string' && typeof d.name === 'string'
+  const defsValid = data.exerciseDefinitions.every(
+    (d: any) => d && typeof d === 'object' && typeof d.id === 'string' && typeof d.name === 'string'
   );
-  const workoutsValid = data.workouts.every((w: any) => 
-    w && typeof w === 'object' && typeof w.id === 'string' && typeof w.name === 'string'
-  );
+  if (!defsValid) return null;
 
-  if (!defsValid || !workoutsValid) {
-    return null;
+  if (schemaVer >= 3) {
+    if (!Array.isArray(data.programs) || !Array.isArray(data.routines)) return null;
+    const progsValid = data.programs.every(
+      (p: any) => p && typeof p === 'object' && typeof p.id === 'string' && typeof p.name === 'string'
+    );
+    const routinesValid = data.routines.every(
+      (r: any) => r && typeof r === 'object' && typeof r.id === 'string' && typeof r.name === 'string'
+    );
+    if (!progsValid || !routinesValid) return null;
+
+    return {
+      schemaVersion: schemaVer,
+      exerciseDefinitions: data.exerciseDefinitions,
+      programs: data.programs,
+      routines: data.routines,
+      logs: data.logs,
+      appState: data.appState,
+    };
   }
+
+  // Legacy v1 / v2 snapshot validation
+  if (!Array.isArray(data.workouts)) return null;
+  const workoutsValid = data.workouts.every(
+    (w: any) => w && typeof w === 'object' && typeof w.id === 'string' && typeof w.name === 'string'
+  );
+  if (!workoutsValid) return null;
 
   return {
+    schemaVersion: schemaVer,
     exerciseDefinitions: data.exerciseDefinitions,
     workouts: data.workouts,
     logs: data.logs,
-    appState: data.appState
+    appState: data.appState,
   };
 }
 
@@ -431,11 +1357,6 @@ export interface LocalFitnessStorageInspection {
   error?: SafeStorageError;
 }
 
-/**
- * Inspects local browser storage initialization state without modifying user data.
- * Distinguishes inaccessible storage from an empty first-install database,
- * valid canonical data, recoverable staged data, and corrupt payloads.
- */
 export function inspectLocalFitnessStorage(): LocalFitnessStorageInspection {
   const snapshotRes = safeGetItem('gl_database_snapshot');
   if (!snapshotRes.ok) {
@@ -449,7 +1370,7 @@ export function inspectLocalFitnessStorage(): LocalFitnessStorageInspection {
         return { state: 'valid' };
       }
     } catch {
-      // Fall through to check staging recovery before classifying as corrupt
+      // Fall through to staging recovery check
     }
   }
 
@@ -475,6 +1396,8 @@ export function inspectLocalFitnessStorage(): LocalFitnessStorageInspection {
 
   const defsRes = safeGetItem('gl_exercise_definitions');
   if (!defsRes.ok) return { state: 'storage_unavailable', error: defsRes.error };
+  const routinesRes = safeGetItem('gl_routines');
+  if (!routinesRes.ok) return { state: 'storage_unavailable', error: routinesRes.error };
   const workoutsRes = safeGetItem('gl_workouts');
   if (!workoutsRes.ok) return { state: 'storage_unavailable', error: workoutsRes.error };
   const logsRes = safeGetItem('gl_logs');
@@ -484,6 +1407,7 @@ export function inspectLocalFitnessStorage(): LocalFitnessStorageInspection {
 
   const allMissing =
     defsRes.value === null &&
+    routinesRes.value === null &&
     workoutsRes.value === null &&
     logsRes.value === null &&
     stateRes.value === null;
@@ -497,23 +1421,16 @@ export function inspectLocalFitnessStorage(): LocalFitnessStorageInspection {
   }
 
   try {
-    if (defsRes.value !== null && !Array.isArray(JSON.parse(defsRes.value))) {
-      return { state: 'corrupt' };
-    }
-    if (workoutsRes.value !== null && !Array.isArray(JSON.parse(workoutsRes.value))) {
-      return { state: 'corrupt' };
-    }
+    if (defsRes.value !== null && !Array.isArray(JSON.parse(defsRes.value))) return { state: 'corrupt' };
+    if (routinesRes.value !== null && !Array.isArray(JSON.parse(routinesRes.value))) return { state: 'corrupt' };
+    if (workoutsRes.value !== null && !Array.isArray(JSON.parse(workoutsRes.value))) return { state: 'corrupt' };
     if (logsRes.value !== null) {
       const parsedLogs = JSON.parse(logsRes.value);
-      if (!parsedLogs || typeof parsedLogs !== 'object' || Array.isArray(parsedLogs)) {
-        return { state: 'corrupt' };
-      }
+      if (!parsedLogs || typeof parsedLogs !== 'object' || Array.isArray(parsedLogs)) return { state: 'corrupt' };
     }
     if (stateRes.value !== null) {
       const parsedState = JSON.parse(stateRes.value);
-      if (!parsedState || typeof parsedState !== 'object' || Array.isArray(parsedState)) {
-        return { state: 'corrupt' };
-      }
+      if (!parsedState || typeof parsedState !== 'object' || Array.isArray(parsedState)) return { state: 'corrupt' };
     }
     return { state: 'valid' };
   } catch {
@@ -521,10 +1438,6 @@ export function inspectLocalFitnessStorage(): LocalFitnessStorageInspection {
   }
 }
 
-/**
- * Reads and validates the canonical local snapshot envelope (`gl_database_snapshot`)
- * including its durable reconciliation metadata (`lastReconciliationOperationId`, `resetOrigin`).
- */
 export function readCanonicalSnapshotEnvelope(): CanonicalSnapshotEnvelope {
   const readRes = safeGetItem('gl_database_snapshot');
   if (!readRes.ok) {
@@ -546,20 +1459,65 @@ export function readCanonicalSnapshotEnvelope(): CanonicalSnapshotEnvelope {
       status: 'ok',
       snapshot: validated,
       lastReconciliationOperationId: typeof rawOpId === 'string' && rawOpId.length > 0 ? rawOpId : null,
-      resetOrigin: rawResetOrigin === true
+      resetOrigin: rawResetOrigin === true,
     };
   } catch {
     return { status: 'corrupt' };
   }
 }
 
+function commitStagedV3Snapshot(
+  migrated: MigrateV2ToV3Result,
+  meta?: { lastReconciliationOperationId?: unknown; resetOrigin?: unknown }
+): boolean {
+  const versionedPayload: Record<string, unknown> = {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    timestamp: Date.now(),
+    data: {
+      exerciseDefinitions: migrated.defs,
+      programs: migrated.programs,
+      routines: migrated.routines,
+      logs: migrated.logs,
+      appState: migrated.appState,
+    },
+  };
+  if (meta && (typeof meta.lastReconciliationOperationId === 'string' || meta.lastReconciliationOperationId === null)) {
+    versionedPayload.lastReconciliationOperationId = meta.lastReconciliationOperationId;
+  }
+  if (meta && typeof meta.resetOrigin === 'boolean') {
+    versionedPayload.resetOrigin = meta.resetOrigin;
+  }
+
+  const serialized = JSON.stringify(versionedPayload);
+  const stagingWrite = safeSetItem('gl_snapshot_staging', serialized);
+  if (!stagingWrite.ok) return false;
+
+  const canonicalWrite = safeSetItem('gl_database_snapshot', serialized);
+  if (!canonicalWrite.ok) return false;
+
+  const readBack = safeGetItem('gl_database_snapshot');
+  if (!readBack.ok || readBack.value !== serialized) return false;
+
+  safeRemoveItem('gl_snapshot_staging');
+  safeSetItem('gl_schema_version', String(CURRENT_SCHEMA_VERSION));
+  safeSetItem('gl_exercise_definitions', JSON.stringify(migrated.defs));
+  safeSetItem('gl_programs', JSON.stringify(migrated.programs));
+  safeSetItem('gl_routines', JSON.stringify(migrated.routines));
+  safeSetItem('gl_state', JSON.stringify(migrated.appState));
+  safeRemoveItem('gl_workouts');
+  safeRemoveItem('gl_logs');
+  return true;
+}
+
 export function loadInitialFitnessData(): {
   defs: ExerciseDefinition[];
-  workouts: Workout[];
+  programs: TrainingProgram[];
+  routines: Routine[];
   logs: Record<string, SessionLog>;
   appState: AppState;
+  migrationWarnings?: string[];
 } {
-  // 1. Check canonical database snapshot via SafeStorage (never swallow access errors)
+  // 1. Check canonical database snapshot
   const snapshotRead = safeGetItem('gl_database_snapshot');
   if (!snapshotRead.ok) {
     throw snapshotRead.error;
@@ -567,63 +1525,89 @@ export function loadInitialFitnessData(): {
   const snapshotKey = snapshotRead.value;
   let hasValidSnapshot = false;
 
+  const processValidatedSnapshot = (
+    validated: ValidatedSnapshotData,
+    rawEnvelope: Record<string, unknown>,
+    rawSerialized: string
+  ) => {
+    const isUpgradeFromLegacy = validated.schemaVersion < CURRENT_SCHEMA_VERSION;
+    if (isUpgradeFromLegacy) {
+      safeSetItem(PRE_V3_MIGRATION_BACKUP_KEY, rawSerialized);
+    }
+
+    let migrated: MigrateV2ToV3Result;
+    if (validated.schemaVersion < CURRENT_SCHEMA_VERSION) {
+      const v2 = migrateV1ToV2({
+        rawDefs: validated.exerciseDefinitions,
+        rawWorkouts: validated.workouts ?? [],
+        rawLogs: validated.logs,
+        rawState: validated.appState,
+      });
+      migrated = migrateV2ToV3({
+        defs: v2.defs,
+        workouts: v2.workouts,
+        logs: v2.logs,
+        appState: v2.appState,
+      });
+    } else {
+      migrated = migrateV2ToV3({
+        defs: validated.exerciseDefinitions,
+        programs: validated.programs,
+        routines: validated.routines,
+        logs: validated.logs,
+        appState: validated.appState,
+      });
+    }
+
+    const activeProg = migrated.programs.find((p) => p.id === migrated.appState.activeProgramId);
+    const activeAnchor = activeProg?.schedule.mode === 'rotation' ? activeProg.schedule.anchorDate : undefined;
+    const needsCycleAnchorRepair = Boolean(
+      validated.appState?.cycleStart && !isValidCalendarDate(validated.appState.cycleStart)
+    ) || Boolean(activeAnchor && !isValidCalendarDate(activeAnchor));
+    const defsBackfillNeeded = backfillBuiltInExerciseDefinitions(validated.exerciseDefinitions).changed;
+
+    if (isUpgradeFromLegacy || needsCycleAnchorRepair || defsBackfillNeeded) {
+      const committed = commitStagedV3Snapshot(migrated, {
+        lastReconciliationOperationId: rawEnvelope.lastReconciliationOperationId,
+        resetOrigin: rawEnvelope.resetOrigin,
+      });
+      if (!committed && isUpgradeFromLegacy) {
+        throw new SafeStorageError(
+          'storage_unavailable',
+          'setItem',
+          'Schema v3 migration staged commit could not be verified; original pre-migration snapshot retained.',
+          'gl_database_snapshot'
+        );
+      }
+    }
+
+    return {
+      defs: migrated.defs,
+      programs: migrated.programs,
+      routines: migrated.routines,
+      logs: migrated.logs,
+      appState: migrated.appState,
+      ...(migrated.migrationWarnings.length > 0 ? { migrationWarnings: migrated.migrationWarnings } : {}),
+    };
+  };
+
   if (snapshotKey !== null) {
+    let parsedSnapshot: unknown = null;
+    let validated: ValidatedSnapshotData | null = null;
     try {
-      const parsedSnapshot = JSON.parse(snapshotKey);
-      const validated = validateSnapshotStructure(parsedSnapshot);
-      if (validated) {
-        hasValidSnapshot = true;
-        const migrated = migrateV1ToV2({
-          rawDefs: validated.exerciseDefinitions,
-          rawWorkouts: validated.workouts,
-          rawLogs: validated.logs,
-          rawState: validated.appState
-        });
-
-        const needsCycleAnchorRepair = !isValidCalendarDate(validated.appState?.cycleStart);
-        const defsBackfillNeeded = backfillBuiltInExerciseDefinitions(validated.exerciseDefinitions).changed;
-
-        // If the stored anchor was invalid/missing or built-in metadata was backfilled, persist once through persistence boundary
-        if (needsCycleAnchorRepair || defsBackfillNeeded) {
-          const rawOpId = (parsedSnapshot as Record<string, unknown>).lastReconciliationOperationId;
-          const rawResetOrigin = (parsedSnapshot as Record<string, unknown>).resetOrigin;
-          const versionedPayload: Record<string, unknown> = {
-            schemaVersion: CURRENT_SCHEMA_VERSION,
-            timestamp: Date.now(),
-            data: {
-              exerciseDefinitions: migrated.defs,
-              workouts: migrated.workouts,
-              logs: migrated.logs,
-              appState: migrated.appState
-            }
-          };
-          if (typeof rawOpId === 'string' || rawOpId === null) {
-            versionedPayload.lastReconciliationOperationId = rawOpId;
-          }
-          if (typeof rawResetOrigin === 'boolean') {
-            versionedPayload.resetOrigin = rawResetOrigin;
-          }
-          const serializedUpdate = JSON.stringify(versionedPayload);
-          const snapWrite = safeSetItem('gl_database_snapshot', serializedUpdate);
-          if (snapWrite.ok) {
-            if (defsBackfillNeeded) {
-              safeSetItem('gl_exercise_definitions', JSON.stringify(migrated.defs));
-            }
-            if (needsCycleAnchorRepair) {
-              safeSetItem('gl_state', JSON.stringify(migrated.appState));
-            }
-          }
-        }
-
-        return migrated;
-      } else {
-        // Snapshot failed structure or schema validation; preserve as recoverable backup
-        console.warn("Invalid snapshot structure in gl_database_snapshot; backing up and attempting recovery.");
+      parsedSnapshot = JSON.parse(snapshotKey);
+      validated = validateSnapshotStructure(parsedSnapshot);
+      if (!validated) {
+        console.warn('Invalid snapshot structure in gl_database_snapshot; backing up and attempting recovery.');
         safeSetItem('gl_corrupt_snapshot_backup', snapshotKey);
       }
     } catch (e) {
-      console.error("Corrupted gl_database_snapshot JSON, backing up and checking staging / discrete keys:", e);
+      console.error('Corrupted gl_database_snapshot JSON, backing up and checking staging / discrete keys:', e);
       safeSetItem('gl_corrupt_snapshot_backup', snapshotKey);
+    }
+    if (validated) {
+      hasValidSnapshot = true;
+      return processValidatedSnapshot(validated, parsedSnapshot as Record<string, unknown>, snapshotKey);
     }
   }
 
@@ -634,64 +1618,31 @@ export function loadInitialFitnessData(): {
   }
   const stagingKey = stagingRead.value;
   if (stagingKey !== null && !hasValidSnapshot) {
+    let parsedStaging: unknown = null;
+    let validatedStaging: ValidatedSnapshotData | null = null;
     try {
-      const parsedStaging = JSON.parse(stagingKey);
-      const validatedStaging = validateSnapshotStructure(parsedStaging);
-      if (validatedStaging) {
-        console.info("Recovered state from valid gl_snapshot_staging; promoting to canonical snapshot.");
-        const promoted = safeSetItem('gl_database_snapshot', stagingKey);
-        if (promoted.ok) {
-          safeRemoveItem('gl_snapshot_staging');
-        }
-        const migrated = migrateV1ToV2({
-          rawDefs: validatedStaging.exerciseDefinitions,
-          rawWorkouts: validatedStaging.workouts,
-          rawLogs: validatedStaging.logs,
-          rawState: validatedStaging.appState
-        });
-
-        const needsCycleAnchorRepair = !isValidCalendarDate(validatedStaging.appState?.cycleStart);
-        const defsBackfillNeeded = backfillBuiltInExerciseDefinitions(validatedStaging.exerciseDefinitions).changed;
-
-        if (needsCycleAnchorRepair || defsBackfillNeeded) {
-          const rawOpId = (parsedStaging as Record<string, unknown>).lastReconciliationOperationId;
-          const rawResetOrigin = (parsedStaging as Record<string, unknown>).resetOrigin;
-          const versionedPayload: Record<string, unknown> = {
-            schemaVersion: CURRENT_SCHEMA_VERSION,
-            timestamp: Date.now(),
-            data: {
-              exerciseDefinitions: migrated.defs,
-              workouts: migrated.workouts,
-              logs: migrated.logs,
-              appState: migrated.appState
-            }
-          };
-          if (typeof rawOpId === 'string' || rawOpId === null) {
-            versionedPayload.lastReconciliationOperationId = rawOpId;
-          }
-          if (typeof rawResetOrigin === 'boolean') {
-            versionedPayload.resetOrigin = rawResetOrigin;
-          }
-          const snapWrite = safeSetItem('gl_database_snapshot', JSON.stringify(versionedPayload));
-          if (snapWrite.ok) {
-            if (defsBackfillNeeded) {
-              safeSetItem('gl_exercise_definitions', JSON.stringify(migrated.defs));
-            }
-            if (needsCycleAnchorRepair) {
-              safeSetItem('gl_state', JSON.stringify(migrated.appState));
-            }
-          }
-        }
-
-        return migrated;
-      }
+      parsedStaging = JSON.parse(stagingKey);
+      validatedStaging = validateSnapshotStructure(parsedStaging);
     } catch (e) {
-      console.warn("Failed to parse gl_snapshot_staging during recovery:", e);
+      console.warn('Failed to parse gl_snapshot_staging during recovery:', e);
+    }
+    if (validatedStaging) {
+      console.info('Recovered state from valid gl_snapshot_staging; promoting to canonical snapshot.');
+      const promoted = safeSetItem('gl_database_snapshot', stagingKey);
+      if (promoted.ok) {
+        safeRemoveItem('gl_snapshot_staging');
+      }
+      return processValidatedSnapshot(validatedStaging, parsedStaging as Record<string, unknown>, stagingKey);
     }
   }
 
+  // 3. Check discrete storage keys / first install
   const defsRead = safeGetItem('gl_exercise_definitions');
   if (!defsRead.ok) throw defsRead.error;
+  const programsRead = safeGetItem('gl_programs');
+  if (!programsRead.ok) throw programsRead.error;
+  const routinesRead = safeGetItem('gl_routines');
+  if (!routinesRead.ok) throw routinesRead.error;
   const workoutsRead = safeGetItem('gl_workouts');
   if (!workoutsRead.ok) throw workoutsRead.error;
   const logsRead = safeGetItem('gl_logs');
@@ -700,13 +1651,16 @@ export function loadInitialFitnessData(): {
   if (!stateRead.ok) throw stateRead.error;
 
   const defsKey = defsRead.value;
+  const programsKey = programsRead.value;
+  const routinesKey = routinesRead.value;
   const workoutsKey = workoutsRead.value;
   const logsKey = logsRead.value;
   const stateKey = stateRead.value;
 
-  // Check if first-time launch (none of the core keys exist in readable localStorage)
   const isFirstInstall =
     defsKey === null &&
+    programsKey === null &&
+    routinesKey === null &&
     workoutsKey === null &&
     logsKey === null &&
     stateKey === null &&
@@ -714,31 +1668,27 @@ export function loadInitialFitnessData(): {
     stagingKey === null;
 
   if (isFirstInstall) {
-    const seedDefs = [...INITIAL_EXERCISE_DEFINITIONS];
-    const seedWorkouts = [...INITIAL_WORKOUTS];
+    const today = dk();
+    const seedDefs = INITIAL_EXERCISE_DEFINITIONS.map((d) => ({ ...d }));
+    const seedRoutines = INITIAL_ROUTINES.map((r) => ({ ...r }));
+    const seedPrograms = [createInitialProgram(today)];
     const seedLogs: Record<string, SessionLog> = {};
-    const seedState: AppState = { cycleStart: dk() };
-
-    const versionedPayload = {
-      schemaVersion: CURRENT_SCHEMA_VERSION,
-      timestamp: Date.now(),
-      data: {
-        exerciseDefinitions: seedDefs,
-        workouts: seedWorkouts,
-        logs: seedLogs,
-        appState: seedState
-      }
+    const seedState: AppState = {
+      activeProgramId: DEFAULT_PROGRAM_ID,
+      preferences: { ...DEFAULT_USER_PREFERENCES },
+      cycleStart: today,
     };
-    const serializedSnapshot = JSON.stringify(versionedPayload);
-    const snapWrite = safeSetItem('gl_database_snapshot', serializedSnapshot);
-    if (!snapWrite.ok) {
-      throw snapWrite.error;
-    }
-    const readBack = safeGetItem('gl_database_snapshot');
-    if (!readBack.ok) {
-      throw readBack.error;
-    }
-    if (readBack.value !== serializedSnapshot) {
+
+    const committed = commitStagedV3Snapshot({
+      defs: seedDefs,
+      programs: seedPrograms,
+      routines: seedRoutines,
+      logs: seedLogs,
+      appState: seedState,
+      migrationWarnings: [],
+    });
+
+    if (!committed) {
       throw new SafeStorageError(
         'storage_unavailable',
         'probe',
@@ -747,46 +1697,52 @@ export function loadInitialFitnessData(): {
       );
     }
 
-    safeSetItem('gl_schema_version', String(CURRENT_SCHEMA_VERSION));
-    safeSetItem('gl_exercise_definitions', JSON.stringify(seedDefs));
-    safeSetItem('gl_workouts', JSON.stringify(seedWorkouts));
-    safeSetItem('gl_logs', JSON.stringify(seedLogs));
-    safeSetItem('gl_state', JSON.stringify(seedState));
-
     return {
       defs: seedDefs,
-      workouts: seedWorkouts,
+      programs: seedPrograms,
+      routines: seedRoutines,
       logs: seedLogs,
-      appState: seedState
+      appState: seedState,
     };
   }
 
-  // Parse keys safely and detect corrupted entries
   let rawDefs: ExerciseDefinition[] | null = null;
   if (defsKey !== null) {
     try {
       const parsed = JSON.parse(defsKey);
-      if (Array.isArray(parsed)) {
-        rawDefs = parsed; // Preserves empty array [] if intentionally emptied
-      } else {
-        console.error("Corrupted gl_exercise_definitions data detected in localStorage");
-      }
+      if (Array.isArray(parsed)) rawDefs = parsed;
     } catch (e) {
-      console.error("Failed to parse gl_exercise_definitions", e);
+      console.error('Failed to parse gl_exercise_definitions', e);
     }
   }
 
-  let rawWorkouts: Workout[] | null = null;
+  let rawPrograms: TrainingProgram[] | null = null;
+  if (programsKey !== null) {
+    try {
+      const parsed = JSON.parse(programsKey);
+      if (Array.isArray(parsed)) rawPrograms = parsed;
+    } catch (e) {
+      console.error('Failed to parse gl_programs', e);
+    }
+  }
+
+  let rawRoutines: Routine[] | null = null;
+  if (routinesKey !== null) {
+    try {
+      const parsed = JSON.parse(routinesKey);
+      if (Array.isArray(parsed)) rawRoutines = parsed;
+    } catch (e) {
+      console.error('Failed to parse gl_routines', e);
+    }
+  }
+
+  let rawWorkouts: LegacyWorkout[] | null = null;
   if (workoutsKey !== null) {
     try {
       const parsed = JSON.parse(workoutsKey);
-      if (Array.isArray(parsed)) {
-        rawWorkouts = parsed; // Preserves empty array [] if intentionally emptied
-      } else {
-        console.error("Corrupted gl_workouts data detected in localStorage");
-      }
+      if (Array.isArray(parsed)) rawWorkouts = parsed;
     } catch (e) {
-      console.error("Failed to parse gl_workouts", e);
+      console.error('Failed to parse gl_workouts', e);
     }
   }
 
@@ -794,13 +1750,9 @@ export function loadInitialFitnessData(): {
   if (logsKey !== null) {
     try {
       const parsed = JSON.parse(logsKey);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        rawLogs = parsed;
-      } else {
-        console.error("Corrupted gl_logs data detected in localStorage");
-      }
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) rawLogs = parsed;
     } catch (e) {
-      console.error("Failed to parse gl_logs", e);
+      console.error('Failed to parse gl_logs', e);
     }
   }
 
@@ -808,45 +1760,63 @@ export function loadInitialFitnessData(): {
   if (stateKey !== null) {
     try {
       const parsed = JSON.parse(stateKey);
-      if (parsed && typeof parsed === 'object') {
-        rawState = parsed;
-      } else {
-        console.error("Corrupted gl_state data detected in localStorage");
-      }
+      if (parsed && typeof parsed === 'object') rawState = parsed;
     } catch (e) {
-      console.error("Failed to parse gl_state", e);
+      console.error('Failed to parse gl_state', e);
     }
   }
 
-  // Execute explicit migration
-  const migrated = migrateV1ToV2({
-    rawDefs,
-    rawWorkouts,
-    rawLogs,
-    rawState
-  });
+  // Backup discrete pre-v3 keys before upgrading
+  if (rawWorkouts !== null && rawRoutines === null) {
+    safeSetItem(
+      PRE_V3_MIGRATION_BACKUP_KEY,
+      JSON.stringify({
+        schemaVersion: 2,
+        data: {
+          exerciseDefinitions: rawDefs,
+          workouts: rawWorkouts,
+          logs: rawLogs,
+          appState: rawState,
+        },
+      })
+    );
+  }
 
-  // Sequentially persist migrated data: canonical snapshot payload first, followed by the schema version tag and legacy discrete keys
-  const versionedPayload = {
-    schemaVersion: CURRENT_SCHEMA_VERSION,
-    timestamp: Date.now(),
-    data: {
-      exerciseDefinitions: migrated.defs,
-      workouts: migrated.workouts,
-      logs: migrated.logs,
-      appState: migrated.appState
-    }
-  };
-  const migratedSnapWrite = safeSetItem('gl_database_snapshot', JSON.stringify(versionedPayload));
-  if (!migratedSnapWrite.ok) {
-    console.warn("Failed to update localStorage with migrated data", migratedSnapWrite.error);
+  let migratedV3: MigrateV2ToV3Result;
+  if (rawRoutines !== null || rawPrograms !== null) {
+    migratedV3 = migrateV2ToV3({
+      defs: rawDefs ?? INITIAL_EXERCISE_DEFINITIONS,
+      programs: rawPrograms,
+      routines: rawRoutines ?? [],
+      logs: rawLogs ?? {},
+      appState: rawState,
+    });
   } else {
-    safeSetItem('gl_schema_version', String(CURRENT_SCHEMA_VERSION));
-    safeSetItem('gl_exercise_definitions', JSON.stringify(migrated.defs));
-    safeSetItem('gl_workouts', JSON.stringify(migrated.workouts));
-    safeSetItem('gl_logs', JSON.stringify(migrated.logs));
-    safeSetItem('gl_state', JSON.stringify(migrated.appState));
+    const v2 = migrateV1ToV2({
+      rawDefs,
+      rawWorkouts,
+      rawLogs,
+      rawState,
+    });
+    migratedV3 = migrateV2ToV3({
+      defs: v2.defs,
+      workouts: v2.workouts,
+      logs: v2.logs,
+      appState: v2.appState,
+    });
   }
 
-  return migrated;
+  const committed = commitStagedV3Snapshot(migratedV3);
+  if (!committed) {
+    console.warn('Failed to commit migrated v3 snapshot to localStorage.');
+  }
+
+  return {
+    defs: migratedV3.defs,
+    programs: migratedV3.programs,
+    routines: migratedV3.routines,
+    logs: migratedV3.logs,
+    appState: migratedV3.appState,
+    ...(migratedV3.migrationWarnings.length > 0 ? { migrationWarnings: migratedV3.migrationWarnings } : {}),
+  };
 }

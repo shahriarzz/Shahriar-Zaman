@@ -1,15 +1,15 @@
 export type SessionLifecycleState =
   | { readonly phase: 'idle' }
-  | { readonly phase: 'running'; readonly workoutId: string; readonly startTime: number }
-  | { readonly phase: 'validating'; readonly workoutId: string; readonly startTime: number }
-  | { readonly phase: 'committing'; readonly workoutId: string; readonly startTime: number }
-  | { readonly phase: 'completed'; readonly workoutId: string; readonly logId: string }
-  | { readonly phase: 'error'; readonly workoutId: string; readonly startTime: number; readonly message: string; readonly recoverable: boolean };
+  | { readonly phase: 'running'; readonly routineId: string; readonly workoutId: string; readonly programId?: string; readonly startTime: number }
+  | { readonly phase: 'validating'; readonly routineId: string; readonly workoutId: string; readonly programId?: string; readonly startTime: number }
+  | { readonly phase: 'committing'; readonly routineId: string; readonly workoutId: string; readonly programId?: string; readonly startTime: number }
+  | { readonly phase: 'completed'; readonly routineId: string; readonly workoutId: string; readonly programId?: string; readonly logId: string }
+  | { readonly phase: 'error'; readonly routineId: string; readonly workoutId: string; readonly programId?: string; readonly startTime: number; readonly message: string; readonly recoverable: boolean };
 
 export type SessionLifecycleEvent =
-  | { readonly type: 'START'; readonly workoutId: string; readonly startTime: number }
-  | { readonly type: 'RESTORE_DRAFT'; readonly workoutId: string; readonly startTime: number }
-  | { readonly type: 'REQUEST_FINISH'; readonly workoutId: string; readonly startTime: number }
+  | { readonly type: 'START'; readonly routineId?: string; readonly workoutId?: string; readonly programId?: string; readonly startTime: number }
+  | { readonly type: 'RESTORE_DRAFT'; readonly routineId?: string; readonly workoutId?: string; readonly programId?: string; readonly startTime: number }
+  | { readonly type: 'REQUEST_FINISH'; readonly routineId?: string; readonly workoutId?: string; readonly programId?: string; readonly startTime: number }
   | { readonly type: 'VALIDATION_PASSED' }
   | { readonly type: 'VALIDATION_FAILED'; readonly reason: string }
   | { readonly type: 'COMMIT_SUCCEEDED'; readonly logId: string }
@@ -30,12 +30,14 @@ export function sessionLifecycleTransition(
   switch (event.type) {
     case 'START': {
       if (state.phase === 'committing' || state.phase === 'validating') {
-        // Cannot overwrite a session in the middle of validation or commit
         return state;
       }
+      const routineId = event.routineId || event.workoutId || '';
       return {
         phase: 'running',
-        workoutId: event.workoutId,
+        routineId,
+        workoutId: routineId,
+        ...(event.programId ? { programId: event.programId } : {}),
         startTime: event.startTime
       };
     }
@@ -44,9 +46,12 @@ export function sessionLifecycleTransition(
       if (state.phase === 'committing' || state.phase === 'validating') {
         return state;
       }
+      const routineId = event.routineId || event.workoutId || '';
       return {
         phase: 'running',
-        workoutId: event.workoutId,
+        routineId,
+        workoutId: routineId,
+        ...(event.programId ? { programId: event.programId } : {}),
         startTime: event.startTime
       };
     }
@@ -55,11 +60,14 @@ export function sessionLifecycleTransition(
       if (state.phase !== 'running' && state.phase !== 'error' && state.phase !== 'idle') {
         return state;
       }
-      const workoutId = state.phase === 'idle' ? event.workoutId : state.workoutId;
+      const routineId = state.phase === 'idle' ? (event.routineId || event.workoutId || '') : state.routineId;
+      const programId = state.phase === 'idle' ? event.programId : state.programId;
       const startTime = state.phase === 'idle' ? event.startTime : state.startTime;
       return {
         phase: 'validating',
-        workoutId,
+        routineId,
+        workoutId: routineId,
+        ...(programId ? { programId } : {}),
         startTime
       };
     }
@@ -68,7 +76,9 @@ export function sessionLifecycleTransition(
       if (state.phase !== 'validating') return state;
       return {
         phase: 'committing',
+        routineId: state.routineId,
         workoutId: state.workoutId,
+        ...(state.programId ? { programId: state.programId } : {}),
         startTime: state.startTime
       };
     }
@@ -77,7 +87,9 @@ export function sessionLifecycleTransition(
       if (state.phase !== 'validating') return state;
       return {
         phase: 'error',
+        routineId: state.routineId,
         workoutId: state.workoutId,
+        ...(state.programId ? { programId: state.programId } : {}),
         startTime: state.startTime,
         message: event.reason,
         recoverable: true
@@ -88,7 +100,9 @@ export function sessionLifecycleTransition(
       if (state.phase !== 'committing') return state;
       return {
         phase: 'completed',
+        routineId: state.routineId,
         workoutId: state.workoutId,
+        ...(state.programId ? { programId: state.programId } : {}),
         logId: event.logId
       };
     }
@@ -97,10 +111,12 @@ export function sessionLifecycleTransition(
       if (state.phase !== 'committing') return state;
       return {
         phase: 'error',
+        routineId: state.routineId,
         workoutId: state.workoutId,
+        ...(state.programId ? { programId: state.programId } : {}),
         startTime: state.startTime,
         message: event.error,
-        recoverable: true // Preserves draft for retry
+        recoverable: true
       };
     }
 
@@ -112,3 +128,4 @@ export function sessionLifecycleTransition(
       return state;
   }
 }
+

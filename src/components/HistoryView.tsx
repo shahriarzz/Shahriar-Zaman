@@ -20,6 +20,16 @@ import { useFitness } from '../context/FitnessContext';
 import { useFitnessDerivedData } from '../hooks/useFitnessDerivedData';
 import { useConfirm } from '../context/ConfirmContext';
 import { generateId, formatCompactWeight } from '../utils/fitnessHelpers';
+import {
+  convertWeightForDisplay,
+  formatCompactTonnage,
+  formatDistance,
+  formatDurationSeconds,
+  formatStoredWeightStringForInput,
+  formatWeight,
+  getWeightUnitLabel,
+  parseWeightInputToCanonicalString,
+} from '../utils/unitConversion';
 import { SessionLog, SetLog, WorkoutType } from '../types/fitness';
 import { isCompletedSession, getCompletedSets, calculateSetsVolume, parseStrictWeight, parseStrictReps } from '../utils/fitnessCalculations';
 import {
@@ -98,9 +108,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   savedState,
   onSaveState,
 }) => {
-  const { deleteLog, addLog, loading } = useFitness();
+  const { appState, deleteLog, addLog, loading } = useFitness();
   const {
     sortedLogs,
+    routineMap,
     workoutMap,
     index,
     prEvents,
@@ -110,6 +121,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   } = useFitnessDerivedData();
   const { confirm } = useConfirm();
 
+  const unitSystem = appState?.preferences?.unitSystem ?? 'metric';
+  const distanceUnit = appState?.preferences?.distanceUnit ?? 'km';
+  const unitLabel = getWeightUnitLabel(unitSystem);
   const effectiveTodayStr = todayStr || index?.referenceTodayStr;
 
   // Navigation & persistent preferences across tab changes
@@ -144,6 +158,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   // Transient inline edit state
   const [editingLogId, setEditingLogId] = useState<string | null>(null);
   const [editSessionState, setEditSessionState] = useState<SessionLog | null>(null);
+  const [editWeightInputs, setEditWeightInputs] = useState<Record<string, string>>({});
   const [editVerified, setEditVerified] = useState(false);
   const editVerifyCheckboxId = useId();
   const shouldReduceMotion = useReducedMotion();
@@ -238,11 +253,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       if (dateMatches.length > 0) {
         if (effectiveTarget.exerciseDefinitionId) {
           const exerciseMatches = dateMatches.filter((log) =>
-            Object.keys(log.sets || {}).some(
-              (k) =>
+            Object.keys(log.sets || {}).some((k) => {
+              const snapDefId = log.exerciseSnapshots?.[k]?.exerciseDefinitionId || k;
+              return (
                 k === effectiveTarget.exerciseDefinitionId ||
-                index.exerciseMetaById.get(k)?.id === effectiveTarget.exerciseDefinitionId
-            )
+                snapDefId === effectiveTarget.exerciseDefinitionId ||
+                index.exerciseMetaById.get(snapDefId)?.id === effectiveTarget.exerciseDefinitionId
+              );
+            })
           );
           if (exerciseMatches.length === 1) {
             matched = exerciseMatches[0];
@@ -263,6 +281,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     setActiveView('sessions');
     setEditingLogId(null);
     setEditSessionState(null);
+    setEditWeightInputs({});
     setEditVerified(false);
 
     if (matched) {
@@ -270,11 +289,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       setSearch(resolvedSearch);
 
       const matchingSetKey = effectiveTarget.exerciseDefinitionId
-        ? Object.keys(matched.sets || {}).find(
-            (k) =>
+        ? Object.keys(matched.sets || {}).find((k) => {
+            const snapDefId = matched?.exerciseSnapshots?.[k]?.exerciseDefinitionId || k;
+            return (
               k === effectiveTarget.exerciseDefinitionId ||
-              index.exerciseMetaById.get(k)?.id === effectiveTarget.exerciseDefinitionId
-          ) || null
+              snapDefId === effectiveTarget.exerciseDefinitionId ||
+              index.exerciseMetaById.get(snapDefId)?.id === effectiveTarget.exerciseDefinitionId
+            );
+          }) || null
         : null;
 
       setExpandedDate(matched.id);
@@ -384,22 +406,29 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     if (!lowercaseSearch) return sortedLogs;
 
     return sortedLogs.filter((session) => {
-      const wo = workoutMap.get(session.workoutId);
-      const workoutName = wo?.name || 'Session';
+      const rId = session.routineId || (session as { workoutId?: string }).workoutId || '';
+      const wo = routineMap?.get(rId) || workoutMap?.get(rId);
+      const snapName = session.routineSnapshot?.name?.trim();
+      const workoutName =
+        snapName && snapName !== 'Archived / Removed Routine'
+          ? snapName
+          : (wo?.name || 'Session');
 
       const matchesDate = session.date.includes(lowercaseSearch);
       const matchesWorkout = workoutName.toLowerCase().includes(lowercaseSearch);
       const matchesId = session.id?.toLowerCase().includes(lowercaseSearch);
 
       const matchesExercises = Object.keys(session.sets || {}).some((exId) => {
-        const meta = index.exerciseMetaById.get(exId);
-        const exName = meta?.name || 'Deleted or Custom Exercise';
+        const snap = session.exerciseSnapshots?.[exId];
+        const performedDefId = snap?.exerciseDefinitionId || exId;
+        const meta = index.exerciseMetaById.get(performedDefId);
+        const exName = snap?.name || meta?.name || 'Deleted or Custom Exercise';
         return exName.toLowerCase().includes(lowercaseSearch);
       });
 
       return matchesDate || matchesWorkout || matchesExercises || matchesId;
     });
-  }, [sortedLogs, workoutMap, search, index.exerciseMetaById]);
+  }, [sortedLogs, routineMap, workoutMap, search, index.exerciseMetaById]);
 
   const isSearchingSessions = search.trim() !== '';
   const visibleSessions = React.useMemo(() => {
@@ -456,9 +485,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         })();
 
     const matchingSetKey = matched
-      ? Object.keys(matched.sets || {}).find(
-          (k) => k === exerciseDefinitionId || index.exerciseMetaById.get(k)?.id === exerciseDefinitionId
-        ) || null
+      ? Object.keys(matched.sets || {}).find((k) => {
+          const snapDefId = matched?.exerciseSnapshots?.[k]?.exerciseDefinitionId || k;
+          return (
+            k === exerciseDefinitionId ||
+            snapDefId === exerciseDefinitionId ||
+            index.exerciseMetaById.get(snapDefId)?.id === exerciseDefinitionId
+          );
+        }) || null
       : null;
 
     setActiveView('sessions');
@@ -466,6 +500,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     setShowAllSessions(true);
     setEditingLogId(null);
     setEditSessionState(null);
+    setEditWeightInputs({});
     setEditVerified(false);
     onClearInitialDate?.();
 
@@ -532,13 +567,15 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
     const extremeSets: string[] = [];
     Object.entries(editSessionState.sets).forEach(([exId, sets]) => {
-      const meta = index.exerciseMetaById.get(exId);
-      const exName = meta?.name || 'Deleted or Custom Exercise';
+      const snap = editSessionState.exerciseSnapshots?.[exId];
+      const performedDefId = snap?.exerciseDefinitionId || exId;
+      const meta = index.exerciseMetaById.get(performedDefId);
+      const exName = snap?.name || meta?.name || 'Deleted or Custom Exercise';
       (sets as SetLog[]).forEach((s, idx) => {
         const w = parseFloat(s.weight) || 0;
         const r = parseInt(s.reps, 10) || 0;
         if (w > 500 || r > 100) {
-          extremeSets.push(`${exName} Set ${idx + 1}: ${s.weight}kg × ${s.reps} reps`);
+          extremeSets.push(`${exName} Set ${idx + 1}: ${formatWeight(w, unitSystem)} × ${s.reps} reps`);
         }
       });
     });
@@ -547,7 +584,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       const textLines = extremeSets.map((e) => `• ${e}`).join('\n');
       const proceed = await confirm({
         title: 'Abnormal Tracking Warning',
-        message: `Abnormally high parameters detected:\n${textLines}\n\nLifts exceeding 500kg or 100 reps are unusual. Proceed only if these are genuine, intentional data edits and NOT typos.`,
+        message: `Abnormally high parameters detected:\n${textLines}\n\nLifts exceeding ${formatWeight(500, unitSystem)} or 100 reps are unusual. Proceed only if these are genuine, intentional data edits and NOT typos.`,
         isDanger: true,
       });
       if (!proceed) return;
@@ -558,6 +595,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
     setEditingLogId(null);
     setEditSessionState(null);
+    setEditWeightInputs({});
     setEditVerified(false);
   };
 
@@ -598,10 +636,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       {activeView === 'exercises' ? (
         <HistoryExercisesView
           index={index}
-          workoutMap={workoutMap}
+          workoutMap={routineMap}
           prEvents={prEvents || []}
           loading={Boolean(loading)}
           todayStr={effectiveTodayStr}
+          unitSystem={unitSystem}
+          distanceUnit={distanceUnit}
           exerciseSearch={exerciseSearch}
           onExerciseSearchChange={setExerciseSearch}
           muscleFilter={muscleFilter}
@@ -792,7 +832,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                           volumeTrendText = roundedVPct > 0 ? `+${roundedVPct}% vs prev month` : `${roundedVPct}% vs prev month`;
                           volumeTrendDir = roundedVPct > 0 ? 'positive' : roundedVPct < 0 ? 'negative' : 'neutral';
                         } else if (prevReport || hasEarlierHistory) {
-                          volumeTrendText = currentVolume > 0 ? `+${Math.round(currentVolume)}kg (0 prev)` : 'Equal vs prev month';
+                          volumeTrendText = currentVolume > 0 ? `+${formatCompactTonnage(currentVolume, unitSystem, true)} (0 prev)` : 'Equal vs prev month';
                           volumeTrendDir = currentVolume > 0 ? 'positive' : 'neutral';
                         }
 
@@ -872,8 +912,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                               />
                               <StatCard
                                 label="Window Volume"
-                                value={currentVolume}
-                                unit="kg"
+                                value={convertWeightForDisplay(currentVolume, unitSystem)}
+                                unit={unitLabel}
                                 formatValue={formatCompactWeight}
                                 accent="zinc"
                                 trend={volumeTrendText}
@@ -980,7 +1020,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                     (Object.entries(selectedReport.peakLifts) as [string, { exerciseName: string; weight: number }][]).map(([exId, lift]) => (
                                       <div key={exId} className={cn("flex justify-between items-center gap-3 p-2 border text-xs text-zinc-300", RADIUS.button, SURFACE.subtle, BORDER.standard)}>
                                         <span className="min-w-0 flex-1 break-words font-medium">{lift.exerciseName}</span>
-                                        <Badge label={`${lift.weight}kg`} color="orange" variant="subtle" className="shrink-0" />
+                                        <Badge label={formatWeight(lift.weight, unitSystem)} color="orange" variant="subtle" className="shrink-0" />
                                       </div>
                                     ))
                                   )}
@@ -1022,8 +1062,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     <div>
                       <span className={cn(TYPOGRAPHY.micro, "text-zinc-400 block")}>Volume</span>
                       <span className="font-mono text-sm sm:text-base font-bold text-emerald-400">
-                        {formatCompactWeight(latestMonthlySummary.totalVolume)}
-                        <span className="text-xs font-normal text-zinc-400 ml-0.5">kg</span>
+                        {formatCompactTonnage(latestMonthlySummary.totalVolume, unitSystem)}
+                        <span className="text-xs font-normal text-zinc-400 ml-0.5">{unitLabel}</span>
                       </span>
                     </div>
                     <div>
@@ -1088,8 +1128,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 <div>
                   <span className={cn(TYPOGRAPHY.micro, "text-zinc-400 block")}>Lifetime Volume</span>
                   <span className="font-mono text-sm sm:text-base font-bold text-emerald-400">
-                    {formatCompactWeight(lifetimeStats.totalVolume)}
-                    <span className="text-xs font-normal text-zinc-400 ml-0.5">kg</span>
+                    {formatCompactTonnage(lifetimeStats.totalVolume, unitSystem)}
+                    <span className="text-xs font-normal text-zinc-400 ml-0.5">{unitLabel}</span>
                   </span>
                 </div>
               </div>
@@ -1130,7 +1170,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             ) : (
               <div className="space-y-3">
                 {visibleSessions.map((session, sIdx) => {
-                  const workout = workoutMap.get(session.workoutId);
+                  const rId = session.routineId || (session as { workoutId?: string }).workoutId || '';
+                  const workout = routineMap?.get(rId) ?? workoutMap?.get(rId);
+                  const snapName = session.routineSnapshot?.name?.trim();
+                  const routineName =
+                    snapName && snapName !== 'Archived / Removed Routine'
+                      ? snapName
+                      : (workout?.name || 'Custom Protocol');
+                  const routineType = session.routineSnapshot?.type || workout?.type;
                   const sessionComplete = isCompletedSession(session);
                   const completedSets = getCompletedSets(session);
                   const allLoggedSetRows = Object.values(session.sets || {}).reduce<number>(
@@ -1138,9 +1185,20 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     0
                   );
                   const totalSets = completedSets.length;
-                  const vol = calculateSetsVolume(completedSets);
+                  const vol = Object.entries(session.sets || {}).reduce((acc, [exKey, rows]) => {
+                    const rowArr = Array.isArray(rows) ? (rows as SetLog[]) : [];
+                    const workingDone = rowArr.filter((s) => s.done && s.setType !== 'warmup');
+                    if (workingDone.length === 0) return acc;
+                    const snap = session.exerciseSnapshots?.[exKey];
+                    const defId = snap?.exerciseDefinitionId || exKey;
+                    const loadMode =
+                      snap?.loadMode ??
+                      index.exerciseMetaById.get(defId)?.resolvedLoadMode ??
+                      'external';
+                    return acc + calculateSetsVolume(workingDone, loadMode);
+                  }, 0);
                   const color =
-                    (workout?.type && getAccentColor(workout.type as WorkoutType)) ||
+                    (routineType && getAccentColor(routineType as WorkoutType)) ||
                     getAccentColor('zinc') ||
                     SEMANTIC_COLORS.zinc;
                   const isExpanded = expandedDate === session.id;
@@ -1187,7 +1245,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                               )}
                             </div>
                             <h3 className={cn(TYPOGRAPHY.titleSubsection, "text-white break-words")}>
-                              {workout?.name || 'Custom Protocol'}
+                              {routineName}
                             </h3>
                             <div className={cn(TYPOGRAPHY.metadata, "flex flex-wrap items-center gap-x-2.5 gap-y-1 text-zinc-400 normal-case tabular-nums")}>
                               <div className="flex items-center gap-1">
@@ -1206,7 +1264,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                   <div>
                                     {sessionComplete ? 'Volume:' : 'Recorded Vol (Partial):'}{' '}
                                     <span className={cn("font-bold", sessionComplete ? "text-emerald-400" : "text-amber-400")}>
-                                      {vol.toLocaleString()}kg
+                                      {Math.round(convertWeightForDisplay(vol, unitSystem)).toLocaleString()}{unitLabel}
                                     </span>
                                   </div>
                                 </>
@@ -1240,8 +1298,16 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                             size="icon"
                             icon={<Edit2 size={14} />}
                             onClick={() => {
+                              const draft = JSON.parse(JSON.stringify(session)) as SessionLog;
+                              const nextInputs: Record<string, string> = {};
+                              Object.entries(draft.sets || {}).forEach(([k, rows]) => {
+                                (rows as SetLog[]).forEach((row, idx) => {
+                                  nextInputs[`${k}_${idx}`] = formatStoredWeightStringForInput(row.weight, unitSystem);
+                                });
+                              });
                               setEditingLogId(session.id);
-                              setEditSessionState(JSON.parse(JSON.stringify(session)));
+                              setEditSessionState(draft);
+                              setEditWeightInputs(nextInputs);
                               setEditVerified(false);
                               setExpandedDate(session.id);
                             }}
@@ -1317,8 +1383,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
                                 <div className="space-y-6">
                                   {Object.entries(editSessionState.sets).map(([exId, sets]) => {
-                                    const meta = index.exerciseMetaById.get(exId);
-                                    const exName = meta?.name || 'Deleted or Custom Exercise';
+                                    const snap = editSessionState.exerciseSnapshots?.[exId];
+                                    const performedDefId = snap?.exerciseDefinitionId || exId;
+                                    const meta = index.exerciseMetaById.get(performedDefId);
+                                    const exName = snap?.name || meta?.name || 'Deleted or Custom Exercise';
                                     return (
                                       <div
                                         key={exId}
@@ -1329,16 +1397,21 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                           RADIUS.card
                                         )}
                                       >
-                                        <div className="flex items-center gap-2">
+                                        <div className="flex items-center gap-2 flex-wrap">
                                           <span className="w-2 h-2 rounded-full bg-orange-500" />
                                           <h5 className={cn(TYPOGRAPHY.titleSubsection, "text-xs sm:text-sm text-white")}>
                                             {exName}
                                           </h5>
+                                          {snap?.isSubstitution && snap.substitutedFromName && (
+                                            <span className={cn(TYPOGRAPHY.micro, "text-zinc-400")}>
+                                              Swapped from {snap.substitutedFromName}
+                                            </span>
+                                          )}
                                         </div>
 
                                         <div className={cn("grid grid-cols-[20px_minmax(0,1fr)_minmax(0,1fr)_44px] gap-1.5 sm:grid-cols-[36px_1fr_1fr_44px] sm:gap-2.5 items-center", TYPOGRAPHY.eyebrow, "text-zinc-400")}>
                                           <span className="text-center font-bold">Set</span>
-                                          <span className="text-center font-bold">Weight (KG)</span>
+                                          <span className="text-center font-bold">Weight ({unitLabel.toUpperCase()})</span>
                                           <span className="text-center font-bold">Reps</span>
                                           <span className="text-center font-bold">Del</span>
                                         </div>
@@ -1348,6 +1421,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                             const isExtremeW = (parseFloat(s.weight) || 0) > 500;
                                             const isExtremeR = (parseInt(s.reps, 10) || 0) > 100;
                                             const isSetExtreme = isExtremeW || isExtremeR;
+                                            const weightInputKey = `${exId}_${idx}`;
+                                            const weightInputValue =
+                                              editWeightInputs[weightInputKey] ??
+                                              formatStoredWeightStringForInput(s.weight, unitSystem);
 
                                             return (
                                               <div
@@ -1363,15 +1440,20 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                                     variant="standard"
                                                     size="md"
                                                     placeholder="0"
-                                                    value={s.weight}
+                                                    value={weightInputValue}
                                                     onChange={(e) => {
                                                       const val = e.target.value;
-                                                      if (val.length > 6) return;
+                                                      if (val.length > 7) return;
+                                                      setEditWeightInputs((prev) => ({
+                                                        ...prev,
+                                                        [weightInputKey]: val,
+                                                      }));
+                                                      const canonicalKg = parseWeightInputToCanonicalString(val, unitSystem);
                                                       setEditSessionState((prev) => {
                                                         if (!prev) return null;
                                                         const newSets = { ...prev.sets };
                                                         newSets[exId] = (newSets[exId] as SetLog[]).map((curS, curI) =>
-                                                          curI === idx ? { ...curS, weight: val } : curS
+                                                          curI === idx ? { ...curS, weight: canonicalKg } : curS
                                                         );
                                                         return { ...prev, sets: newSets };
                                                       });
@@ -1413,13 +1495,24 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                                       size="icon"
                                                       icon={<X size={14} />}
                                                       onClick={() => {
+                                                        const updatedSets = (editSessionState.sets[exId] as SetLog[]).filter(
+                                                          (_, curI) => curI !== idx
+                                                        );
                                                         setEditSessionState((prev) => {
                                                           if (!prev) return null;
                                                           const newSets = { ...prev.sets };
-                                                          newSets[exId] = (newSets[exId] as SetLog[]).filter(
-                                                            (_, curI) => curI !== idx
-                                                          );
+                                                          newSets[exId] = updatedSets;
                                                           return { ...prev, sets: newSets };
+                                                        });
+                                                        setEditWeightInputs((prev) => {
+                                                          const next = { ...prev };
+                                                          Object.keys(next).forEach((k) => {
+                                                            if (k.startsWith(`${exId}_`)) delete next[k];
+                                                          });
+                                                          updatedSets.forEach((row, newIdx) => {
+                                                            next[`${exId}_${newIdx}`] = formatStoredWeightStringForInput(row.weight, unitSystem);
+                                                          });
+                                                          return next;
                                                         });
                                                       }}
                                                       className="relative after:content-[''] after:absolute after:-inset-0.5 hover:text-red-400"
@@ -1437,7 +1530,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                                       TYPOGRAPHY.micro
                                                     )}
                                                   >
-                                                    ⚠️ Unusual volume bounds: {isExtremeW ? 'Weight exceeds 500kg.' : ''}{' '}
+                                                    ⚠️ Unusual volume bounds: {isExtremeW ? `Weight exceeds ${formatWeight(500, unitSystem)}.` : ''}{' '}
                                                     {isExtremeR ? 'Reps exceed 100.' : ''} Check typographical mistakes.
                                                   </div>
                                                 )}
@@ -1452,15 +1545,21 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                           fullWidth
                                           icon={<Plus size={13} />}
                                           onClick={() => {
+                                            const currentRows = (editSessionState.sets[exId] as SetLog[]) || [];
+                                            const nextIndex = currentRows.length;
                                             setEditSessionState((prev) => {
                                               if (!prev) return null;
                                               const newSets = { ...prev.sets };
                                               newSets[exId] = [
-                                                ...(newSets[exId] as SetLog[] || []),
+                                                ...currentRows,
                                                 { id: generateId(), weight: '', reps: '', done: true },
                                               ];
                                               return { ...prev, sets: newSets };
                                             });
+                                            setEditWeightInputs((prev) => ({
+                                              ...prev,
+                                              [`${exId}_${nextIndex}`]: '',
+                                            }));
                                           }}
                                           className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0 py-2.5 border-dashed")}
                                         >
@@ -1503,6 +1602,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                     onClick={() => {
                                       setEditingLogId(null);
                                       setEditSessionState(null);
+                                      setEditWeightInputs({});
                                       setEditVerified(false);
                                     }}
                                   >
@@ -1541,9 +1641,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                   {Object.entries(session.sets || {}).map(([exId, rawSets]) => {
                                     const allSets = Array.isArray(rawSets) ? (rawSets as SetLog[]) : [];
                                     const doneSets = allSets.filter((s) => s.done);
-                                    const meta = index.exerciseMetaById.get(exId);
-                                    const normId = meta?.id || exId;
-                                    const exerciseName = meta?.name || 'Deleted or Custom Exercise';
+                                    const snap = session.exerciseSnapshots?.[exId];
+                                    const performedDefId = snap?.exerciseDefinitionId || exId;
+                                    const meta = index.exerciseMetaById.get(performedDefId);
+                                    const normId = meta?.id || performedDefId;
+                                    const exerciseName = snap?.name || meta?.name || 'Deleted or Custom Exercise';
+                                    const trackingMode = snap?.trackingMode ?? meta?.trackingMode;
 
                                     const exKey = `${session.date}_${exId}`;
                                     const sessionExKey = `${session.id}_${exId}`;
@@ -1567,7 +1670,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                     }
 
                                     const exColor =
-                                      (workout?.type && getAccentColor(workout.type as WorkoutType)) ||
+                                      (routineType && getAccentColor(routineType as WorkoutType)) ||
                                       getAccentColor('zinc') ||
                                       SEMANTIC_COLORS.zinc;
                                     const hasCompletedHistory = index.exerciseIndex.has(normId);
@@ -1595,7 +1698,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                           )}
                                         >
                                           <div className="space-y-1 min-w-0">
-                                            <div className="flex items-center gap-2">
+                                            <div className="flex flex-wrap items-center gap-2">
                                               <span
                                                 className="w-1.5 h-1.5 rounded-full shrink-0"
                                                 style={{ backgroundColor: exColor }}
@@ -1603,6 +1706,11 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                               <h4 className="font-bold text-zinc-200 text-sm tracking-wide break-words">
                                                 {exerciseName}
                                               </h4>
+                                              {snap?.isSubstitution && snap.substitutedFromName && (
+                                                <span className={cn(TYPOGRAPHY.micro, "text-zinc-400")}>
+                                                  Swapped from {snap.substitutedFromName}
+                                                </span>
+                                              )}
                                             </div>
                                             <div className={cn("flex flex-wrap items-center gap-2", TYPOGRAPHY.label, "text-zinc-400 tabular-nums")}>
                                               <span>
@@ -1623,7 +1731,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                           <div className="flex items-center gap-4 self-start sm:self-auto shrink-0">
                                             {currentMaxWeight > 0 ? (
                                               <div className={cn("px-2.5 py-1 border text-zinc-300 tabular-nums", SURFACE.recessed, BORDER.standard, RADIUS.button, TYPOGRAPHY.metadata)}>
-                                                Peak Today: <span className="text-white font-bold">{currentMaxWeight}kg</span>
+                                                Peak Today: <span className="text-white font-bold">{formatWeight(currentMaxWeight, unitSystem)}</span>
                                               </div>
                                             ) : currentMaxReps > 0 ? (
                                               <div className={cn("px-2.5 py-1 border text-zinc-300 tabular-nums", SURFACE.recessed, BORDER.standard, RADIUS.button, TYPOGRAPHY.metadata)}>
@@ -1683,13 +1791,18 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                               ) : (
                                                 <div className="space-y-1.5">
                                                   {allSets.map((s, setIdx) => {
-                                                    const hasWeight = Boolean(s.weight && String(s.weight).trim() !== '' && Number(s.weight) > 0);
+                                                    const weightNum = parseStrictWeight(s.weight, 0.0001, 5000);
                                                     const hasReps = Boolean(s.reps && String(s.reps).trim() !== '');
-                                                    const perfText = hasWeight
-                                                      ? `${s.weight}kg × ${hasReps ? `${s.reps} reps` : '—'}`
-                                                      : hasReps
-                                                      ? `${s.reps} reps`
-                                                      : '—';
+                                                    const perfText =
+                                                      trackingMode === 'duration' && typeof s.durationSeconds === 'number'
+                                                        ? formatDurationSeconds(s.durationSeconds)
+                                                        : trackingMode === 'distance' && typeof s.distanceMeters === 'number'
+                                                        ? formatDistance(s.distanceMeters, distanceUnit)
+                                                        : weightNum !== null
+                                                        ? `${formatWeight(weightNum, unitSystem)} × ${hasReps ? `${s.reps} reps` : '—'}`
+                                                        : hasReps
+                                                        ? `${s.reps} reps`
+                                                        : '—';
 
                                                     return (
                                                       <div
@@ -1702,13 +1815,22 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                                             : cn(SURFACE.recessed, BORDER.subtle, "text-zinc-400")
                                                         )}
                                                       >
-                                                        <div className="flex items-center gap-2.5 min-w-0">
+                                                        <div className="flex flex-wrap items-center gap-2 min-w-0">
                                                           <span className="text-zinc-400 font-bold">
                                                             Set {setIdx + 1}
                                                           </span>
                                                           <span className={cn("font-bold", s.done ? "text-white" : "text-zinc-400")}>
                                                             {perfText}
                                                           </span>
+                                                          {s.setType && s.setType !== 'working' && (
+                                                            <Badge label={s.setType} color="zinc" variant="outline" size="sm" dot={false} />
+                                                          )}
+                                                          {typeof s.rpe === 'number' && (
+                                                            <span className="text-zinc-400">RPE {s.rpe}</span>
+                                                          )}
+                                                          {typeof s.rir === 'number' && (
+                                                            <span className="text-zinc-400">RIR {s.rir}</span>
+                                                          )}
                                                         </div>
 
                                                         {s.done ? (

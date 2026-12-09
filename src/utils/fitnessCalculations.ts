@@ -1,17 +1,36 @@
 import { format, differenceInCalendarDays, parseISO, subDays, isValid } from 'date-fns';
-import { 
-  SessionLog, 
-  SetLog, 
-  Workout, 
+import {
+  SessionLog,
+  SetLog,
+  SetPrescription,
+  SetType,
   ExerciseDefinition,
   ExerciseLoadMode,
+  ExerciseTrackingMode,
+  ExerciseLaterality,
+  EquipmentCategory,
+  MuscleGroup,
   MovementPattern,
-  WorkoutExercise, 
-  CardioFinisher, 
+  Routine,
+  RoutineExercise,
+  TrainingProgram,
+  ProgramSchedule,
+  ScheduleSlot,
+  WeeklyScheduleSlot,
+  WeekdayIndex,
+  CardioFinisher,
   WorkoutType,
   AppState,
-  WeightLogEntry
+  WeightLogEntry,
+  RoutineSnapshot,
+  ExerciseSnapshot,
+  LegacyWorkout
 } from '../types/fitness';
+import {
+  DEFAULT_USER_PREFERENCES,
+  parseDurationToSeconds,
+  sanitizeUserPreferences,
+} from './unitConversion';
 
 export const CYCLE_LENGTH = 8;
 
@@ -144,7 +163,14 @@ export interface RawSetLog {
   reps?: string | number;
   done?: boolean;
   completed?: boolean;
+  setType?: SetType | string;
+  type?: SetType | string;
   rpe?: string | number;
+  rir?: string | number;
+  durationSeconds?: string | number;
+  distanceMeters?: string | number;
+  tempo?: string;
+  note?: string;
   notes?: string;
   targetReps?: string | number;
   targetWeight?: string | number;
@@ -154,20 +180,81 @@ export interface RawSetLog {
 
 export interface RawSessionLogInput {
   id: string;
+  routineId?: string;
   workoutId?: string;
+  programId?: string;
   date?: string;
   sets?: Record<string, RawSetLog[] | undefined>;
+  routineSnapshot?: Partial<RoutineSnapshot>;
+  exerciseSnapshots?: Record<string, Partial<ExerciseSnapshot>>;
   complete?: boolean;
   durationMinutes?: number | string;
   duration?: number | string;
+  migrationWarnings?: string[];
   updatedAt?: number;
 }
+
+export const VALID_SET_TYPES: ReadonlySet<SetType> = new Set([
+  'warmup',
+  'working',
+  'drop',
+  'failure',
+  'amrap',
+]);
+
+export const VALID_TRACKING_MODES: ReadonlySet<ExerciseTrackingMode> = new Set([
+  'weight_reps',
+  'reps_only',
+  'duration',
+  'distance',
+]);
+
+export const VALID_LATERALITY_VALUES: ReadonlySet<ExerciseLaterality> = new Set([
+  'bilateral',
+  'unilateral',
+  'alternating',
+  'not_applicable',
+]);
+
+export const VALID_EQUIPMENT_CATEGORIES: ReadonlySet<EquipmentCategory> = new Set([
+  'barbell',
+  'dumbbell',
+  'cable',
+  'machine',
+  'kettlebell',
+  'bodyweight',
+  'band',
+  'smith_machine',
+  'trap_bar',
+  'ez_bar',
+  'plate',
+  'cardio_machine',
+  'other',
+]);
+
+export const VALID_MUSCLE_GROUPS: ReadonlySet<MuscleGroup> = new Set([
+  'chest',
+  'front_delts',
+  'side_delts',
+  'rear_delts',
+  'lats',
+  'upper_back',
+  'lower_back',
+  'biceps',
+  'triceps',
+  'forearms',
+  'quads',
+  'hamstrings',
+  'glutes',
+  'calves',
+  'core',
+]);
 
 /**
  * Shared strict parser for weight values.
  * - Accepts finite positive numbers or numeric strings representing valid integers/decimals.
  * - Rejects non-numeric characters (e.g. "12abc"), negative values, and extreme out-of-range values.
- * - Default range: min = 0, max = 5000 (kg/lbs)
+ * - Default range: min = 0, max = 5000 (kg)
  */
 export function parseStrictWeight(val: unknown, min: number = 0, max: number = 5000): number | null {
   if (val === null || val === undefined) return null;
@@ -205,6 +292,41 @@ export function parseStrictReps(val: unknown, min: number = 0, max: number = 100
   return null;
 }
 
+export function parseStrictRpe(val: unknown): number | undefined {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return undefined;
+  const num = typeof val === 'number' ? val : Number(String(val).trim());
+  if (!Number.isFinite(num) || num < 1 || num > 10) return undefined;
+  return Math.round(num * 2) / 2;
+}
+
+export function parseStrictRir(val: unknown): number | undefined {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return undefined;
+  const num = typeof val === 'number' ? val : Number(String(val).trim());
+  if (!Number.isFinite(num) || num < 0 || num > 10) return undefined;
+  return Math.round(num * 2) / 2;
+}
+
+export function parseStrictDurationSeconds(val: unknown): number | undefined {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return undefined;
+  const num = typeof val === 'number' ? val : Number(String(val).trim());
+  if (!Number.isFinite(num) || num < 0 || num > 86400) return undefined;
+  return Math.round(num);
+}
+
+export function parseStrictDistanceMeters(val: unknown): number | undefined {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return undefined;
+  const num = typeof val === 'number' ? val : Number(String(val).trim());
+  if (!Number.isFinite(num) || num < 0 || num > 1_000_000) return undefined;
+  return Math.round(num * 100) / 100;
+}
+
+export function sanitizeSetType(raw: unknown, isWarmupFlag?: unknown): SetType | undefined {
+  if (isWarmupFlag === true) return 'warmup';
+  if (typeof raw !== 'string') return undefined;
+  const normalized = raw.trim().toLowerCase() as SetType;
+  return VALID_SET_TYPES.has(normalized) ? normalized : undefined;
+}
+
 /**
  * Pure helper to sanitize a single SetLog ensuring valid types and defaults.
  * Guaranteed 100% deterministic: NEVER generates random IDs under any circumstances.
@@ -221,39 +343,220 @@ export function sanitizeSetLog(set: RawSetLog | null | undefined, fallbackId: st
   const repsStr = parsedR !== null ? String(set?.reps).trim() : '';
   const done = parseStrictBoolean(set?.done ?? set?.completed);
 
+  const setType = sanitizeSetType(set?.setType ?? set?.type, set?.isWarmup ?? set?.warmup);
+  const rpe = parseStrictRpe(set?.rpe);
+  const rir = parseStrictRir(set?.rir);
+  const durationSeconds = parseStrictDurationSeconds(set?.durationSeconds);
+  const distanceMeters = parseStrictDistanceMeters(set?.distanceMeters);
+  const tempo = typeof set?.tempo === 'string' && set.tempo.trim() ? set.tempo.trim().slice(0, 32) : undefined;
+  const rawNote = typeof set?.note === 'string' ? set.note : (typeof set?.notes === 'string' ? set.notes : '');
+  const note = rawNote.trim() ? rawNote.trim().slice(0, 240) : undefined;
+
   return {
     id,
     weight: weightStr,
     reps: repsStr,
-    done
+    done,
+    ...(setType ? { setType } : {}),
+    ...(rpe !== undefined ? { rpe } : {}),
+    ...(rir !== undefined ? { rir } : {}),
+    ...(durationSeconds !== undefined ? { durationSeconds } : {}),
+    ...(distanceMeters !== undefined ? { distanceMeters } : {}),
+    ...(tempo ? { tempo } : {}),
+    ...(note ? { note } : {}),
+  };
+}
+
+export function sanitizeSetPrescription(
+  raw: any,
+  order: number,
+  fallbackId: string = `sp_${order}`
+): SetPrescription {
+  const id = (typeof raw?.id === 'string' && raw.id.trim().length > 0)
+    ? raw.id.trim()
+    : fallbackId;
+  const type = sanitizeSetType(raw?.type ?? raw?.setType) ?? 'working';
+  const targetReps = typeof raw?.targetReps === 'string' && raw.targetReps.trim()
+    ? raw.targetReps.trim().slice(0, 32)
+    : undefined;
+  const parsedWeight = parseStrictWeight(raw?.targetWeightKg, 0, 5000);
+  const targetRpe = parseStrictRpe(raw?.targetRpe);
+  const targetRir = parseStrictRir(raw?.targetRir);
+  const restSeconds = parseDurationToSeconds(raw?.restSeconds);
+  const tempo = typeof raw?.tempo === 'string' && raw.tempo.trim() ? raw.tempo.trim().slice(0, 32) : undefined;
+
+  return {
+    id,
+    order: Number.isInteger(raw?.order) && raw.order >= 0 ? raw.order : order,
+    type,
+    ...(targetReps !== undefined ? { targetReps } : {}),
+    ...(parsedWeight !== null ? { targetWeightKg: parsedWeight } : {}),
+    ...(targetRpe !== undefined ? { targetRpe } : {}),
+    ...(targetRir !== undefined ? { targetRir } : {}),
+    ...(restSeconds !== undefined ? { restSeconds } : {}),
+    ...(tempo !== undefined ? { tempo } : {}),
+  };
+}
+
+export function normalizeLegacyEquipmentToCategories(raw: unknown, existingCustom?: string): {
+  equipment: EquipmentCategory[];
+  customEquipment?: string;
+} {
+  const categories = new Set<EquipmentCategory>();
+  const customParts: string[] = [];
+
+  if (typeof existingCustom === 'string' && existingCustom.trim()) {
+    customParts.push(existingCustom.trim());
+  }
+
+  const processToken = (token: string) => {
+    const trimmed = token.trim();
+    if (!trimmed) return;
+    const lower = trimmed.toLowerCase().replace(/[\s-]+/g, '_');
+
+    if (VALID_EQUIPMENT_CATEGORIES.has(lower as EquipmentCategory)) {
+      categories.add(lower as EquipmentCategory);
+      return;
+    }
+
+    if (/\b(barbell|bb)\b/i.test(trimmed)) categories.add('barbell');
+    else if (/\b(dumbbell|dumbbells|db)\b/i.test(trimmed)) categories.add('dumbbell');
+    else if (/\bcable\b/i.test(trimmed)) categories.add('cable');
+    else if (/\bsmith\b/i.test(trimmed)) categories.add('smith_machine');
+    else if (/\btrap\b/i.test(trimmed)) categories.add('trap_bar');
+    else if (/\bez[- ]?bar\b/i.test(trimmed)) categories.add('ez_bar');
+    else if (/\bmachine\b/i.test(trimmed)) categories.add('machine');
+    else if (/\b(kettlebell|kb)\b/i.test(trimmed)) categories.add('kettlebell');
+    else if (/\b(bodyweight|body[- ]?weight|calisthenic)\b/i.test(trimmed)) categories.add('bodyweight');
+    else if (/\bbands?\b/i.test(trimmed)) categories.add('band');
+    else if (/\bplates?\b/i.test(trimmed)) categories.add('plate');
+    else if (/\b(treadmill|bike|erg|rower|elliptical|cardio)\b/i.test(trimmed)) categories.add('cardio_machine');
+    else {
+      categories.add('other');
+      customParts.push(trimmed);
+    }
+  };
+
+  if (Array.isArray(raw)) {
+    raw.forEach((item) => {
+      if (typeof item === 'string') processToken(item);
+    });
+  } else if (typeof raw === 'string' && raw.trim()) {
+    raw.split(/[,/|]/).forEach(processToken);
+  }
+
+  const customEquipment = customParts.length > 0 ? Array.from(new Set(customParts)).join(', ') : undefined;
+  return {
+    equipment: Array.from(categories),
+    ...(customEquipment ? { customEquipment } : {}),
+  };
+}
+
+export function sanitizeMuscleGroupList(raw: unknown, exclude?: ReadonlySet<MuscleGroup>): MuscleGroup[] {
+  if (!Array.isArray(raw)) return [];
+  const result: MuscleGroup[] = [];
+  const seen = new Set<MuscleGroup>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const normalized = item.trim().toLowerCase() as MuscleGroup;
+    if (VALID_MUSCLE_GROUPS.has(normalized) && !seen.has(normalized) && !exclude?.has(normalized)) {
+      seen.add(normalized);
+      result.push(normalized);
+    }
+  }
+  return result;
+}
+
+export function sanitizeExerciseSnapshot(
+  raw: any,
+  fallbackRoutineExerciseId: string
+): ExerciseSnapshot {
+  const routineExerciseId = (typeof raw?.routineExerciseId === 'string' && raw.routineExerciseId.trim())
+    ? raw.routineExerciseId.trim()
+    : fallbackRoutineExerciseId;
+  const exerciseDefinitionId = (typeof raw?.exerciseDefinitionId === 'string' && raw.exerciseDefinitionId.trim())
+    ? raw.exerciseDefinitionId.trim()
+    : 'unknown';
+  const plannedExerciseDefinitionId = (typeof raw?.plannedExerciseDefinitionId === 'string' && raw.plannedExerciseDefinitionId.trim())
+    ? raw.plannedExerciseDefinitionId.trim()
+    : undefined;
+
+  const primaryMuscles = sanitizeMuscleGroupList(raw?.primaryMuscles);
+  const primarySet = new Set<MuscleGroup>(primaryMuscles);
+  const secondaryMuscles = sanitizeMuscleGroupList(raw?.secondaryMuscles, primarySet);
+  const { equipment, customEquipment } = normalizeLegacyEquipmentToCategories(raw?.equipment, raw?.customEquipment);
+
+  const rawLoadMode = typeof raw?.loadMode === 'string' ? raw.loadMode.trim() : '';
+  const loadMode = VALID_LOAD_MODES.has(rawLoadMode as ExerciseLoadMode) ? (rawLoadMode as ExerciseLoadMode) : undefined;
+  const rawPattern = typeof raw?.movementPattern === 'string' ? raw.movementPattern.trim() : '';
+  const movementPattern = VALID_MOVEMENT_PATTERNS.has(rawPattern as MovementPattern) ? (rawPattern as MovementPattern) : undefined;
+  const rawTracking = typeof raw?.trackingMode === 'string' ? raw.trackingMode.trim() : '';
+  const trackingMode = VALID_TRACKING_MODES.has(rawTracking as ExerciseTrackingMode) ? (rawTracking as ExerciseTrackingMode) : undefined;
+  const rawLat = typeof raw?.laterality === 'string' ? raw.laterality.trim() : '';
+  const laterality = VALID_LATERALITY_VALUES.has(rawLat as ExerciseLaterality) ? (rawLat as ExerciseLaterality) : undefined;
+
+  return {
+    routineExerciseId,
+    exerciseDefinitionId,
+    ...(plannedExerciseDefinitionId ? { plannedExerciseDefinitionId } : {}),
+    ...(raw?.isSubstitution === true ? { isSubstitution: true } : {}),
+    name: (typeof raw?.name === 'string' && raw.name.trim()) ? raw.name.trim() : 'Unknown Exercise',
+    primaryMuscles,
+    secondaryMuscles,
+    equipment,
+    ...(customEquipment ? { customEquipment } : {}),
+    ...(movementPattern ? { movementPattern } : {}),
+    ...(loadMode ? { loadMode } : {}),
+    ...(trackingMode ? { trackingMode } : {}),
+    ...(laterality ? { laterality } : {}),
+    ...(typeof raw?.target === 'string' && raw.target.trim() ? { target: raw.target.trim() } : {}),
+    ...(raw?.metadataIncomplete === true ? { metadataIncomplete: true } : {}),
   };
 }
 
 /**
- * Hardens and sanitizes a complete SessionLog according to the GainLog data contract.
- * Generates deterministic fallback set IDs based on exercise ID + set position.
- * Guaranteed 100% idempotent: sanitizeSessionLog(log) is byte-equivalent across multiple passes.
- * Strict parsing:
- * - true boolean -> true
- * - false boolean -> false
- * - legacy boolean -> normalized
- * - non-boolean / invalid -> false
- * - missing or invalid date -> preserved as empty/invalid string, never silently defaulting to today's date.
+ * Hardens and sanitizes a complete SessionLog according to the GainLog schema v3 data contract.
+ * Guaranteed 100% idempotent.
  */
 export function sanitizeSessionLog(rawLog: RawSessionLogInput): SessionLog {
   const rawId = String(rawLog?.id || '').trim();
-  const rawWorkoutId = String(rawLog?.workoutId || '').trim();
+  const rawRoutineId = String(rawLog?.routineId || rawLog?.workoutId || '').trim();
+  const rawProgramId = typeof rawLog?.programId === 'string' && rawLog.programId.trim()
+    ? rawLog.programId.trim()
+    : undefined;
 
-  // Validate date format and real calendar validity strictly: YYYY-MM-DD
   const rawDateStr = typeof rawLog?.date === 'string' ? rawLog.date.trim() : '';
   const validDate = isValidCalendarDate(rawDateStr) ? rawDateStr : '';
 
   const sanitizedSets: Record<string, SetLog[]> = {};
-
   if (rawLog?.sets && typeof rawLog.sets === 'object') {
-    Object.entries(rawLog.sets).forEach(([exDefId, setsList]) => {
+    Object.entries(rawLog.sets).forEach(([assignmentOrDefKey, setsList]) => {
       if (Array.isArray(setsList)) {
-        sanitizedSets[exDefId] = setsList.map((s, idx) => sanitizeSetLog(s, `${exDefId}_set_${idx}`));
+        sanitizedSets[assignmentOrDefKey] = setsList.map((s, idx) =>
+          sanitizeSetLog(s, `${assignmentOrDefKey}_set_${idx}`)
+        );
+      }
+    });
+  }
+
+  const rawRoutineSnapshot = rawLog?.routineSnapshot;
+  const rawType = String(rawRoutineSnapshot?.type || '').toLowerCase();
+  const routineType: WorkoutType = VALID_WORKOUT_TYPES.has(rawType as WorkoutType) ? (rawType as WorkoutType) : 'custom';
+  const routineSnapshot: RoutineSnapshot = {
+    name: (typeof rawRoutineSnapshot?.name === 'string' && rawRoutineSnapshot.name.trim())
+      ? rawRoutineSnapshot.name.trim()
+      : 'Workout',
+    type: routineType,
+    ...(typeof rawRoutineSnapshot?.badge === 'string' && rawRoutineSnapshot.badge.trim()
+      ? { badge: rawRoutineSnapshot.badge.trim() }
+      : {}),
+  };
+
+  const exerciseSnapshots: Record<string, ExerciseSnapshot> = {};
+  if (rawLog?.exerciseSnapshots && typeof rawLog.exerciseSnapshots === 'object') {
+    Object.entries(rawLog.exerciseSnapshots).forEach(([key, snap]) => {
+      if (snap && typeof snap === 'object') {
+        exerciseSnapshots[key] = sanitizeExerciseSnapshot(snap, key);
       }
     });
   }
@@ -261,7 +564,6 @@ export function sanitizeSessionLog(rawLog: RawSessionLogInput): SessionLog {
   const rawDuration = rawLog?.durationMinutes !== undefined ? rawLog.durationMinutes : rawLog?.duration;
   const durationMin = Number(rawDuration);
 
-  // Strict boolean completion parsing
   let isComplete = false;
   if (typeof rawLog?.complete === 'boolean') {
     isComplete = rawLog.complete;
@@ -271,29 +573,34 @@ export function sanitizeSessionLog(rawLog: RawSessionLogInput): SessionLog {
     } else if (typeof (rawLog as any)?.isComplete === 'boolean') {
       isComplete = (rawLog as any).isComplete;
     } else {
-      // If completion flag is omitted in legacy session log, infer true if there are completed sets
       const hasAnyDoneSet = Object.values(sanitizedSets).some(sets =>
         Array.isArray(sets) && sets.some(s => s && s.done)
       );
       isComplete = hasAnyDoneSet;
     }
   } else {
-    // Non-boolean value provided for complete (e.g. "false", 1) -> strictly false
     isComplete = false;
   }
 
-  // Completed sessions strictly require valid id, valid workoutId, and valid calendar date
-  if (isComplete && (!rawId || !rawWorkoutId || !validDate)) {
+  if (isComplete && (!rawId || !rawRoutineId || !validDate)) {
     isComplete = false;
   }
+
+  const migrationWarnings = Array.isArray(rawLog?.migrationWarnings)
+    ? rawLog.migrationWarnings.filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
+    : undefined;
 
   return {
     id: rawId,
-    workoutId: rawWorkoutId,
+    routineId: rawRoutineId,
+    ...(rawProgramId ? { programId: rawProgramId } : {}),
     date: validDate,
     sets: sanitizedSets,
+    routineSnapshot,
+    exerciseSnapshots,
     complete: isComplete,
     durationMinutes: Number.isFinite(durationMin) && durationMin >= 0 ? Math.floor(durationMin) : 0,
+    ...(migrationWarnings && migrationWarnings.length > 0 ? { migrationWarnings } : {}),
     ...(rawLog?.updatedAt !== undefined ? { updatedAt: sanitizeTimestamp(rawLog.updatedAt, 0) } : {})
   };
 }
@@ -319,29 +626,62 @@ const VALID_MOVEMENT_PATTERNS: Set<MovementPattern> = new Set([
 ]);
 
 /**
- * Sanitizes and validates an ExerciseDefinition ensuring non-null types and defaults.
- * Preserves recognized optional loadMode / movementPattern enums while dropping invalid values cleanly.
+ * Sanitizes and validates a schema-v3 ExerciseDefinition ensuring disjoint primary/secondary muscles,
+ * controlled equipment categories, tracking/load/laterality modes, aliases, and non-destructive archival timestamp.
  */
 export function sanitizeExerciseDefinition(raw: any, fallbackId: string = ''): ExerciseDefinition {
   const id = String(raw?.id || fallbackId || '').trim();
   const rawLoadMode = typeof raw?.loadMode === 'string' ? raw.loadMode.trim() : '';
-  const loadMode = VALID_LOAD_MODES.has(rawLoadMode as ExerciseLoadMode)
+  const loadMode: ExerciseLoadMode = VALID_LOAD_MODES.has(rawLoadMode as ExerciseLoadMode)
     ? (rawLoadMode as ExerciseLoadMode)
+    : 'external';
+  const rawTrackingMode = typeof raw?.trackingMode === 'string' ? raw.trackingMode.trim() : '';
+  const trackingMode: ExerciseTrackingMode = VALID_TRACKING_MODES.has(rawTrackingMode as ExerciseTrackingMode)
+    ? (rawTrackingMode as ExerciseTrackingMode)
+    : (loadMode === 'bodyweight' ? 'reps_only' : 'weight_reps');
+  const rawLaterality = typeof raw?.laterality === 'string' ? raw.laterality.trim() : '';
+  const laterality = VALID_LATERALITY_VALUES.has(rawLaterality as ExerciseLaterality)
+    ? (rawLaterality as ExerciseLaterality)
     : undefined;
   const rawPattern = typeof raw?.movementPattern === 'string' ? raw.movementPattern.trim() : '';
   const movementPattern = VALID_MOVEMENT_PATTERNS.has(rawPattern as MovementPattern)
     ? (rawPattern as MovementPattern)
     : undefined;
 
+  const primaryMuscles = sanitizeMuscleGroupList(raw?.primaryMuscles);
+  const primarySet = new Set<MuscleGroup>(primaryMuscles);
+  const secondaryMuscles = sanitizeMuscleGroupList(raw?.secondaryMuscles, primarySet);
+  const { equipment, customEquipment } = normalizeLegacyEquipmentToCategories(raw?.equipment, raw?.customEquipment);
+
+  const aliases: string[] | undefined = Array.isArray(raw?.aliases)
+    ? Array.from(new Set(raw.aliases.map((a: unknown) => String(a ?? '').trim()).filter(Boolean)))
+    : undefined;
+  const tags: string[] = Array.isArray(raw?.tags)
+    ? Array.from(new Set(raw.tags.map((t: unknown) => String(t ?? '').trim()).filter(Boolean)))
+    : [];
+
+  const archivedAt = typeof raw?.archivedAt === 'number' && Number.isFinite(raw.archivedAt) && raw.archivedAt > 0
+    ? Math.floor(raw.archivedAt)
+    : undefined;
+  const createdAt = raw?.createdAt !== undefined ? sanitizeTimestamp(raw.createdAt, 0) : undefined;
+
   return {
     id,
     name: String(raw?.name || '').trim() || 'Exercise',
-    target: String(raw?.target || '').trim() || 'General',
-    equipment: String(raw?.equipment || '').trim(),
-    instructions: String(raw?.instructions || '').trim(),
-    tags: Array.isArray(raw?.tags) ? raw.tags.map(String) : [],
-    ...(loadMode ? { loadMode } : {}),
+    ...(aliases && aliases.length > 0 ? { aliases } : {}),
+    target: String(raw?.target || '').trim(),
+    primaryMuscles,
+    secondaryMuscles,
+    equipment,
+    ...(customEquipment ? { customEquipment } : {}),
     ...(movementPattern ? { movementPattern } : {}),
+    loadMode,
+    trackingMode,
+    ...(laterality ? { laterality } : {}),
+    instructions: String(raw?.instructions || '').trim(),
+    tags,
+    ...(archivedAt !== undefined ? { archivedAt } : {}),
+    ...(createdAt !== undefined ? { createdAt } : {}),
     updatedAt: sanitizeTimestamp(raw?.updatedAt, 0)
   };
 }
@@ -350,13 +690,223 @@ const VALID_WORKOUT_TYPES: Set<WorkoutType> = new Set([
   'push', 'pull', 'hybrid', 'rest', 'date', 'upper', 'lower', 'custom'
 ]);
 
+export function sanitizeRoutineExercise(
+  raw: any,
+  order: number,
+  fallbackId: string = `re_${order}`
+): RoutineExercise {
+  const exerciseDefinitionId = String(raw?.exerciseDefinitionId || raw?.exerciseId || '').trim();
+  const rawId = typeof raw?.id === 'string' ? raw.id.trim() : '';
+  // Guard: never allow RoutineExercise.id to equal exerciseDefinitionId
+  const id = (rawId && rawId !== exerciseDefinitionId) ? rawId : fallbackId;
+
+  const prescribedSets = sanitizeWorkoutSetCount(raw?.prescribedSets ?? raw?.sets, 3);
+  const prescribedReps = String(raw?.prescribedReps ?? raw?.reps ?? '10–12').trim() || '10–12';
+  const restSeconds = parseDurationToSeconds(raw?.restSeconds ?? raw?.rest);
+  const note = String(raw?.note || '').trim();
+  const tags: string[] = Array.isArray(raw?.tags)
+    ? Array.from(new Set(raw.tags.map((t: unknown) => String(t ?? '').trim()).filter(Boolean)))
+    : [];
+
+  const setPrescriptions = Array.isArray(raw?.setPrescriptions)
+    ? raw.setPrescriptions.map((sp: any, idx: number) => sanitizeSetPrescription(sp, idx, `${id}_sp_${idx}`))
+    : undefined;
+
+  const alternativeExerciseDefinitionIds: string[] | undefined = Array.isArray(raw?.alternativeExerciseDefinitionIds)
+    ? Array.from(new Set(
+        raw.alternativeExerciseDefinitionIds
+          .map((altId: unknown) => String(altId ?? '').trim())
+          .filter((altId: string) => altId.length > 0 && altId !== exerciseDefinitionId)
+      ))
+    : undefined;
+
+  const supersetGroupId = typeof raw?.supersetGroupId === 'string' && raw.supersetGroupId.trim()
+    ? raw.supersetGroupId.trim()
+    : undefined;
+
+  return {
+    id,
+    exerciseDefinitionId,
+    order: Number.isInteger(raw?.order) && raw.order >= 0 ? raw.order : order,
+    prescribedSets,
+    prescribedReps,
+    ...(restSeconds !== undefined ? { restSeconds } : { restSeconds: DEFAULT_USER_PREFERENCES.defaultRestSeconds }),
+    ...(note ? { note } : {}),
+    ...(tags.length > 0 ? { tags } : {}),
+    ...(setPrescriptions && setPrescriptions.length > 0 ? { setPrescriptions } : {}),
+    ...(alternativeExerciseDefinitionIds && alternativeExerciseDefinitionIds.length > 0
+      ? { alternativeExerciseDefinitionIds }
+      : {}),
+    ...(supersetGroupId ? { supersetGroupId } : {}),
+  };
+}
+
+export function sanitizeRoutine(raw: any, fallbackId: string = ''): Routine {
+  const id = String(raw?.id || fallbackId || '').trim();
+  const rawAssignments = Array.isArray(raw?.exerciseAssignments)
+    ? raw.exerciseAssignments
+    : (Array.isArray(raw?.exercises) ? raw.exercises : []);
+
+  const seenAssignmentIds = new Set<string>();
+  const exerciseAssignments: RoutineExercise[] = rawAssignments.map((ex: any, idx: number) => {
+    const candidate = sanitizeRoutineExercise(ex, idx, `${id || 'routine'}__ex_${idx}`);
+    let uniqueId = candidate.id;
+    let counter = 1;
+    while (seenAssignmentIds.has(uniqueId)) {
+      uniqueId = `${candidate.id}_${counter++}`;
+    }
+    seenAssignmentIds.add(uniqueId);
+    return uniqueId === candidate.id ? candidate : { ...candidate, id: uniqueId };
+  });
+
+  // Clean up supersetGroupIds that only have 1 member or keep valid groupings
+  const validGroupCounts = new Map<string, number>();
+  exerciseAssignments.forEach((a) => {
+    if (a.supersetGroupId) {
+      validGroupCounts.set(a.supersetGroupId, (validGroupCounts.get(a.supersetGroupId) ?? 0) + 1);
+    }
+  });
+  const normalizedAssignments = exerciseAssignments.map((a, idx) => {
+    if (a.supersetGroupId && (validGroupCounts.get(a.supersetGroupId) ?? 0) < 2) {
+      const { supersetGroupId: _removed, ...rest } = a;
+      return { ...rest, order: idx };
+    }
+    return { ...a, order: idx };
+  });
+
+  let cardio: CardioFinisher | null = null;
+  if (raw?.cardio && typeof raw.cardio === 'object') {
+    cardio = {
+      name: String(raw.cardio.name || '').trim(),
+      detail: String(raw.cardio.detail || '').trim(),
+      duration: String(raw.cardio.duration || '').trim()
+    };
+  }
+
+  const rawType = String(raw?.type || '').toLowerCase();
+  const type: WorkoutType = VALID_WORKOUT_TYPES.has(rawType as WorkoutType) ? (rawType as WorkoutType) : 'custom';
+  const status: 'active' | 'archived' = raw?.status === 'archived' ? 'archived' : 'active';
+  const createdAt = sanitizeTimestamp(raw?.createdAt, sanitizeTimestamp(raw?.updatedAt, 0));
+
+  return {
+    id,
+    name: String(raw?.name || '').trim() || 'Routine',
+    ...(typeof raw?.badge === 'string' && raw.badge.trim() ? { badge: raw.badge.trim() } : {}),
+    ...(typeof raw?.description === 'string' && raw.description.trim() ? { description: raw.description.trim() } : {}),
+    type,
+    exerciseAssignments: normalizedAssignments,
+    cardio,
+    restNotes: Array.isArray(raw?.restNotes) ? raw.restNotes.map(String) : [],
+    status,
+    createdAt,
+    updatedAt: sanitizeTimestamp(raw?.updatedAt, 0),
+  };
+}
+
+export function sanitizeProgramSchedule(raw: any, fallbackAnchorDate: string = dk()): ProgramSchedule {
+  if (raw?.mode === 'weekly') {
+    const dayMap = new Map<WeekdayIndex, WeeklyScheduleSlot>();
+    if (Array.isArray(raw.days)) {
+      raw.days.forEach((d: any) => {
+        const wd = Number(d?.weekday);
+        if (Number.isInteger(wd) && wd >= 0 && wd <= 6) {
+          const weekday = wd as WeekdayIndex;
+          const kindRaw = d?.kind;
+          const kind: WeeklyScheduleSlot['kind'] =
+            kindRaw === 'routine' || kindRaw === 'rest' || kindRaw === 'recovery' || kindRaw === 'unassigned'
+              ? kindRaw
+              : (d?.routineId ? 'routine' : 'unassigned');
+          const routineId = (kind === 'routine' || kind === 'recovery' || kind === 'rest') && typeof d?.routineId === 'string' && d.routineId.trim()
+            ? d.routineId.trim()
+            : null;
+          dayMap.set(weekday, {
+            weekday,
+            kind: kind === 'routine' && !routineId ? 'unassigned' : kind,
+            ...(routineId ? { routineId } : {}),
+            ...(typeof d?.label === 'string' && d.label.trim() ? { label: d.label.trim() } : {}),
+            ...(typeof d?.note === 'string' && d.note.trim() ? { note: d.note.trim() } : {}),
+          });
+        }
+      });
+    }
+    const days: WeeklyScheduleSlot[] = ([0, 1, 2, 3, 4, 5, 6] as WeekdayIndex[]).map(
+      (weekday) => dayMap.get(weekday) ?? { weekday, kind: 'unassigned' }
+    );
+    return { mode: 'weekly', days };
+  }
+
+  const rawLen = Number(raw?.cycleLength);
+  const cycleLength = Number.isInteger(rawLen) && rawLen >= 1 && rawLen <= 28 ? rawLen : 8;
+  const anchorDate = isValidCalendarDate(raw?.anchorDate) ? raw.anchorDate.trim() : fallbackAnchorDate;
+  const progressionMode = raw?.progressionMode === 'strict_calendar' ? 'strict_calendar' : 'carry_forward';
+
+  const slotMap = new Map<number, ScheduleSlot>();
+  if (Array.isArray(raw?.slots)) {
+    raw.slots.forEach((s: any) => {
+      const pos = Number(s?.position);
+      if (Number.isInteger(pos) && pos >= 1 && pos <= cycleLength && !slotMap.has(pos)) {
+        const routineId = typeof s?.routineId === 'string' && s.routineId.trim() ? s.routineId.trim() : null;
+        const kind: ScheduleSlot['kind'] =
+          s?.kind === 'recovery'
+            ? 'recovery'
+            : s?.kind === 'rest'
+              ? 'rest'
+              : routineId
+                ? 'routine'
+                : 'rest';
+        slotMap.set(pos, {
+          position: pos,
+          kind,
+          ...(routineId ? { routineId } : {}),
+          ...(typeof s?.label === 'string' && s.label.trim() ? { label: s.label.trim() } : {}),
+          ...(typeof s?.note === 'string' && s.note.trim() ? { note: s.note.trim() } : {}),
+        });
+      }
+    });
+  }
+
+  const slots: ScheduleSlot[] = Array.from({ length: cycleLength }, (_, idx) => {
+    const pos = idx + 1;
+    return slotMap.get(pos) ?? { position: pos, kind: 'rest' };
+  });
+
+  return {
+    mode: 'rotation',
+    anchorDate,
+    cycleLength,
+    slots,
+    progressionMode,
+  };
+}
+
+export function sanitizeTrainingProgram(raw: any, fallbackId: string = ''): TrainingProgram {
+  const id = String(raw?.id || fallbackId || '').trim();
+  const schedule = sanitizeProgramSchedule(raw?.schedule);
+  const routineIds: string[] = Array.isArray(raw?.routineIds)
+    ? Array.from(new Set(raw.routineIds.map((r: unknown) => String(r ?? '').trim()).filter(Boolean)))
+    : [];
+  const status: 'active' | 'archived' = raw?.status === 'archived' ? 'archived' : 'active';
+  const createdAt = sanitizeTimestamp(raw?.createdAt, sanitizeTimestamp(raw?.updatedAt, 0));
+
+  return {
+    id,
+    name: String(raw?.name || '').trim() || 'Training Program',
+    ...(typeof raw?.description === 'string' && raw.description.trim() ? { description: raw.description.trim() } : {}),
+    routineIds,
+    schedule,
+    status,
+    createdAt,
+    updatedAt: sanitizeTimestamp(raw?.updatedAt, 0),
+  };
+}
+
 /**
- * Sanitizes and validates a Workout template ensuring valid exercises and properties.
+ * Legacy v2 workout sanitizer retained strictly for v2->v3 migration & legacy remote doc normalization.
  */
-export function sanitizeWorkout(raw: any, fallbackId: string = ''): Workout {
+export function sanitizeWorkout(raw: any, fallbackId: string = ''): LegacyWorkout {
   const id = String(raw?.id || fallbackId || '').trim();
   const rawExercises = Array.isArray(raw?.exercises) ? raw.exercises : [];
-  const exercises: WorkoutExercise[] = rawExercises.map((e: any) => ({
+  const exercises = rawExercises.map((e: any) => ({
     exerciseDefinitionId: String(e?.exerciseDefinitionId || e?.exerciseId || e?.id || '').trim(),
     sets: sanitizeWorkoutSetCount(e?.sets, 3),
     reps: String(e?.reps || '10–12').trim(),
@@ -447,14 +997,15 @@ export function getCompletedSets(setsOrLog: SetLog[] | SessionLog | null | undef
 /**
  * Calculates standard external-load tonnage (weight × reps in kg) for a single set.
  * Invariant: only done === true sets with loadMode === 'external' contribute to external tonnage.
- * Bodyweight, added_load, and assistance movements return 0 for standard external tonnage.
- * Strict protection: weight and reps must be strictly positive (> 0).
+ * Warmup sets (`setType === 'warmup'`) are excluded from working training volume by default.
  */
 export function calculateSetVolume(
   set: Partial<SetLog> | null | undefined,
-  loadMode: ExerciseLoadMode = 'external'
+  loadMode: ExerciseLoadMode = 'external',
+  options?: { includeWarmup?: boolean }
 ): number {
   if (!set || !set.done || loadMode !== 'external') return 0;
+  if (!options?.includeWarmup && set.setType === 'warmup') return 0;
   const w = parseStrictWeight(set.weight, 0.0001, 5000);
   const r = parseStrictReps(set.reps, 1, 1000);
   if (w === null || r === null) return 0;
@@ -464,14 +1015,15 @@ export function calculateSetVolume(
 
 /**
  * Calculates total standard external-load volume across an array of sets.
- * Invariant: only done === true sets with loadMode === 'external' count.
+ * Invariant: only done === true sets with loadMode === 'external' count (excluding warmup by default).
  */
 export function calculateSetsVolume(
   sets: (Partial<SetLog> | null | undefined)[] | null | undefined,
-  loadMode: ExerciseLoadMode = 'external'
+  loadMode: ExerciseLoadMode = 'external',
+  options?: { includeWarmup?: boolean }
 ): number {
   if (!Array.isArray(sets) || sets.length === 0 || loadMode !== 'external') return 0;
-  return sets.reduce((total, s) => total + calculateSetVolume(s, loadMode), 0);
+  return sets.reduce((total, s) => total + calculateSetVolume(s, loadMode, options), 0);
 }
 
 /**
@@ -527,7 +1079,7 @@ export interface CycleScheduleDayState {
   isScheduledRest: boolean;
   isExpectedCore: boolean;
   completedCoreLogs: SessionLog[];
-  expectedWorkout: Workout | undefined;
+  expectedWorkout: Routine | LegacyWorkout | undefined;
 }
 
 export interface CycleScheduleResolver {
@@ -541,7 +1093,7 @@ export interface CycleScheduleResolver {
 export interface BuildCycleScheduleOptions {
   cycleStart?: string | null;
   referenceToday?: Date | string;
-  coreWorkoutByCycleDayMap?: Map<number, Workout> | Map<string, Workout> | Workout[] | null;
+  coreWorkoutByCycleDayMap?: Map<number, Routine | LegacyWorkout> | Map<string, Routine | LegacyWorkout> | (Routine | LegacyWorkout)[] | null;
   logsByDate?: Map<string, SessionLog[]> | SessionLog[] | Record<string, SessionLog> | null;
   excludeLogId?: string;
 }
@@ -589,17 +1141,6 @@ function normalizeToDateStr(input: Date | string | undefined): string {
   return dk();
 }
 
-/**
- * Canonical completion-aware 8-day cycle schedule resolver.
- *
- * Rules:
- * - Distinguishes calendar progression from core training completion state.
- * - Missed core training days carry forward the incomplete core workout to the following calendar day.
- * - Scheduled recovery days (type === 'rest') advance naturally without requiring a log.
- * - Completing any core training workout (including out-of-order) advances the next day to (K % 8) + 1.
- * - Bonus workouts (isCore !== true) and incomplete sessions (complete !== true) never advance or alter the cycle.
- * - Historical dates (< todayStr) are deterministic and never rewritten by today's completion state.
- */
 export function buildCycleScheduleResolver({
   cycleStart,
   referenceToday = new Date(),
@@ -610,19 +1151,26 @@ export function buildCycleScheduleResolver({
   const todayStr = normalizeToDateStr(referenceToday);
   const effectiveStart = isValidCalendarDate(cycleStart) ? cycleStart.trim() : todayStr;
 
-  const coreWorkoutByDay = new Map<number, Workout>();
-  const coreWorkoutById = new Map<string, Workout>();
+  const coreWorkoutByDay = new Map<number, Routine | LegacyWorkout>();
+  const coreWorkoutById = new Map<string, Routine | LegacyWorkout>();
+  const coreCycleDayById = new Map<string, number>();
 
   if (coreWorkoutByCycleDayMap) {
-    const registerCoreWorkout = (w: Workout | undefined | null, explicitDay?: number) => {
-      if (!w || w.isCore !== true) return;
-      const day = explicitDay !== undefined ? explicitDay : w.cycleDay;
+    const registerCoreWorkout = (w: Routine | LegacyWorkout | undefined | null, explicitDay?: number) => {
+      if (!w) return;
+      const isLegacy = 'exercises' in w;
+      const isCore = isLegacy ? w.isCore === true : explicitDay !== undefined;
+      if (!isCore) return;
+      const day = explicitDay !== undefined ? explicitDay : (isLegacy ? w.cycleDay : undefined);
       if (typeof day === 'number' && Number.isInteger(day) && day >= 1 && day <= CYCLE_LENGTH) {
         if (!coreWorkoutByDay.has(day)) {
           coreWorkoutByDay.set(day, w);
         }
         if (w.id) {
           coreWorkoutById.set(w.id, w);
+          if (!coreCycleDayById.has(w.id)) {
+            coreCycleDayById.set(w.id, day);
+          }
         }
       }
     };
@@ -649,8 +1197,8 @@ export function buildCycleScheduleResolver({
       return;
     }
     if (excludeLogId && log.id === excludeLogId) return;
-    const coreWo = log.workoutId ? coreWorkoutById.get(log.workoutId) : undefined;
-    if (!coreWo || coreWo.isCore !== true || coreWo.type === 'rest') return;
+    const coreWo = log.routineId ? coreWorkoutById.get(log.routineId) : undefined;
+    if (!coreWo || coreWo.type === 'rest') return;
     const list = completedCoreByDate.get(log.date);
     if (list) {
       list.push(log);
@@ -700,7 +1248,7 @@ export function buildCycleScheduleResolver({
         ? scheduledWo.type === 'rest'
         : (!isExplicitCoreMap && (scheduledDay === 4 || scheduledDay === 8));
       const isExpectedCore = scheduledWo
-        ? (scheduledWo.isCore === true && scheduledWo.type !== 'rest')
+        ? scheduledWo.type !== 'rest'
         : (!isExplicitCoreMap && !isScheduledRest);
 
       const completedCoreLogs = completedCoreByDate.get(curStr) || EMPTY_SESSION_LOGS;
@@ -709,9 +1257,10 @@ export function buildCycleScheduleResolver({
         let effectiveCycleDay = scheduledDay;
         if (completedCoreLogs.length > 0) {
           const lastCoreLog = completedCoreLogs[completedCoreLogs.length - 1];
-          const lastCoreWo = coreWorkoutById.get(lastCoreLog.workoutId);
-          if (lastCoreWo?.cycleDay) {
-            effectiveCycleDay = lastCoreWo.cycleDay;
+          const lastCoreId = lastCoreLog.routineId || (lastCoreLog as { workoutId?: string }).workoutId;
+          const mappedDay = lastCoreId ? coreCycleDayById.get(lastCoreId) : undefined;
+          if (mappedDay) {
+            effectiveCycleDay = mappedDay;
           }
         }
         dayStatesMap.set(curStr, {
@@ -737,8 +1286,8 @@ export function buildCycleScheduleResolver({
           expectedWorkout: scheduledWo
         });
         const lastCoreLog = completedCoreLogs[completedCoreLogs.length - 1];
-        const lastCoreWo = coreWorkoutById.get(lastCoreLog.workoutId);
-        const completedDay = lastCoreWo?.cycleDay || scheduledDay;
+        const lastCoreId = lastCoreLog.routineId || (lastCoreLog as { workoutId?: string }).workoutId;
+        const completedDay = (lastCoreId ? coreCycleDayById.get(lastCoreId) : undefined) || scheduledDay;
         scheduledDay = (completedDay % CYCLE_LENGTH) + 1;
         curStr = addDaysToYMD(curStr, 1);
       } else if (isScheduledRest || !isExpectedCore) {
@@ -867,8 +1416,12 @@ export function sanitizeDeletedWeightDatesMap(raw: unknown): Record<string, numb
  * Sanitizes and validates AppState loaded from remote sync or external imports.
  */
 export function sanitizeAppState(raw: any): AppState {
+  const activeProgramId = typeof raw?.activeProgramId === 'string' && raw.activeProgramId.trim()
+    ? raw.activeProgramId.trim()
+    : null;
+  const preferences = sanitizeUserPreferences(raw?.preferences ?? DEFAULT_USER_PREFERENCES);
   const rawCycleStart = typeof raw?.cycleStart === 'string' ? raw.cycleStart.trim() : '';
-  const cycleStart = isValidCalendarDate(rawCycleStart) ? rawCycleStart : '';
+  const cycleStart = isValidCalendarDate(rawCycleStart) ? rawCycleStart : undefined;
 
   const rawWeightLog = raw?.weightLog;
   const hasWeightLog = Boolean(rawWeightLog && typeof rawWeightLog === 'object' && !Array.isArray(rawWeightLog));
@@ -895,7 +1448,9 @@ export function sanitizeAppState(raw: any): AppState {
   const sanitizedDeletedWeightDates = sanitizeDeletedWeightDatesMap(raw?.deletedWeightDates);
 
   return {
-    cycleStart,
+    activeProgramId,
+    preferences,
+    ...(cycleStart ? { cycleStart } : {}),
     ...(raw?.cycleStartUpdatedAt !== undefined
       ? { cycleStartUpdatedAt: sanitizeTimestamp(raw.cycleStartUpdatedAt, 0) }
       : {}),

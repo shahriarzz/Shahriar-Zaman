@@ -6,74 +6,16 @@ import { createRoot, Root } from 'react-dom/client';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Layout, ActiveTab } from '../components/Layout';
 import { AnalyticsView } from '../components/AnalyticsView';
-import { FitnessContext, FitnessContextType } from '../context/FitnessContext';
+import { FitnessContext } from '../context/FitnessContext';
 import { FitnessDerivedProvider } from '../context/FitnessDerivedContext';
-import { INITIAL_WORKOUTS, INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
+import { INITIAL_ROUTINES } from '../types/initialData';
 import { buildFitnessIndex } from '../utils/fitnessDerivedSelectors';
 import { selectMuscleBalanceForRange, selectMuscleWorkloadContext } from '../utils/muscleIntelligence';
 import * as useAnalyticsDataModule from '../hooks/useAnalyticsData';
 import * as useFitnessDerivedDataModule from '../hooks/useFitnessDerivedData';
 import { useCalendarGrid } from '../hooks/useCalendarGrid';
-
-function createMockFitnessContext(overrides: Partial<FitnessContextType> = {}): FitnessContextType {
-  return {
-    user: null,
-    loading: false,
-    syncStatus: 'idle',
-    syncError: null,
-    login: vi.fn(),
-    logout: vi.fn(),
-    retrySync: vi.fn(),
-    accountResetStatus: 'idle',
-    accountResetError: null,
-    retryAccountReset: vi.fn().mockResolvedValue({ success: true }),
-    exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-    workouts: INITIAL_WORKOUTS,
-    logs: {},
-    appState: { cycleStart: '2026-10-01' },
-    databaseLifecycleState: { phase: 'ready' },
-    retryStorageCommit: vi.fn().mockReturnValue({ success: true }),
-    addExerciseDefinition: vi.fn(),
-    updateExerciseDefinition: vi.fn(),
-    deleteExerciseDefinition: vi.fn(),
-    setWorkouts: vi.fn(),
-    assignExerciseToWorkout: vi.fn(),
-    removeExerciseFromWorkout: vi.fn(),
-    updateWorkoutExerciseProgramming: vi.fn(),
-    deleteWorkout: vi.fn(),
-    addLog: vi.fn().mockResolvedValue({ success: true, localPersisted: true, cloudPersisted: false, cloudAttempted: false }),
-    deleteLog: vi.fn(),
-    resetLogs: vi.fn(),
-    updateCycleStart: vi.fn().mockResolvedValue(undefined),
-    commitFitnessSnapshot: vi.fn((partial) => ({
-      success: true,
-      snapshot: {
-        exerciseDefinitions: partial.exerciseDefinitions ?? INITIAL_EXERCISE_DEFINITIONS,
-        workouts: partial.workouts ?? INITIAL_WORKOUTS,
-        logs: partial.logs ?? {},
-        appState: partial.appState ?? { cycleStart: '2026-10-01' }
-      }
-    })),
-    activeSession: null,
-    startActiveSession: vi.fn(),
-    updateActiveSessionSets: vi.fn(),
-    clearActiveSession: vi.fn(),
-    logBodyWeight: vi.fn(),
-    deleteBodyWeight: vi.fn(),
-    pushAutoBackup: vi.fn().mockResolvedValue({ success: true }),
-    getAutoBackups: vi.fn().mockReturnValue([]),
-    clearAutoBackups: vi.fn().mockResolvedValue({ success: true }),
-    restoreAutoBackup: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'restored_locally' }),
-    createManualBackup: vi.fn().mockResolvedValue({ success: true, message: '' }),
-    exportBackup: vi.fn().mockReturnValue('{}'),
-    importBackup: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'restored_locally' }),
-    retryPendingCloudSync: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'fully_synced' }),
-    isBackupsLoading: false,
-    hasPendingCloudSync: false,
-    pendingCloudSyncError: null,
-    ...overrides
-  };
-}
+import { Routine } from '../types/fitness';
+import { createMockFitnessContext, makeTestSessionLog } from './testFixtures';
 
 function createMockAggregatedData(overrides: Partial<any> = {}) {
   return {
@@ -532,18 +474,18 @@ describe('Tab Scroll Reset & Analytics Stat Grid Regression Suite', () => {
   describe('4. useCalendarGrid Simplification & Analytics Heatmap Preservation', () => {
     it('returns strictly monthStart, days, logsByDateMap, and dayDetailMap without dead fields while Analytics computes heatmap intensities', () => {
       const idx = buildFitnessIndex({
-        log_1: {
+        log_1: makeTestSessionLog({
           id: 'log_1',
-          workoutId: 'push-a',
+          routineId: 'push-a',
           date: '2026-10-15',
           complete: true,
           durationMinutes: 45,
           sets: {
             'ex-bench': [{ id: 's1', weight: '100', reps: '5', done: true }]
           }
-        }
+        })
       });
-      const workoutMap = new Map(INITIAL_WORKOUTS.map(w => [w.id, w]));
+      const workoutMap = new Map<string, Routine>(INITIAL_ROUTINES.map((w): [string, Routine] => [w.id, w]));
 
       let gridResult: any;
       const GridProbe: React.FC = () => {
@@ -575,16 +517,16 @@ describe('Tab Scroll Reset & Analytics Stat Grid Regression Suite', () => {
       // Analytics useAnalyticsData composes logVolMap and maxDayVol for Monthly Intensity Heatmap
       const mockFitness = createMockFitnessContext({
         logs: {
-          log_1: {
+          log_1: makeTestSessionLog({
             id: 'log_1',
-            workoutId: 'push-a',
+            routineId: 'push-a',
             date: '2026-10-15',
             complete: true,
             durationMinutes: 45,
             sets: {
               'ex-bench': [{ id: 's1', weight: '100', reps: '5', done: true }]
             }
-          }
+          })
         }
       });
 

@@ -7,7 +7,7 @@ export type DeepLinkRouteAction =
   | { tab: Extract<ActiveTab, 'history'>; target: HistoryNavigationTarget | null }
   | { tab: Extract<ActiveTab, 'analytics'>; focusSection: AnalyticsFocusSection | null }
   | { tab: Extract<ActiveTab, 'manage'> }
-  | { tab: Extract<ActiveTab, 'session'>; workoutId: string };
+  | { tab: Extract<ActiveTab, 'session'>; routineId: string; workoutId: string };
 
 const MAX_DEEP_LINK_LENGTH = 2048;
 const MAX_ID_LENGTH = 128;
@@ -184,15 +184,18 @@ export function parseDeepLinkUrl(rawUrl: string | null | undefined): DeepLinkRou
 
     case 'session': {
       if (segments.length > 2) return null;
-      const workoutId = sanitizeSafeParam(
-        segments.length === 2 ? segments[1] : params.get('workoutId') ?? params.get('workout')
+      const routineId = sanitizeSafeParam(
+        segments.length === 2
+          ? segments[1]
+          : params.get('routineId') ?? params.get('routine') ?? params.get('workoutId') ?? params.get('workout')
       );
-      if (!workoutId) {
+      if (!routineId) {
         return null;
       }
       return {
         tab: 'session',
-        workoutId,
+        routineId,
+        workoutId: routineId,
       };
     }
 

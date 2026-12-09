@@ -48,13 +48,17 @@ export function useAnalyticsData({
   const { appState } = useFitness();
   const {
     index,
+    routineMap,
     workoutMap,
+    activeProgram,
+    programScheduleResolver,
     coreWorkoutByCycleDayMap,
     priorityExercises,
     getCycleDayForDate,
     currentDate
   } = useFitnessDerivedData();
 
+  const unitSystem = appState?.preferences?.unitSystem ?? 'metric';
   const validCurrentDate = useMemo(() => resolveLocalCalendarDate(currentDate), [currentDate]);
   const validTodayStr = useMemo(() => format(validCurrentDate, 'yyyy-MM-dd'), [validCurrentDate]);
 
@@ -77,7 +81,7 @@ export function useAnalyticsData({
     index.exerciseMetaById.get(active1RMExerciseId)?.name ||
     '';
 
-  // 1. Time Range Slice & Aggregated Metrics via selector over canonical index (decoupled from active1RMExerciseId)
+  // 1. Time Range Slice & Aggregated Metrics via selector over canonical index
   const baseAggregated = useMemo(() => {
     return selectTimeRangeAnalytics(
       index,
@@ -86,11 +90,26 @@ export function useAnalyticsData({
       timeRange,
       appState?.cycleStart,
       undefined,
-      validCurrentDate
+      validCurrentDate,
+      {
+        activeProgram,
+        scheduleResolver: programScheduleResolver,
+        routines: routineMap
+      }
     );
-  }, [index, workoutMap, coreWorkoutByCycleDayMap, timeRange, appState?.cycleStart, validCurrentDate]);
+  }, [
+    index,
+    workoutMap,
+    routineMap,
+    activeProgram,
+    programScheduleResolver,
+    coreWorkoutByCycleDayMap,
+    timeRange,
+    appState?.cycleStart,
+    validCurrentDate
+  ]);
 
-  // Dedicated range-scoped 1RM progression calculation — only updates when selected exercise or timeRange changes
+  // Dedicated range-scoped 1RM progression calculation
   const active1RMTrend = useMemo(() => {
     if (!active1RMExerciseId) return [];
     return selectExercise1RMProgression(
@@ -106,11 +125,11 @@ export function useAnalyticsData({
     active1RMTrend
   }), [baseAggregated, active1RMTrend]);
 
-  // 2. Heatmap calendar data consuming canonical index with explicit referenceToday and completion/future segregation
+  // 2. Heatmap calendar data consuming canonical index
   const heatmapGrid = useCalendarGrid({
     monthDate: currentHeatmapMonth,
     index,
-    workoutMap,
+    routineMap,
     weekStartsOn: 1,
     referenceToday: validCurrentDate
   });
@@ -121,9 +140,23 @@ export function useAnalyticsData({
       coreWorkoutByCycleDayMap,
       currentHeatmapMonth,
       appState?.cycleStart,
-      validCurrentDate
+      validCurrentDate,
+      {
+        activeProgram,
+        scheduleResolver: programScheduleResolver,
+        routines: routineMap
+      }
     );
-  }, [index, coreWorkoutByCycleDayMap, currentHeatmapMonth, appState?.cycleStart, validCurrentDate]);
+  }, [
+    index,
+    coreWorkoutByCycleDayMap,
+    currentHeatmapMonth,
+    appState?.cycleStart,
+    validCurrentDate,
+    activeProgram,
+    programScheduleResolver,
+    routineMap
+  ]);
 
   const heatmapData = useMemo(() => {
     const logVolMap: Record<string, number> = index.volumeByDate || {};
@@ -147,6 +180,8 @@ export function useAnalyticsData({
 
   // 3. Muscle chart data formatted for Recharts
   const muscleChartData = useMemo(() => {
+    const weightFactor = unitSystem === 'imperial' ? 2.20462262185 : 1;
+    const unitLabel = unitSystem === 'imperial' ? 'lbs' : 'kg';
     return MUSCLE_CATEGORIES.map(cat => {
       let val = 0;
       if (muscleMetric === 'volume') {
@@ -156,13 +191,14 @@ export function useAnalyticsData({
       } else {
         val = aggregated.rangeMuscleFrequency[cat]?.size || (typeof aggregated.rangeMuscleFrequency[cat] === 'number' ? aggregated.rangeMuscleFrequency[cat] as number : 0);
       }
+      const displayVal = muscleMetric === 'volume' ? val * weightFactor : val;
       return {
         category: cat,
-        value: val,
-        formattedVal: muscleMetric === 'volume' ? `${(val / 1000).toFixed(1)}k kg` : `${val}`
+        value: displayVal,
+        formattedVal: muscleMetric === 'volume' ? `${(displayVal / 1000).toFixed(1)}k ${unitLabel}` : `${displayVal}`
       };
     });
-  }, [muscleMetric, aggregated.rangeMuscleVolume, aggregated.rangeMuscleSets, aggregated.rangeMuscleFrequency]);
+  }, [muscleMetric, unitSystem, aggregated.rangeMuscleVolume, aggregated.rangeMuscleSets, aggregated.rangeMuscleFrequency]);
 
   // 4. Workout Distribution Pie Chart Data (Phase B6: separates explicit custom vs unresolved)
   const workoutPieData = useMemo(() => {
@@ -285,6 +321,10 @@ export function useAnalyticsData({
 
   return {
     index,
+    unitSystem,
+    activeProgram,
+    programScheduleResolver,
+    routineMap,
     workoutMap,
     coreWorkoutByCycleDayMap,
     priorityExercises,

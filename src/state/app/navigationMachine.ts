@@ -10,12 +10,18 @@ export type NavigationState =
   | { readonly route: 'history' }
   | { readonly route: 'analytics' }
   | { readonly route: 'manage' }
-  | { readonly route: 'session'; readonly workoutId: string; readonly pendingLeaveRequest?: LeaveSessionRequest };
+  | {
+      readonly route: 'session';
+      readonly routineId: string;
+      readonly workoutId: string;
+      readonly programId?: string;
+      readonly pendingLeaveRequest?: LeaveSessionRequest;
+    };
 
 export type NavigationEvent =
   | { readonly type: 'NAVIGATE'; readonly to: ActiveTab }
-  | { readonly type: 'START_SESSION'; readonly workoutId: string }
-  | { readonly type: 'RESUME_SESSION'; readonly workoutId: string }
+  | { readonly type: 'START_SESSION'; readonly routineId?: string; readonly workoutId?: string; readonly programId?: string }
+  | { readonly type: 'RESUME_SESSION'; readonly routineId?: string; readonly workoutId?: string; readonly programId?: string }
   | { readonly type: 'REQUEST_LEAVE_SESSION'; readonly requestId: string; readonly destination: ActiveTab }
   | { readonly type: 'CONFIRM_LEAVE_SESSION'; readonly requestId: string }
   | { readonly type: 'CANCEL_LEAVE_SESSION'; readonly requestId: string }
@@ -27,18 +33,16 @@ export const initialNavigationState: NavigationState = { route: 'dashboard' };
 
 /**
  * Pure state machine transition function for top-level application navigation.
- * Guarantees no invalid combination of route and workout ID.
+ * Guarantees no invalid combination of route and routine ID.
  * Safely serializes leave requests with unique IDs to prevent race conditions.
  */
 export function navigationTransition(state: NavigationState, event: NavigationEvent): NavigationState {
   switch (event.type) {
     case 'NAVIGATE': {
-      // If currently in a session, direct navigation to another tab must not silently discard the session.
       if (state.route === 'session') {
         return state;
       }
       if (event.to === 'session') {
-        // Cannot navigate to bare session without a workout ID
         return state;
       }
       return { route: event.to };
@@ -46,20 +50,24 @@ export function navigationTransition(state: NavigationState, event: NavigationEv
 
     case 'START_SESSION':
     case 'RESUME_SESSION': {
-      if (!event.workoutId) return state;
+      const targetId = event.routineId || event.workoutId;
+      if (!targetId) return state;
       return {
         route: 'session',
-        workoutId: event.workoutId
+        routineId: targetId,
+        workoutId: targetId,
+        ...(event.programId ? { programId: event.programId } : {}),
       };
     }
 
     case 'REQUEST_LEAVE_SESSION': {
       if (state.route !== 'session') return state;
-      // If an exit request is already open, do not overwrite it with a concurrent tap
       if (state.pendingLeaveRequest) return state;
       return {
         route: 'session',
+        routineId: state.routineId,
         workoutId: state.workoutId,
+        ...(state.programId ? { programId: state.programId } : {}),
         pendingLeaveRequest: {
           id: event.requestId,
           destination: event.destination
@@ -69,7 +77,6 @@ export function navigationTransition(state: NavigationState, event: NavigationEv
 
     case 'CONFIRM_LEAVE_SESSION': {
       if (state.route !== 'session') return state;
-      // Stale or mismatched confirmation event: ignore
       if (!state.pendingLeaveRequest || state.pendingLeaveRequest.id !== event.requestId) {
         return state;
       }
@@ -82,13 +89,14 @@ export function navigationTransition(state: NavigationState, event: NavigationEv
 
     case 'CANCEL_LEAVE_SESSION': {
       if (state.route !== 'session') return state;
-      // Stale or mismatched cancellation event: ignore
       if (!state.pendingLeaveRequest || state.pendingLeaveRequest.id !== event.requestId) {
         return state;
       }
       return {
         route: 'session',
-        workoutId: state.workoutId
+        routineId: state.routineId,
+        workoutId: state.workoutId,
+        ...(state.programId ? { programId: state.programId } : {}),
       };
     }
 
@@ -99,12 +107,13 @@ export function navigationTransition(state: NavigationState, event: NavigationEv
 
     case 'ANDROID_BACK': {
       if (state.route === 'session') {
-        // In session: if confirmation already open, ignore repeated back events
         if (state.pendingLeaveRequest) return state;
         if (event.requestId) {
           return {
             route: 'session',
+            routineId: state.routineId,
             workoutId: state.workoutId,
+            ...(state.programId ? { programId: state.programId } : {}),
             pendingLeaveRequest: {
               id: event.requestId,
               destination: 'dashboard'
@@ -116,7 +125,7 @@ export function navigationTransition(state: NavigationState, event: NavigationEv
       if (state.route !== 'dashboard') {
         return { route: 'dashboard' };
       }
-      return state; // In dashboard, minimization handled by native layer
+      return state;
     }
 
     default:
@@ -128,6 +137,9 @@ export function getActiveTabFromRoute(state: NavigationState): ActiveTab {
   return state.route;
 }
 
-export function getSelectedWorkoutId(state: NavigationState): string | null {
-  return state.route === 'session' ? state.workoutId : null;
+export function getSelectedRoutineId(state: NavigationState): string | null {
+  return state.route === 'session' ? state.routineId : null;
 }
+
+export const getSelectedWorkoutId = getSelectedRoutineId;
+

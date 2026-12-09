@@ -10,9 +10,9 @@ export interface HistoryProgressionChartProps {
   metricConfig: HistoryMetricConfig;
 }
 
-function formatMetricValue(value: number, unit: 'kg' | 'reps'): string {
-  const rounded = unit === 'kg' ? Math.round(value * 10) / 10 : Math.round(value);
-  return unit === 'kg' ? `${rounded}kg` : `${rounded} reps`;
+function formatMetricValue(value: number, unit: 'kg' | 'lbs' | 'reps'): string {
+  const rounded = unit === 'reps' ? Math.round(value) : Math.round(value * 10) / 10;
+  return unit === 'reps' ? `${rounded} reps` : `${rounded}${unit}`;
 }
 
 export const HistoryProgressionChart: React.FC<HistoryProgressionChartProps> = ({
@@ -48,9 +48,9 @@ export const HistoryProgressionChart: React.FC<HistoryProgressionChartProps> = (
             {...CHART_AXIS_PROPS}
             width={46}
             tickFormatter={(val) =>
-              metricConfig.unit === 'kg'
-                ? `${Math.round(Number(val) * 10) / 10}kg`
-                : `${Math.round(Number(val))}r`
+              metricConfig.unit === 'reps'
+                ? `${Math.round(Number(val))}r`
+                : `${Math.round(Number(val) * 10) / 10}${metricConfig.unit}`
             }
           />
           <Tooltip

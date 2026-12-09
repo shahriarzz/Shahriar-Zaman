@@ -12,31 +12,33 @@ import {
   getWorkoutBadgeStyle
 } from '../utils/fitnessHelpers';
 import { resolveCalendarDayStatus } from '../utils/calendarHelpers';
-import { Workout, WorkoutType } from '../types/fitness';
+import { Routine, WorkoutType } from '../types/fitness';
 import { Calendar } from '../components/Calendar';
+import { makeTestRoutine, makeTestSessionLog } from './testFixtures';
 
-const mockCalendarWorkouts: Workout[] = [
-  { id: 'wo-push', name: 'Push Protocol', badge: 'PUSH', type: 'push', isCore: true, cycleDay: 1, exercises: [] },
-  { id: 'wo-pull', name: 'Pull Protocol', badge: 'PULL', type: 'pull', isCore: true, cycleDay: 2, exercises: [] },
-  { id: 'wo-upper', name: 'Upper Protocol', badge: 'UPPER', type: 'upper', isCore: true, cycleDay: 3, exercises: [] },
-  { id: 'wo-lower', name: 'Lower Protocol', badge: 'LOWER', type: 'lower', isCore: true, cycleDay: 4, exercises: [] },
-  { id: 'wo-hybrid', name: 'Hybrid Protocol', badge: 'HYBRID', type: 'hybrid', isCore: true, cycleDay: 5, exercises: [] },
-  { id: 'wo-custom', name: 'Custom Protocol', badge: 'CUSTOM', type: 'custom', isCore: true, cycleDay: 6, exercises: [] },
-  { id: 'wo-rest', name: 'Rest Day', badge: 'REST', type: 'rest', isCore: true, cycleDay: 7, exercises: [] },
+const mockCalendarWorkouts: Routine[] = [
+  makeTestRoutine({ id: 'wo-push', name: 'Push Protocol', badge: 'PUSH', type: 'push' }),
+  makeTestRoutine({ id: 'wo-pull', name: 'Pull Protocol', badge: 'PULL', type: 'pull' }),
+  makeTestRoutine({ id: 'wo-upper', name: 'Upper Protocol', badge: 'UPPER', type: 'upper' }),
+  makeTestRoutine({ id: 'wo-lower', name: 'Lower Protocol', badge: 'LOWER', type: 'lower' }),
+  makeTestRoutine({ id: 'wo-hybrid', name: 'Hybrid Protocol', badge: 'HYBRID', type: 'hybrid' }),
+  makeTestRoutine({ id: 'wo-custom', name: 'Custom Protocol', badge: 'CUSTOM', type: 'custom' }),
+  makeTestRoutine({ id: 'wo-rest', name: 'Rest Day', badge: 'REST', type: 'rest' }),
 ];
 
-const mockWorkoutMap = new Map(mockCalendarWorkouts.map(w => [w.id, w]));
-const mockCoreMap = new Map(mockCalendarWorkouts.map(w => [w.cycleDay, w]));
+const mockWorkoutMap = new Map(mockCalendarWorkouts.map((w): [string, Routine] => [w.id, w]));
+const mockCoreMap = new Map(mockCalendarWorkouts.map((w, idx): [number, Routine] => [idx + 1, w]));
 
 const mockLogsByDate = new Map<string, any[]>([
-  ['2026-10-01', [{ id: 'l1', workoutId: 'wo-push', date: '2026-10-01', complete: true, sets: {}, durationMinutes: 45 }]],
-  ['2026-10-02', [{ id: 'l2', workoutId: 'wo-pull', date: '2026-10-02', complete: false, sets: {}, durationMinutes: 30 }]],
-  ['2026-10-03', [{ id: 'l3', workoutId: 'deleted_template', date: '2026-10-03', complete: true, sets: {}, durationMinutes: 45 }]],
+  ['2026-10-01', [makeTestSessionLog({ id: 'l1', routineId: 'wo-push', date: '2026-10-01', complete: true, durationMinutes: 45, routineSnapshot: { name: 'Push Protocol', type: 'push' } })]],
+  ['2026-10-02', [makeTestSessionLog({ id: 'l2', routineId: 'wo-pull', date: '2026-10-02', complete: false, durationMinutes: 30, routineSnapshot: { name: 'Pull Protocol', type: 'pull' } })]],
+  ['2026-10-03', [makeTestSessionLog({ id: 'l3', routineId: 'deleted_template', date: '2026-10-03', complete: true, durationMinutes: 45, routineSnapshot: { name: 'Archived / Removed Routine', type: 'custom' } })]],
 ]);
 
 vi.mock('../context/FitnessContext', () => ({
   useFitness: () => ({
-    workouts: mockCalendarWorkouts,
+    routines: mockCalendarWorkouts,
+    activeProgram: null,
   }),
 }));
 
@@ -50,6 +52,7 @@ vi.mock('../hooks/useFitnessDerivedData', () => ({
       completedSetsByDate: { '2026-10-01': 3, '2026-10-02': 1, '2026-10-03': 3 },
       plannedSetsByDate: { '2026-10-01': 3, '2026-10-02': 3, '2026-10-03': 3 },
     },
+    routineMap: mockWorkoutMap,
     workoutMap: mockWorkoutMap,
     coreWorkoutByCycleDayMap: mockCoreMap,
     getCycleDayForDate: (d: Date) => {
@@ -324,15 +327,13 @@ describe('Color Token Integrity & Palette Contracts', () => {
     }
 
     it('exercises production resolveCalendarDayStatus for all supported workout types, partials, fallbacks, and missed', () => {
-      const mockWorkout = (type: WorkoutType): Workout => ({
-        id: `wo-${type}`,
-        name: `${type} protocol`,
-        badge: type.toUpperCase(),
-        type,
-        isCore: true,
-        cycleDay: 1,
-        exercises: [],
-      });
+      const mockWorkout = (type: WorkoutType): Routine =>
+        makeTestRoutine({
+          id: `wo-${type}`,
+          name: `${type} protocol`,
+          badge: type.toUpperCase(),
+          type,
+        });
 
       // 1. All supported workout types resolve to their canonical WORKOUT_COLORS
       const supportedTypes: WorkoutType[] = ['push', 'pull', 'upper', 'lower', 'hybrid', 'custom', 'rest'];
@@ -341,7 +342,7 @@ describe('Color Token Integrity & Palette Contracts', () => {
           date: new Date('2026-10-15'),
           dateStr: '2026-10-15',
           today: new Date('2026-10-15'),
-          log: { complete: true, workoutId: `wo-${type}`, id: 'log-1', date: '2026-10-15', sets: {}, durationMinutes: 45 },
+          log: makeTestSessionLog({ id: 'log-1', routineId: `wo-${type}`, date: '2026-10-15', complete: true, durationMinutes: 45, routineSnapshot: { name: `${type} protocol`, type } }),
           workout: mockWorkout(type),
         });
         expect(result?.color).toBe(WORKOUT_COLORS[type]);
@@ -353,7 +354,7 @@ describe('Color Token Integrity & Palette Contracts', () => {
         date: new Date('2026-10-15'),
         dateStr: '2026-10-15',
         today: new Date('2026-10-15'),
-        log: { complete: false, workoutId: 'wo-push', id: 'log-2', date: '2026-10-15', sets: {}, durationMinutes: 30 },
+        log: makeTestSessionLog({ id: 'log-2', routineId: 'wo-push', date: '2026-10-15', complete: false, durationMinutes: 30, routineSnapshot: { name: 'push protocol', type: 'push' } }),
         workout: mockWorkout('push'),
       });
       expect(incomplete?.color).toBe(SEMANTIC_COLORS.amber);
@@ -364,7 +365,7 @@ describe('Color Token Integrity & Palette Contracts', () => {
         date: new Date('2026-10-15'),
         dateStr: '2026-10-15',
         today: new Date('2026-10-15'),
-        log: { complete: true, workoutId: 'deleted-999', id: 'log-3', date: '2026-10-15', sets: {}, durationMinutes: 45 },
+        log: makeTestSessionLog({ id: 'log-3', routineId: 'deleted-999', date: '2026-10-15', complete: true, durationMinutes: 45, routineSnapshot: { name: 'Archived / Removed Routine', type: 'custom' } }),
         workout: null,
       });
       expect(unknownWo?.color).toBe(UNKNOWN_WORKOUT_COLOR);

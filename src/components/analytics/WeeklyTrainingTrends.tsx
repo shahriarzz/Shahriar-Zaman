@@ -10,10 +10,12 @@ import {
   Cell
 } from 'recharts';
 import { ChevronDown, ChevronUp } from 'lucide-react';
+import { UnitSystem } from '../../types/fitness';
 import {
   PeriodComparisonSummary,
   WeeklyAnalyticsTrendsResult
 } from '../../utils/fitnessDerivedSelectors';
+import { convertWeightForDisplay, getWeightUnitLabel } from '../../utils/unitConversion';
 import { WeeklyTrendMetric } from '../../types/tabViewState';
 import { haptics } from '../../utils/haptics';
 import { cn } from '../../lib/utils';
@@ -47,6 +49,7 @@ const CATEGORY_STACK_COLORS = [
 ] as const;
 
 export interface WeeklyTrainingTrendsProps {
+  unitSystem?: UnitSystem;
   weeklyTrends?: WeeklyAnalyticsTrendsResult | null;
   weeklyTrendMetric: WeeklyTrendMetric;
   onChangeWeeklyTrendMetric: (metric: WeeklyTrendMetric) => void;
@@ -54,12 +57,14 @@ export interface WeeklyTrainingTrendsProps {
 }
 
 export const WeeklyTrainingTrends: React.FC<WeeklyTrainingTrendsProps> = ({
+  unitSystem = 'metric' as UnitSystem,
   weeklyTrends,
   weeklyTrendMetric,
   onChangeWeeklyTrendMetric,
   periodComparison
 }) => {
   const [showPeriodComparison, setShowPeriodComparison] = useState<boolean>(false);
+  const unitLabel = getWeightUnitLabel(unitSystem);
 
   const weeklyWeeks = weeklyTrends?.weeks ?? [];
 
@@ -102,14 +107,16 @@ export const WeeklyTrainingTrends: React.FC<WeeklyTrainingTrendsProps> = ({
     const includesOther = weeklyCategorySeriesKeys.includes('Other');
 
     return weeklyWeeks.map((week) => {
+      const displayWeekVol = convertWeightForDisplay(week.volume, unitSystem);
       const row: Record<string, any> = {
         ...week,
+        displayVolume: displayWeekVol,
         chartValue:
           weeklyTrendMetric === 'sets'
             ? week.completedSets
             : weeklyTrendMetric === 'sessions'
             ? week.completedSessions
-            : week.volume
+            : displayWeekVol
       };
 
       const volMap = week.volumeByCategory;
@@ -117,13 +124,13 @@ export const WeeklyTrainingTrends: React.FC<WeeklyTrainingTrendsProps> = ({
 
       if (volMap && Object.keys(volMap).length > 0) {
         topCategoryKeys.forEach((key) => {
-          const val = Number((volMap as Record<string, number>)[key] || 0);
+          const val = convertWeightForDisplay(Number((volMap as Record<string, number>)[key] || 0), unitSystem);
           row[`cat_${key}`] = Math.round(val * 100) / 100;
         });
 
         let otherSum = 0;
         Object.entries(volMap).forEach(([cat, rawVol]) => {
-          const vol = Number(rawVol || 0);
+          const vol = convertWeightForDisplay(Number(rawVol || 0), unitSystem);
           if (vol > 0) {
             breakdownEntries.push({ label: cat, volume: Math.round(vol * 100) / 100 });
             if (!topSet.has(cat)) {
@@ -139,12 +146,13 @@ export const WeeklyTrainingTrends: React.FC<WeeklyTrainingTrendsProps> = ({
       } else {
         let otherSum = 0;
         (week.categoryDistributionGroups || []).forEach((grp) => {
-          if (grp.volume > 0) {
-            breakdownEntries.push({ label: grp.label, volume: grp.volume });
+          const displayGrpVol = convertWeightForDisplay(grp.volume, unitSystem);
+          if (displayGrpVol > 0) {
+            breakdownEntries.push({ label: grp.label, volume: displayGrpVol });
             if (topSet.has(grp.label)) {
-              row[`cat_${grp.label}`] = grp.volume;
+              row[`cat_${grp.label}`] = displayGrpVol;
             } else {
-              otherSum += grp.volume;
+              otherSum += displayGrpVol;
             }
           }
         });
@@ -159,7 +167,7 @@ export const WeeklyTrainingTrends: React.FC<WeeklyTrainingTrendsProps> = ({
       row.categoryBreakdown = breakdownEntries;
       return row;
     });
-  }, [weeklyWeeks, weeklyTrendMetric, topCategoryKeys, weeklyCategorySeriesKeys]);
+  }, [weeklyWeeks, weeklyTrendMetric, topCategoryKeys, weeklyCategorySeriesKeys, unitSystem]);
 
   return (
     <Section
@@ -204,7 +212,7 @@ export const WeeklyTrainingTrends: React.FC<WeeklyTrainingTrendsProps> = ({
                     const num = Number(v) || 0;
                     if (weeklyTrendMetric === 'volume' || weeklyTrendMetric === 'category') {
                       if (num === 0) return '0';
-                      if (num < 1000) return `${Math.round(num)}kg`;
+                      if (num < 1000) return `${Math.round(num)}${unitLabel}`;
                       return `${(num / 1000).toFixed(1).replace(/\.0$/, '')}k`;
                     }
                     return `${Math.round(num)}`;
@@ -220,6 +228,7 @@ export const WeeklyTrainingTrends: React.FC<WeeklyTrainingTrendsProps> = ({
                       const breakdown = (d.categoryBreakdown && d.categoryBreakdown.length > 0)
                         ? d.categoryBreakdown
                         : (d.categoryDistributionGroups || []);
+                      const totalVolDisplay = d.displayVolume ?? convertWeightForDisplay(d.volume, unitSystem);
                       return (
                         <ChartTooltip>
                           <p className="text-zinc-300 font-bold">
@@ -232,18 +241,18 @@ export const WeeklyTrainingTrends: React.FC<WeeklyTrainingTrendsProps> = ({
                             <div className="space-y-0.5 pt-1">
                               {breakdown.map((grp: any) => (
                                 <p key={grp.label} className={cn(TYPOGRAPHY.caption, "tabular-nums text-zinc-200")}>
-                                  {grp.label}: {Math.round(grp.volume).toLocaleString()} kg
+                                  {grp.label}: {Math.round(grp.volume).toLocaleString()} {unitLabel}
                                 </p>
                               ))}
                               <p className={cn(TYPOGRAPHY.caption, "text-emerald-400 font-bold tabular-nums")}>
-                                Total: {Math.round(d.volume).toLocaleString()} kg
+                                Total: {Math.round(totalVolDisplay).toLocaleString()} {unitLabel}
                               </p>
                             </div>
                           ) : (
                             <>
                               <p className="text-emerald-400 font-bold text-sm tabular-nums">
                                 {weeklyTrendMetric === 'volume'
-                                  ? `${Math.round(d.volume).toLocaleString()} kg`
+                                  ? `${Math.round(totalVolDisplay).toLocaleString()} ${unitLabel}`
                                   : weeklyTrendMetric === 'sets'
                                   ? `${d.completedSets} completed sets`
                                   : `${d.completedSessions} completed sessions`}
@@ -319,7 +328,7 @@ export const WeeklyTrainingTrends: React.FC<WeeklyTrainingTrendsProps> = ({
                 </span>
                 {!showPeriodComparison && (
                   <p className={cn(TYPOGRAPHY.helperText, "tabular-nums mt-0.5")}>
-                    {Math.round(periodComparison.current.volume).toLocaleString()} kg ({periodComparison.volume.label}) ·{' '}
+                    {Math.round(convertWeightForDisplay(periodComparison.current.volume, unitSystem)).toLocaleString()} {unitLabel} ({periodComparison.volume.label}) ·{' '}
                     {periodComparison.current.completedSets} sets · {periodComparison.current.completedSessions} sessions
                   </p>
                 )}
@@ -344,10 +353,10 @@ export const WeeklyTrainingTrends: React.FC<WeeklyTrainingTrendsProps> = ({
                 <div className={cn("p-2.5 border", SURFACE.default, BORDER.subtle, RADIUS.badge)}>
                   <span className={cn(TYPOGRAPHY.label, "block")}>External Tonnage</span>
                   <span className={cn(TYPOGRAPHY.listValue, "block mt-0.5")}>
-                    {Math.round(periodComparison.current.volume).toLocaleString()} kg
+                    {Math.round(convertWeightForDisplay(periodComparison.current.volume, unitSystem)).toLocaleString()} {unitLabel}
                   </span>
                   <span className={cn(TYPOGRAPHY.helperText)}>
-                    Prior: {Math.round(periodComparison.previous.volume).toLocaleString()} kg ({periodComparison.volume.label})
+                    Prior: {Math.round(convertWeightForDisplay(periodComparison.previous.volume, unitSystem)).toLocaleString()} {unitLabel} ({periodComparison.volume.label})
                   </span>
                 </div>
                 <div className={cn("p-2.5 border", SURFACE.default, BORDER.subtle, RADIUS.badge)}>

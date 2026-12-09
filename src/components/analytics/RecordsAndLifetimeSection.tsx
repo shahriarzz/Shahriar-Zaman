@@ -1,8 +1,15 @@
 import React, { useState } from 'react';
 import { Award, ChevronDown, ChevronUp, Sparkles, Trophy } from 'lucide-react';
+import { UnitSystem } from '../../types/fitness';
 import { NonExternalExerciseProgressionSummary, ExerciseRepBandPRSummary } from '../../utils/fitnessDerivedSelectors';
 import { EXERCISE_LOAD_MODE_LABELS } from '../../utils/exerciseResolver';
 import { formatCompactWeight } from '../../utils/fitnessHelpers';
+import {
+  convertWeightForDisplay,
+  formatCompactTonnage,
+  formatWeight,
+  getWeightUnitLabel,
+} from '../../utils/unitConversion';
 import { haptics } from '../../utils/haptics';
 import { cn } from '../../lib/utils';
 import {
@@ -34,6 +41,7 @@ export interface PersonalBestRecordItem {
 }
 
 export interface RecordsAndLifetimeSectionProps {
+  unitSystem?: UnitSystem;
   recordsList: PersonalBestRecordItem[];
   e1RMPRsMap?: Map<string, { maxEpley: number }>;
   repBandPRs?: ExerciseRepBandPRSummary[];
@@ -47,6 +55,7 @@ export interface RecordsAndLifetimeSectionProps {
 }
 
 export const RecordsAndLifetimeSection: React.FC<RecordsAndLifetimeSectionProps> = ({
+  unitSystem = 'metric' as UnitSystem,
   recordsList,
   e1RMPRsMap,
   repBandPRs = [],
@@ -62,6 +71,7 @@ export const RecordsAndLifetimeSection: React.FC<RecordsAndLifetimeSectionProps>
   const [showAllRepBandPRs, setShowAllRepBandPRs] = useState<boolean>(false);
   const [showAllNonExternalProgressions, setShowAllNonExternalProgressions] = useState<boolean>(false);
   const [showSecondaryRecords, setShowSecondaryRecords] = useState<boolean>(false);
+  const unitLabel = getWeightUnitLabel(unitSystem);
 
   const visibleRecords = showAllRecords ? recordsList : recordsList.slice(0, 3);
   const visibleRepBandPRs = showAllRepBandPRs ? repBandPRs : repBandPRs.slice(0, 4);
@@ -117,11 +127,11 @@ export const RecordsAndLifetimeSection: React.FC<RecordsAndLifetimeSectionProps>
                     </div>
                     <div className="text-right shrink-0 tabular-nums">
                       <div className="text-sm font-black font-mono text-orange-400">
-                        {rec.weight}kg × {rec.reps}
+                        {formatWeight(rec.weight, unitSystem)} × {rec.reps}
                       </div>
                       <div className={cn(TYPOGRAPHY.label)}>
                         {canonicalE1RM !== undefined && canonicalE1RM > 0
-                          ? `Est. 1RM ~${canonicalE1RM}kg`
+                          ? `Est. 1RM ~${formatWeight(canonicalE1RM, unitSystem)}`
                           : 'Est. 1RM —'}
                       </div>
                     </div>
@@ -207,7 +217,7 @@ export const RecordsAndLifetimeSection: React.FC<RecordsAndLifetimeSectionProps>
                                   <div key={band} className={cn("p-1.5 border", SURFACE.default, BORDER.subtle, RADIUS.badge)}>
                                     <span className={cn(TYPOGRAPHY.micro, "text-zinc-400 block")}>{band}r</span>
                                     <span className="font-mono text-xs font-bold text-zinc-200 tabular-nums">
-                                      {rec ? `${rec.weight}×${rec.reps}` : '—'}
+                                      {rec ? `${Math.round(convertWeightForDisplay(rec.weight, unitSystem) * 10) / 10}×${rec.reps}` : '—'}
                                     </span>
                                   </div>
                                 );
@@ -338,9 +348,9 @@ export const RecordsAndLifetimeSection: React.FC<RecordsAndLifetimeSectionProps>
             />
             <StatCard
               label="Total Volume"
-              value={lifetimeVolume}
+              value={convertWeightForDisplay(lifetimeVolume, unitSystem)}
               formatValue={formatCompactWeight}
-              unit="kg"
+              unit={unitLabel}
               accent="zinc"
               sublabel="Cumulative external-load tonnage"
               info={{
@@ -355,7 +365,7 @@ export const RecordsAndLifetimeSection: React.FC<RecordsAndLifetimeSectionProps>
 
           <AchievementCard
             title="Biggest Week Ever"
-            value={biggestWeek.volume > 0 ? `${formatCompactWeight(biggestWeek.volume)} kg` : '0 kg'}
+            value={biggestWeek.volume > 0 ? formatCompactTonnage(biggestWeek.volume, unitSystem, true) : `0 ${unitLabel}`}
             subtitle={biggestWeek.weekStr}
             icon={<Trophy size={18} />}
           />

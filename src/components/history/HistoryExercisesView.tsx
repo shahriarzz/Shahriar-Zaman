@@ -33,10 +33,17 @@ import {
 } from '../ui';
 import { cn } from '../../lib/utils';
 import { haptics } from '../../utils/haptics';
-import { formatCompactWeight } from '../../utils/fitnessHelpers';
+import {
+  convertWeightForDisplay,
+  formatCompactTonnage,
+  formatDistance,
+  formatDurationSeconds,
+  formatWeight,
+  getWeightUnitLabel,
+} from '../../utils/unitConversion';
 import { parseStrictWeight } from '../../utils/fitnessCalculations';
 import { MUSCLE_CATEGORIES } from '../../utils/exerciseResolver';
-import { Workout } from '../../types/fitness';
+import { DistanceUnit, LegacyWorkout, Routine, UnitSystem } from '../../types/fitness';
 import { FitnessIndex } from '../../utils/fitnessDerivedSelectors';
 import { PREvent } from '../../utils/trainingIntelligence';
 import {
@@ -56,10 +63,12 @@ import type { HistoryProgressionChartProps } from '../HistoryProgressionChart';
 
 interface HistoryExercisesViewProps {
   index: FitnessIndex;
-  workoutMap: Map<string, Workout>;
+  workoutMap: Map<string, Routine | LegacyWorkout>;
   prEvents: PREvent[];
   loading?: boolean;
   todayStr?: string;
+  unitSystem?: UnitSystem;
+  distanceUnit?: DistanceUnit;
   exerciseSearch: string;
   onExerciseSearchChange: (value: string) => void;
   muscleFilter: string;
@@ -99,6 +108,8 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
   prEvents,
   loading = false,
   todayStr,
+  unitSystem = 'metric' as UnitSystem,
+  distanceUnit = 'km' as DistanceUnit,
   exerciseSearch,
   onExerciseSearchChange,
   muscleFilter,
@@ -122,6 +133,7 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
   const muscleSelectId = React.useId();
   const workoutTypeSelectId = React.useId();
   const frequencySelectId = React.useId();
+  const weightUnitLabel = getWeightUnitLabel(unitSystem);
 
   const listModel: HistoryExerciseListModel = React.useMemo(
     () =>
@@ -136,6 +148,8 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
           sort: exerciseSort,
         },
         todayStr,
+        unitSystem,
+        distanceUnit,
       }),
     [
       index,
@@ -146,6 +160,8 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
       frequencyFilter,
       exerciseSort,
       todayStr,
+      unitSystem,
+      distanceUnit,
     ]
   );
 
@@ -159,8 +175,9 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
       workoutMap,
       prEvents,
       todayStr,
+      unitSystem,
     });
-  }, [index, selectedExerciseId, chartRange, chartMetric, workoutMap, prEvents, todayStr]);
+  }, [index, selectedExerciseId, chartRange, chartMetric, workoutMap, prEvents, todayStr, unitSystem]);
 
   const hasActiveFilters =
     exerciseSearch.trim() !== '' ||
@@ -251,13 +268,18 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
             >
               Back to Exercises
             </Button>
-            <Badge
-              label={entry.category}
-              color={classification.capability === 'weighted' ? 'indigo' : 'emerald'}
-              variant="subtle"
-              size="md"
-              dot={false}
-            />
+            <div className="flex items-center gap-2">
+              {entry.resolvedExercise.archivedAt && (
+                <Badge label="Archived" color="zinc" variant="outline" size="sm" dot={false} />
+              )}
+              <Badge
+                label={entry.category}
+                color={classification.capability === 'weighted' ? 'indigo' : 'emerald'}
+                variant="subtle"
+                size="md"
+                dot={false}
+              />
+            </div>
           </div>
 
           <div className="space-y-1.5">
@@ -298,8 +320,8 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
             <>
               <StatCard
                 label="Weight PR"
-                value={weightPR ? weightPR.weight : null}
-                unit="kg"
+                value={weightPR ? Math.round(convertWeightForDisplay(weightPR.weight, unitSystem) * 10) / 10 : null}
+                unit={weightUnitLabel}
                 accent={weightPR ? 'orange' : 'zinc'}
                 icon={Trophy}
                 isUnavailable={!weightPR}
@@ -312,8 +334,8 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
               />
               <StatCard
                 label="Estimated 1RM PR"
-                value={e1RMPR ? Math.round(e1RMPR.maxEpley * 10) / 10 : null}
-                unit="kg"
+                value={e1RMPR ? Math.round(convertWeightForDisplay(e1RMPR.maxEpley, unitSystem) * 10) / 10 : null}
+                unit={weightUnitLabel}
                 accent={e1RMPR ? 'indigo' : 'zinc'}
                 icon={Sparkles}
                 isUnavailable={!e1RMPR}
@@ -344,8 +366,8 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
               {classification.hasMeaningfulAddedLoad && bestAddedLoadPerformance ? (
                 <StatCard
                   label="Peak Added Load"
-                  value={`+${bestAddedLoadPerformance.weight}`}
-                  unit="kg"
+                  value={`+${Math.round(convertWeightForDisplay(bestAddedLoadPerformance.weight, unitSystem) * 10) / 10}`}
+                  unit={weightUnitLabel}
                   accent="indigo"
                   icon={Dumbbell}
                   sublabel={`× ${bestAddedLoadPerformance.reps} reps · ${bestAddedLoadPerformance.date}`}
@@ -458,9 +480,9 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
             {allTimeHistoryRows.map((row, idx) => {
               const metricDisplay =
                 row.metricValue !== null
-                  ? activeMetricConfig.unit === 'kg'
-                    ? `${activeMetric === 'maxAddedLoad' ? '+' : ''}${Math.round(row.metricValue * 10) / 10}kg`
-                    : `${Math.round(row.metricValue)} reps`
+                  ? activeMetricConfig.unit === 'reps'
+                    ? `${Math.round(row.metricValue)} reps`
+                    : `${activeMetric === 'maxAddedLoad' ? '+' : ''}${Math.round(row.metricValue * 10) / 10}${activeMetricConfig.unit}`
                   : `${row.doneSetsCount} sets`;
 
               return (
@@ -500,13 +522,18 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
                     <div className="flex flex-wrap gap-1.5">
                       {row.sets.map((s, sIdx) => {
                         const weightNum = parseStrictWeight(s.weight, 0.0001, 5000) ?? 0;
+                        const trackingMode = entry.resolvedExercise.trackingMode;
                         const label =
-                          classification.capability === 'weighted'
+                          trackingMode === 'duration' && typeof s.durationSeconds === 'number'
+                            ? formatDurationSeconds(s.durationSeconds)
+                            : trackingMode === 'distance' && typeof s.distanceMeters === 'number'
+                            ? formatDistance(s.distanceMeters, distanceUnit)
+                            : classification.capability === 'weighted'
                             ? weightNum > 0
-                              ? `${weightNum}kg×${s.reps || '0'}`
+                              ? `${formatWeight(weightNum, unitSystem)}×${s.reps || '0'}`
                               : `${s.reps || '0'}r`
                             : weightNum > 0 && !classification.isAssisted
-                            ? `+${weightNum}kg×${s.reps || '0'}`
+                            ? `+${formatWeight(weightNum, unitSystem)}×${s.reps || '0'}`
                             : `${s.reps || '0'}r`;
                         return (
                           <span
@@ -533,7 +560,7 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
                       </div>
                       {classification.capability === 'weighted' && row.volume > 0 && (
                         <div className={cn(TYPOGRAPHY.micro, "text-zinc-400")}>
-                          Vol: {formatCompactWeight(row.volume)}kg
+                          Vol: {formatCompactTonnage(row.volume, unitSystem, true)}
                         </div>
                       )}
                     </div>
@@ -748,6 +775,9 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
                     {item.name}
                   </h3>
                   <Badge label={item.category} color="zinc" variant="outline" size="sm" dot={false} />
+                  {item.archivedAt && (
+                    <Badge label="Archived" color="zinc" variant="outline" size="sm" dot={false} />
+                  )}
                 </div>
 
                 <div className={cn(TYPOGRAPHY.metadata, "flex flex-wrap items-center gap-x-2.5 gap-y-1 text-zinc-400 tabular-nums")}>

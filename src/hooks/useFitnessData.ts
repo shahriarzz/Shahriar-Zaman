@@ -1,12 +1,20 @@
 import React, { useState, useRef, useEffect, useCallback, useReducer } from 'react';
-import { Workout, SessionLog, AppState, ExerciseDefinition, CURRENT_SCHEMA_VERSION } from '../types/fitness';
+import {
+  TrainingProgram,
+  Routine,
+  SessionLog,
+  AppState,
+  ExerciseDefinition,
+  CURRENT_SCHEMA_VERSION,
+} from '../types/fitness';
 import { loadInitialFitnessData, readCanonicalSnapshotEnvelope } from '../utils/fitnessMigration';
 import { databaseTransition } from '../state/persistence/databaseMachine';
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../lib/safeStorage';
 
 export interface FitnessDatabaseSnapshot {
   exerciseDefinitions: ExerciseDefinition[];
-  workouts: Workout[];
+  programs: TrainingProgram[];
+  routines: Routine[];
   logs: Record<string, SessionLog>;
   appState: AppState;
 }
@@ -31,22 +39,8 @@ export interface CommitFitnessSnapshotOptions {
 }
 
 /**
- * Unified persistence function writing a single versioned snapshot payload
+ * Unified persistence function writing a single versioned schema-v3 snapshot payload
  * with staged commit protection against interrupted writes or quota exhaustion.
- *
- * Staged-Write & Recovery Policy:
- * 1. Write the new versioned payload to `gl_snapshot_staging`.
- * 2. Write the canonical payload to `gl_database_snapshot`.
- * 3. Verify that `gl_database_snapshot` was written successfully and matches serialized.
- * 4. Only once the canonical write is verified, remove `gl_snapshot_staging`.
- * 5. On failure (e.g. quota exhaustion during step 2): do NOT delete `gl_snapshot_staging`.
- *    Startup recovery (`loadInitialFitnessData`) detects `gl_snapshot_staging` if the canonical
- *    snapshot was corrupted or interrupted mid-write, and safely promotes it.
- *
- * Legacy Discrete Storage Mirrors:
- * The discrete keys (`gl_exercise_definitions`, `gl_workouts`, `gl_logs`, `gl_state`, `gl_schema_version`)
- * are maintained as a best-effort mirror for backward compatibility with v1.x loaders,
- * external backup scripts, and offline recovery if snapshot corruption occurs.
  */
 export function persistFitnessDatabase(
   snapshot: FitnessDatabaseSnapshot,
@@ -55,7 +49,7 @@ export function persistFitnessDatabase(
   const versionedPayload: VersionedFitnessSnapshot = {
     schemaVersion: CURRENT_SCHEMA_VERSION,
     timestamp: Date.now(),
-    data: snapshot
+    data: snapshot,
   };
   if (options && 'lastReconciliationOperationId' in options) {
     versionedPayload.lastReconciliationOperationId = options.lastReconciliationOperationId ?? null;
@@ -78,7 +72,7 @@ export function persistFitnessDatabase(
   const canonicalWrite = safeSetItem('gl_database_snapshot', serialized);
   if (!canonicalWrite.ok) {
     const errorMsg = `Canonical snapshot write failure: ${canonicalWrite.error.message}`;
-    console.warn(errorMsg, "; preserving staging copy for recovery");
+    console.warn(errorMsg, '; preserving staging copy for recovery');
     throw new Error(errorMsg);
   }
 
@@ -90,19 +84,20 @@ export function persistFitnessDatabase(
     throw new Error(errorMsg);
   }
   if (readBackRes.value !== serialized) {
-    const errorMsg = "Read-back verification failed: written snapshot does not match serialized payload";
+    const errorMsg = 'Read-back verification failed: written snapshot does not match serialized payload';
     console.warn(errorMsg);
     throw new Error(errorMsg);
   }
 
-  // Only remove staging once the canonical write has been fully committed and verified
   safeRemoveItem('gl_snapshot_staging');
 
-  // 4. Best-effort mirror to lightweight legacy discrete keys (without duplicating full logs history)
+  // 4. Best-effort mirror to lightweight discrete keys (without duplicating full logs history)
   safeSetItem('gl_exercise_definitions', JSON.stringify(snapshot.exerciseDefinitions));
-  safeSetItem('gl_workouts', JSON.stringify(snapshot.workouts));
+  safeSetItem('gl_programs', JSON.stringify(snapshot.programs));
+  safeSetItem('gl_routines', JSON.stringify(snapshot.routines));
   safeSetItem('gl_state', JSON.stringify(snapshot.appState));
   safeSetItem('gl_schema_version', String(CURRENT_SCHEMA_VERSION));
+  safeRemoveItem('gl_workouts');
   safeRemoveItem('gl_logs');
 
   return { success: true };
@@ -115,41 +110,51 @@ export function useFitnessData() {
     return {
       data,
       lastReconciliationOperationId: env.status === 'ok' ? env.lastReconciliationOperationId : null,
-      resetOrigin: env.status === 'ok' ? env.resetOrigin : false
+      resetOrigin: env.status === 'ok' ? env.resetOrigin : false,
     };
   });
   const initialData = initialBoot.data;
 
   const [exerciseDefinitions, setExerciseDefinitionsState] = useState<ExerciseDefinition[]>(initialData.defs);
-  const [workouts, setWorkoutsState] = useState<Workout[]>(initialData.workouts);
+  const [programs, setProgramsState] = useState<TrainingProgram[]>(initialData.programs);
+  const [routines, setRoutinesState] = useState<Routine[]>(initialData.routines);
   const [logs, setLogsState] = useState<Record<string, SessionLog>>(initialData.logs);
   const [appState, setAppStateState] = useState<AppState>(initialData.appState);
+  const [migrationWarnings, setMigrationWarnings] = useState<string[]>(initialData.migrationWarnings ?? []);
 
   // Synchronous refs for async & subscription operations
   const exerciseDefsRef = useRef<ExerciseDefinition[]>(exerciseDefinitions);
-  const workoutsRef = useRef<Workout[]>(workouts);
+  const programsRef = useRef<TrainingProgram[]>(programs);
+  const routinesRef = useRef<Routine[]>(routines);
   const logsRef = useRef<Record<string, SessionLog>>(logs);
   const appStateRef = useRef<AppState>(appState);
 
-  // Setters that keep refs updated immediately
   const setExerciseDefinitions = useCallback((action: React.SetStateAction<ExerciseDefinition[]>) => {
-    setExerciseDefinitionsState(prev => {
+    setExerciseDefinitionsState((prev) => {
       const next = typeof action === 'function' ? (action as (p: ExerciseDefinition[]) => ExerciseDefinition[])(prev) : action;
       exerciseDefsRef.current = next;
       return next;
     });
   }, []);
 
-  const setWorkouts = useCallback((action: React.SetStateAction<Workout[]>) => {
-    setWorkoutsState(prev => {
-      const next = typeof action === 'function' ? (action as (p: Workout[]) => Workout[])(prev) : action;
-      workoutsRef.current = next;
+  const setPrograms = useCallback((action: React.SetStateAction<TrainingProgram[]>) => {
+    setProgramsState((prev) => {
+      const next = typeof action === 'function' ? (action as (p: TrainingProgram[]) => TrainingProgram[])(prev) : action;
+      programsRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const setRoutines = useCallback((action: React.SetStateAction<Routine[]>) => {
+    setRoutinesState((prev) => {
+      const next = typeof action === 'function' ? (action as (p: Routine[]) => Routine[])(prev) : action;
+      routinesRef.current = next;
       return next;
     });
   }, []);
 
   const setLogs = useCallback((action: React.SetStateAction<Record<string, SessionLog>>) => {
-    setLogsState(prev => {
+    setLogsState((prev) => {
       const next = typeof action === 'function' ? (action as (p: Record<string, SessionLog>) => Record<string, SessionLog>)(prev) : action;
       logsRef.current = next;
       return next;
@@ -157,7 +162,7 @@ export function useFitnessData() {
   }, []);
 
   const setAppState = useCallback((action: React.SetStateAction<AppState>) => {
-    setAppStateState(prev => {
+    setAppStateState((prev) => {
       const next = typeof action === 'function' ? (action as (p: AppState) => AppState)(prev) : action;
       appStateRef.current = next;
       return next;
@@ -169,26 +174,27 @@ export function useFitnessData() {
   const lastReconciliationOperationIdRef = useRef<string | null>(initialBoot.lastReconciliationOperationId);
   const resetOriginRef = useRef<boolean>(initialBoot.resetOrigin);
 
-  // Atomic snapshot setter to apply full state without intermediate inconsistent states
   const applyFitnessDatabaseSnapshot = useCallback((snapshot: FitnessDatabaseSnapshot) => {
     exerciseDefsRef.current = snapshot.exerciseDefinitions;
-    workoutsRef.current = snapshot.workouts;
+    programsRef.current = snapshot.programs;
+    routinesRef.current = snapshot.routines;
     logsRef.current = snapshot.logs;
     appStateRef.current = snapshot.appState;
 
     setExerciseDefinitionsState(snapshot.exerciseDefinitions);
-    setWorkoutsState(snapshot.workouts);
+    setProgramsState(snapshot.programs);
+    setRoutinesState(snapshot.routines);
     setLogsState(snapshot.logs);
     setAppStateState(snapshot.appState);
   }, []);
 
-  // Isolate and reset local state to fresh defaults on logout or user switch.
-  // Anonymous tombstone cleanup is owned by resetAccountCoordinator; IndexedDB backup clearing is handled by backup manager.
   const resetToDefaultData = useCallback((): FitnessDatabaseSnapshot => {
     const removals = [
       safeRemoveItem('gl_database_snapshot'),
       safeRemoveItem('gl_snapshot_staging'),
       safeRemoveItem('gl_exercise_definitions'),
+      safeRemoveItem('gl_programs'),
+      safeRemoveItem('gl_routines'),
       safeRemoveItem('gl_workouts'),
       safeRemoveItem('gl_logs'),
       safeRemoveItem('gl_state'),
@@ -204,19 +210,21 @@ export function useFitnessData() {
     const fresh = loadInitialFitnessData();
     const snapshot: FitnessDatabaseSnapshot = {
       exerciseDefinitions: fresh.defs,
-      workouts: fresh.workouts,
+      programs: fresh.programs,
+      routines: fresh.routines,
       logs: fresh.logs,
-      appState: fresh.appState
+      appState: fresh.appState,
     };
     try {
       persistFitnessDatabase(snapshot, {
         lastReconciliationOperationId: null,
-        resetOrigin: true
+        resetOrigin: true,
       });
       lastCommittedSnapshotRef.current = snapshot;
     } catch {
       // Best-effort marker write; loadInitialFitnessData already seeded defaults
     }
+    setMigrationWarnings(fresh.migrationWarnings ?? []);
     dispatchDb({ type: 'RESET' });
     applyFitnessDatabaseSnapshot(snapshot);
     return snapshot;
@@ -228,9 +236,10 @@ export function useFitnessData() {
   ): { success: boolean; snapshot: FitnessDatabaseSnapshot } => {
     const nextSnapshot: FitnessDatabaseSnapshot = {
       exerciseDefinitions: partialSnapshot.exerciseDefinitions ?? exerciseDefsRef.current,
-      workouts: partialSnapshot.workouts ?? workoutsRef.current,
+      programs: partialSnapshot.programs ?? programsRef.current,
+      routines: partialSnapshot.routines ?? routinesRef.current,
       logs: partialSnapshot.logs ?? logsRef.current,
-      appState: partialSnapshot.appState ?? appStateRef.current
+      appState: partialSnapshot.appState ?? appStateRef.current,
     };
 
     const nextReconciliationOpId =
@@ -248,7 +257,7 @@ export function useFitnessData() {
     try {
       persistFitnessDatabase(nextSnapshot, {
         lastReconciliationOperationId: nextReconciliationOpId,
-        resetOrigin: nextResetOrigin
+        resetOrigin: nextResetOrigin,
       });
       lastCommittedSnapshotRef.current = nextSnapshot;
       lastReconciliationOperationIdRef.current = nextReconciliationOpId;
@@ -259,15 +268,15 @@ export function useFitnessData() {
       throw err;
     }
 
-    // Synchronously update refs to represent committed data immediately
     exerciseDefsRef.current = nextSnapshot.exerciseDefinitions;
-    workoutsRef.current = nextSnapshot.workouts;
+    programsRef.current = nextSnapshot.programs;
+    routinesRef.current = nextSnapshot.routines;
     logsRef.current = nextSnapshot.logs;
     appStateRef.current = nextSnapshot.appState;
 
-    // Publish committed state to React consumers
     if (partialSnapshot.exerciseDefinitions !== undefined) setExerciseDefinitionsState(nextSnapshot.exerciseDefinitions);
-    if (partialSnapshot.workouts !== undefined) setWorkoutsState(nextSnapshot.workouts);
+    if (partialSnapshot.programs !== undefined) setProgramsState(nextSnapshot.programs);
+    if (partialSnapshot.routines !== undefined) setRoutinesState(nextSnapshot.routines);
     if (partialSnapshot.logs !== undefined) setLogsState(nextSnapshot.logs);
     if (partialSnapshot.appState !== undefined) setAppStateState(nextSnapshot.appState);
 
@@ -277,16 +286,17 @@ export function useFitnessData() {
   const retryStorageCommit = useCallback((): { success: boolean; error?: string } => {
     const currentSnapshot: FitnessDatabaseSnapshot = {
       exerciseDefinitions: exerciseDefsRef.current,
-      workouts: workoutsRef.current,
+      programs: programsRef.current,
+      routines: routinesRef.current,
       logs: logsRef.current,
-      appState: appStateRef.current
+      appState: appStateRef.current,
     };
 
     dispatchDb({ type: 'RECOVERY_STARTED' });
     try {
       persistFitnessDatabase(currentSnapshot, {
         lastReconciliationOperationId: lastReconciliationOperationIdRef.current,
-        resetOrigin: resetOriginRef.current
+        resetOrigin: resetOriginRef.current,
       });
       lastCommittedSnapshotRef.current = currentSnapshot;
       dispatchDb({ type: 'RECOVERY_SUCCEEDED' });
@@ -298,7 +308,6 @@ export function useFitnessData() {
     }
   }, []);
 
-  // Background persistence effect with reference deduplication to prevent redundant serialization
   const isFirstMountRef = useRef(true);
   useEffect(() => {
     if (isFirstMountRef.current) {
@@ -309,7 +318,8 @@ export function useFitnessData() {
     if (
       lastCommitted &&
       lastCommitted.exerciseDefinitions === exerciseDefinitions &&
-      lastCommitted.workouts === workouts &&
+      lastCommitted.programs === programs &&
+      lastCommitted.routines === routines &&
       lastCommitted.logs === logs &&
       lastCommitted.appState === appState
     ) {
@@ -318,16 +328,17 @@ export function useFitnessData() {
 
     const currentSnapshot: FitnessDatabaseSnapshot = {
       exerciseDefinitions,
-      workouts,
+      programs,
+      routines,
       logs,
-      appState
+      appState,
     };
 
     dispatchDb({ type: 'WRITE_STARTED' });
     try {
       persistFitnessDatabase(currentSnapshot, {
         lastReconciliationOperationId: lastReconciliationOperationIdRef.current,
-        resetOrigin: false
+        resetOrigin: false,
       });
       lastCommittedSnapshotRef.current = currentSnapshot;
       resetOriginRef.current = false;
@@ -335,16 +346,24 @@ export function useFitnessData() {
     } catch (err: any) {
       dispatchDb({ type: 'WRITE_FAILED', error: err?.message || String(err) });
     }
-  }, [exerciseDefinitions, workouts, logs, appState]);
+  }, [exerciseDefinitions, programs, routines, logs, appState]);
+
+  const dismissMigrationWarnings = useCallback(() => {
+    setMigrationWarnings([]);
+  }, []);
 
   return {
     exerciseDefinitions,
     setExerciseDefinitions,
     exerciseDefsRef,
 
-    workouts,
-    setWorkouts,
-    workoutsRef,
+    programs,
+    setPrograms,
+    programsRef,
+
+    routines,
+    setRoutines,
+    routinesRef,
 
     logs,
     setLogs,
@@ -354,10 +373,12 @@ export function useFitnessData() {
     setAppState,
     appStateRef,
 
+    migrationWarnings,
+    dismissMigrationWarnings,
     databaseLifecycleState,
     applyFitnessDatabaseSnapshot,
     resetToDefaultData,
     commitFitnessSnapshot,
-    retryStorageCommit
+    retryStorageCommit,
   };
 }

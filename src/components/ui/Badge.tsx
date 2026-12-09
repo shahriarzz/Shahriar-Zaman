@@ -13,6 +13,7 @@ import {
   TRANSITION,
 } from '../../styles/tokens';
 import { renderIcon, IconProp } from './renderIcon';
+import { getContrastRatio, parseHexRgb, RgbTuple } from '../../utils/colorContrast';
 
 export type BadgeTone = 'achievement' | 'success' | 'warning' | 'destructive' | 'info' | 'neutral';
 
@@ -37,32 +38,11 @@ const TONE_PRESETS: Record<BadgeTone, { color: SemanticColor; variant: 'solid' |
   neutral: { color: 'zinc', variant: 'subtle' },
 };
 
-function parseHexRgb(hex?: string): [number, number, number] | null {
-  if (!hex) return null;
-  const cleaned = hex.replace('#', '');
-  if (cleaned.length !== 6 || !/^[0-9a-fA-F]{6}$/.test(cleaned)) return null;
-  return [
-    parseInt(cleaned.substring(0, 2), 16),
-    parseInt(cleaned.substring(2, 4), 16),
-    parseInt(cleaned.substring(4, 6), 16),
-  ];
-}
-
-function getRelativeLuminance(r: number, g: number, b: number): number {
-  const linear = [r, g, b].map((c) => {
-    const s = c / 255;
-    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-  });
-  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
-}
-
 function getContrastTextColor(hex?: string): string {
   const rgb = parseHexRgb(hex);
   if (rgb) {
-    const [r, g, b] = rgb;
-    const luminance = getRelativeLuminance(r, g, b);
-    const blackContrast = (luminance + 0.05) / 0.05;
-    const whiteContrast = 1.05 / (luminance + 0.05);
+    const blackContrast = getContrastRatio(rgb, [0, 0, 0]);
+    const whiteContrast = getContrastRatio(rgb, [255, 255, 255]);
     return blackContrast >= whiteContrast ? '#000000' : '#ffffff';
   }
   return '#ffffff';
@@ -73,7 +53,7 @@ function getAccessibleSubtleTextColor(hex: string, variant: 'subtle' | 'outline'
   if (!rgb) return hex;
   const [r, g, b] = rgb;
   // Approximate dark subtle chip background (alpha 0x22 over elevated dark surface) vs transparent
-  const bgRgb: [number, number, number] =
+  const bgRgb: RgbTuple =
     variant === 'subtle'
       ? [
           Math.round(r * (0x22 / 255) + 20 * (1 - 0x22 / 255)),
@@ -81,10 +61,7 @@ function getAccessibleSubtleTextColor(hex: string, variant: 'subtle' | 'outline'
           Math.round(b * (0x22 / 255) + 27 * (1 - 0x22 / 255)),
         ]
       : [20, 20, 27];
-  const bgLum = getRelativeLuminance(bgRgb[0], bgRgb[1], bgRgb[2]);
-  const fgLum = getRelativeLuminance(r, g, b);
-  const contrast = (Math.max(fgLum, bgLum) + 0.05) / (Math.min(fgLum, bgLum) + 0.05);
-  if (contrast >= 4.6) {
+  if (getContrastRatio(rgb, bgRgb) >= 4.6) {
     return hex;
   }
   // Lighten toward white until contrast >= 4.8:1
@@ -92,8 +69,7 @@ function getAccessibleSubtleTextColor(hex: string, variant: 'subtle' | 'outline'
     const nr = Math.round(r + (255 - r) * t);
     const ng = Math.round(g + (255 - g) * t);
     const nb = Math.round(b + (255 - b) * t);
-    const lum = getRelativeLuminance(nr, ng, nb);
-    if ((lum + 0.05) / (bgLum + 0.05) >= 4.8) {
+    if (getContrastRatio([nr, ng, nb], bgRgb) >= 4.8) {
       return `#${[nr, ng, nb].map((c) => c.toString(16).padStart(2, '0')).join('')}`;
     }
   }

@@ -1,22 +1,58 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { format, subDays } from 'date-fns';
 import { motion, useReducedMotion } from 'motion/react';
-import { ChevronLeft, ChevronDown, Plus, Check, CheckCircle2, Trophy, Clock, Zap, Trash2 } from 'lucide-react';
+import { ChevronLeft, ChevronDown, Plus, Check, CheckCircle2, Trophy, Clock, Zap, Trash2, ArrowLeftRight, Search } from 'lucide-react';
 import { useFitness } from '../context/FitnessContext';
 import { useActiveSessionContext } from '../context/ActiveSessionContext';
 import { useConfirm } from '../context/ConfirmContext';
-import { Workout, Exercise, SetLog, WorkoutType, ExerciseDefinition } from '../types/fitness';
-import { WORKOUT_COLORS, dk, generateId, getAdjustedCycleStart, resolveWorkoutExercise, formatCompactWeight } from '../utils/fitnessHelpers';
-import { resolveExerciseLoadMode } from '../utils/exerciseResolver';
+import {
+  Routine,
+  RoutineExercise,
+  ResolvedRoutineExercise,
+  LegacyWorkout,
+  SetLog,
+  SetType,
+  WorkoutType,
+  ExerciseDefinition,
+  ExerciseSnapshot,
+  RoutineSnapshot,
+  SessionLog,
+  UnitSystem,
+  DistanceUnit,
+} from '../types/fitness';
+import { WORKOUT_COLORS, dk, generateId, getAdjustedCycleStart } from '../utils/fitnessHelpers';
+import {
+  resolveExerciseLoadMode,
+  resolveRoutineExercise,
+  resolveWorkoutExercise,
+  filterExerciseDefinitions,
+  formatEquipmentSummary,
+  formatMuscleSummary,
+  createExerciseDefinitionMap,
+} from '../utils/exerciseResolver';
 import {
   sanitizeSessionLog,
   calculateSetsVolume,
   calculateE1RM,
   parseStrictWeight,
   parseStrictReps,
+  parseStrictRpe,
+  parseStrictRir,
   sanitizeWorkoutSetCount,
-  CYCLE_LENGTH,
-  isValidCalendarDate
+  isValidCalendarDate,
 } from '../utils/fitnessCalculations';
+import { buildExerciseSnapshotFromDef } from '../utils/fitnessMigration';
+import {
+  formatWeight,
+  formatCompactTonnage,
+  formatStoredWeightStringForInput,
+  parseWeightInputToCanonicalString,
+  getWeightUnitLabel,
+  convertDistanceForDisplay,
+  convertDistanceInputToMeters,
+  formatDurationSeconds,
+  formatDistance,
+} from '../utils/unitConversion';
 import { useFitnessDerivedData } from '../hooks/useFitnessDerivedData';
 import {
   ExerciseSessionHistoryEntry,
@@ -25,7 +61,7 @@ import {
   isNewPersonalBest,
   selectBestPreviousSet,
   compareExercisePerformanceToPrevious,
-  getProgrammedFinishStatus
+  getProgrammedFinishStatus,
 } from '../utils/fitnessDerivedSelectors';
 import { cn } from '../lib/utils';
 import { haptics } from '../utils/haptics';
@@ -33,11 +69,11 @@ import { buildApiUrl } from '../utils/apiConfig';
 import { generateClientCoachingFallback } from '../utils/aiAdviceFallback';
 import {
   initialSessionLifecycleState,
-  sessionLifecycleTransition
+  sessionLifecycleTransition,
 } from '../state/session/sessionMachine';
 import {
   initialCoachingState,
-  coachingTransition
+  coachingTransition,
 } from '../state/session/coachingMachine';
 import {
   Card,
@@ -53,7 +89,7 @@ import {
   Dialog,
   DialogHeader,
   DialogBody,
-  DialogFooter
+  DialogFooter,
 } from './ui';
 import { TYPOGRAPHY, SURFACE, BORDER, RADIUS, TRANSITION, MOTION_CONFIG, DURATION, CONTROL_HEIGHT, FOCUS } from '../styles/tokens';
 
@@ -68,45 +104,54 @@ export interface SessionPR {
 }
 
 export interface CalculateSessionPRsParams {
-  workout: Workout;
+  routine?: Routine | LegacyWorkout;
+  workout?: Routine | LegacyWorkout;
   sessionSets: Record<string, SetLog[]>;
   exerciseDefinitions: ExerciseDefinition[];
+  exerciseSubstitutions?: Record<string, string>;
   getWeightPRForExercise: (exDefId: string) => WeightPRRecord | null;
   getE1RMPRForExercise?: (exDefId: string) => E1RMPRRecord | null;
+}
+
+function buildRoutineSnapshotSafe(routine: Routine): RoutineSnapshot {
+  return {
+    name: routine.name || 'Training Session',
+    type: routine.type || 'custom',
+    ...(routine.description ? { description: routine.description } : {}),
+  };
+}
+
+function isRoutineShape(target: Routine | LegacyWorkout | null | undefined): target is Routine {
+  return Boolean(target && 'exerciseAssignments' in target && Array.isArray(target.exerciseAssignments));
 }
 
 /**
  * Pure evaluator for session qualifying PRs against pre-session canonical history.
  * Must be executed BEFORE persisting the session via addLog() so comparisons
  * evaluate today's performance against historical records rather than against itself.
- *
- * Invariants:
- * - Only completed sets (done === true, weight > 0, reps > 0) are considered.
- * - Compares today's heaviest weight and highest reps against pre-session getWeightPRForExercise().
- * - Compares today's highest calculated e1RM against pre-session getE1RMPRForExercise().
- * - New exercises with no previous PR count as baseline PRs (isNew: true).
- * - Smashed existing PRs have isNew: false.
- * - Sets establishing both weight PR and e1RM PR count as exactly ONE PR event.
  */
 export function calculateSessionPRs({
+  routine,
   workout,
   sessionSets,
   exerciseDefinitions,
+  exerciseSubstitutions,
   getWeightPRForExercise,
-  getE1RMPRForExercise
+  getE1RMPRForExercise,
 }: CalculateSessionPRsParams): SessionPR[] {
-  if (!workout || !workout.exercises) return [];
-  const prs: SessionPR[] = [];
+  const target = routine ?? workout;
+  if (!target) return [];
 
-  workout.exercises.forEach(ex => {
-    const exDefId = ex.exerciseDefinitionId;
-    const resolvedEx = resolveWorkoutExercise(ex, exerciseDefinitions);
-    const exName = resolvedEx.name || 'Exercise';
+  const defsMap = createExerciseDefinitionMap(exerciseDefinitions);
+  const aggregatedByDefId = new Map<string, { exName: string; validDoneToday: { w: number; r: number }[] }>();
+
+  const collectAssignment = (assignmentKey: string, performedDefId: string, resolvedEx: ResolvedRoutineExercise) => {
     if (resolveExerciseLoadMode(resolvedEx) !== 'external') return;
-    const todaySets = sessionSets[exDefId] || [];
+    if (resolvedEx.trackingMode && resolvedEx.trackingMode !== 'weight_reps') return;
+    const todaySets = sessionSets[assignmentKey] || [];
     const validDoneToday: { w: number; r: number }[] = [];
-    todaySets.forEach(s => {
-      if (!s.done) return;
+    todaySets.forEach((s) => {
+      if (!s.done || s.setType === 'warmup') return;
       const w = parseStrictWeight(s.weight, 0.0001, 5000);
       const r = parseStrictReps(s.reps, 1, 1000);
       if (w !== null && r !== null) {
@@ -115,7 +160,34 @@ export function calculateSessionPRs({
     });
     if (validDoneToday.length === 0) return;
 
-    // 1. Find heaviest weight lifted today, and highest reps at that max weight
+    const existing = aggregatedByDefId.get(performedDefId);
+    if (existing) {
+      existing.validDoneToday.push(...validDoneToday);
+    } else {
+      aggregatedByDefId.set(performedDefId, {
+        exName: resolvedEx.name || 'Exercise',
+        validDoneToday,
+      });
+    }
+  };
+
+  if (isRoutineShape(target)) {
+    target.exerciseAssignments.forEach((assignment) => {
+      const performedDefId = exerciseSubstitutions?.[assignment.id] || assignment.exerciseDefinitionId;
+      const resolvedEx = resolveRoutineExercise(assignment, defsMap, performedDefId);
+      collectAssignment(assignment.id, performedDefId, resolvedEx);
+    });
+  } else if (target && 'exercises' in target && Array.isArray(target.exercises)) {
+    target.exercises.forEach((ex) => {
+      const performedDefId = exerciseSubstitutions?.[ex.id] || ex.exerciseDefinitionId;
+      const resolvedEx = resolveWorkoutExercise(ex, defsMap);
+      collectAssignment(ex.exerciseDefinitionId, performedDefId, resolvedEx);
+    });
+  }
+
+  const prs: SessionPR[] = [];
+
+  aggregatedByDefId.forEach(({ exName, validDoneToday }, exDefId) => {
     let todayMaxWeight = 0;
     let todayMaxReps = 0;
     validDoneToday.forEach(({ w, r }) => {
@@ -129,7 +201,6 @@ export function calculateSessionPRs({
 
     if (todayMaxWeight <= 0) return;
 
-    // 2. Find best e1RM lifted today and the set details for that best e1RM
     let todayMaxE1RM = 0;
     let bestE1RMWeight = 0;
     let bestE1RMReps = 0;
@@ -150,7 +221,6 @@ export function calculateSessionPRs({
     const hasHistory = hasWeightHistory || hasE1RMHistory;
 
     if (!hasHistory) {
-      // New exercise with no previous PR counts as a baseline PR
       prs.push({
         exerciseDefinitionId: exDefId,
         name: exName,
@@ -158,20 +228,18 @@ export function calculateSessionPRs({
         reps: String(todayMaxReps),
         isNew: true,
         isWeightPR: true,
-        isE1RMPR: true
+        isE1RMPR: true,
       });
       return;
     }
 
-    // Evaluate Weight PR using canonical isNewPersonalBest helper
     const isWeightPR = isNewPersonalBest({ weight: todayMaxWeight, reps: todayMaxReps }, prevWeightPR);
-
-    // Evaluate e1RM PR
-    const prevMaxE1 = prevE1RMPR?.maxEpley ?? (prevWeightPR && prevWeightPR.weight > 0 ? calculateE1RM(prevWeightPR.weight, prevWeightPR.reps) : 0);
+    const prevMaxE1 =
+      prevE1RMPR?.maxEpley ??
+      (prevWeightPR && prevWeightPR.weight > 0 ? calculateE1RM(prevWeightPR.weight, prevWeightPR.reps) : 0);
     const isE1RMPR = prevMaxE1 > 0 ? todayMaxE1RM > prevMaxE1 : todayMaxE1RM > 0;
 
     if (isWeightPR || isE1RMPR) {
-      // Exactly ONE PR event for this exercise even if both weight PR and e1RM PR are established
       if (isWeightPR) {
         prs.push({
           exerciseDefinitionId: exDefId,
@@ -180,10 +248,9 @@ export function calculateSessionPRs({
           reps: String(todayMaxReps),
           isNew: false,
           isWeightPR: true,
-          isE1RMPR
+          isE1RMPR,
         });
       } else {
-        // e1RM PR only
         prs.push({
           exerciseDefinitionId: exDefId,
           name: exName,
@@ -191,7 +258,7 @@ export function calculateSessionPRs({
           reps: String(bestE1RMReps),
           isNew: false,
           isWeightPR: false,
-          isE1RMPR: true
+          isE1RMPR: true,
         });
       }
     }
@@ -201,29 +268,43 @@ export function calculateSessionPRs({
 }
 
 export function getSessionSetCounts(
-  workout: Workout | null | undefined,
+  workout: Routine | LegacyWorkout | null | undefined,
   sessionSets: Record<string, SetLog[]>
 ): { completedSets: number; targetSets: number } {
-  if (!workout || !Array.isArray(workout.exercises) || workout.exercises.length === 0) {
+  if (!workout) {
     return { completedSets: 0, targetSets: 0 };
   }
 
   let completedSets = 0;
   let targetSets = 0;
 
-  workout.exercises.forEach((ex) => {
-    const setsForEx = sessionSets[ex.exerciseDefinitionId] || [];
-    const exCompleted = setsForEx.filter((s) => s?.done === true).length;
-    const exTarget = Math.max(ex.sets || 0, setsForEx.length);
-    completedSets += exCompleted;
-    targetSets += exTarget;
-  });
+  if (isRoutineShape(workout)) {
+    workout.exerciseAssignments.forEach((ex) => {
+      const setsForEx = sessionSets[ex.id] || [];
+      const exCompleted = setsForEx.filter((s) => s?.done === true).length;
+      const prescribedCount =
+        Array.isArray(ex.setPrescriptions) && ex.setPrescriptions.length > 0
+          ? ex.setPrescriptions.length
+          : ex.prescribedSets || 0;
+      const exTarget = Math.max(prescribedCount, setsForEx.length);
+      completedSets += exCompleted;
+      targetSets += exTarget;
+    });
+  } else if ('exercises' in workout && Array.isArray(workout.exercises)) {
+    workout.exercises.forEach((ex) => {
+      const setsForEx = sessionSets[ex.exerciseDefinitionId] || [];
+      const exCompleted = setsForEx.filter((s) => s?.done === true).length;
+      const exTarget = Math.max(ex.sets || 0, setsForEx.length);
+      completedSets += exCompleted;
+      targetSets += exTarget;
+    });
+  }
 
   return { completedSets, targetSets };
 }
 
 export function areAllProgrammedSetsDone(
-  workout: Workout | null | undefined,
+  workout: Routine | LegacyWorkout | null | undefined,
   sessionSets: Record<string, SetLog[]>
 ): boolean {
   const status = getProgrammedFinishStatus(workout, sessionSets);
@@ -231,29 +312,42 @@ export function areAllProgrammedSetsDone(
 }
 
 export function computeSessionVolumeByLoadMode(
-  workout: Workout | null | undefined,
+  workout: Routine | LegacyWorkout | null | undefined,
   sessionSets: Record<string, SetLog[]>,
-  exerciseDefinitions: ExerciseDefinition[]
+  exerciseDefinitions: ExerciseDefinition[],
+  exerciseSubstitutions?: Record<string, string>,
+  exerciseSnapshots?: Record<string, ExerciseSnapshot>
 ): number {
   if (!sessionSets) return 0;
+  const defsMap = createExerciseDefinitionMap(exerciseDefinitions);
   let total = 0;
-  Object.entries(sessionSets).forEach(([exDefId, sets]) => {
+
+  Object.entries(sessionSets).forEach(([assignmentKey, sets]) => {
     if (!Array.isArray(sets) || sets.length === 0) return;
-    const workoutEx = workout?.exercises?.find((e) => e.exerciseDefinitionId === exDefId);
-    const def = exerciseDefinitions.find((d) => d.id === exDefId);
-    const resolved = workoutEx
-      ? resolveWorkoutExercise(workoutEx, exerciseDefinitions)
-      : def;
-    const loadMode = resolveExerciseLoadMode(resolved);
+
+    let performedDefId = exerciseSubstitutions?.[assignmentKey] || exerciseSnapshots?.[assignmentKey]?.exerciseDefinitionId;
+    if (!performedDefId && isRoutineShape(workout)) {
+      const foundAssignment = workout.exerciseAssignments.find((a) => a.id === assignmentKey);
+      performedDefId = foundAssignment?.exerciseDefinitionId;
+    } else if (!performedDefId && workout && 'exercises' in workout && Array.isArray(workout.exercises)) {
+      const legacyEx = workout.exercises.find((e) => e.exerciseDefinitionId === assignmentKey || e.id === assignmentKey);
+      performedDefId = legacyEx?.exerciseDefinitionId;
+    }
+    performedDefId = performedDefId || assignmentKey;
+
+    const def = defsMap.get(performedDefId);
+    const snapLoadMode = exerciseSnapshots?.[assignmentKey]?.loadMode;
+    const loadMode = snapLoadMode ?? resolveExerciseLoadMode(def);
     total += calculateSetsVolume(sets, loadMode);
   });
+
   return total;
 }
 
 export type SetInputField = 'weight' | 'reps';
 
 export interface SetInputFocusTarget {
-  exDefId: string;
+  assignmentKey: string;
   setKey: string;
   field: SetInputField;
 }
@@ -286,29 +380,79 @@ const SessionClock: React.FC<{ startTime: number | null }> = React.memo(({ start
   );
 });
 
+const SET_TYPE_SHORT: Record<SetType, string> = {
+  working: 'W',
+  warmup: 'WU',
+  drop: 'D',
+  failure: 'F',
+  amrap: 'A',
+};
+
+const SET_TYPE_OPTIONS: { value: SetType; label: string }[] = [
+  { value: 'working', label: 'Work' },
+  { value: 'warmup', label: 'Warmup' },
+  { value: 'drop', label: 'Drop' },
+  { value: 'failure', label: 'Fail' },
+  { value: 'amrap', label: 'AMRAP' },
+];
+
+export type ExerciseCardInput =
+  | ResolvedRoutineExercise
+  | {
+      id: string;
+      routineExerciseId?: string;
+      exerciseDefinitionId?: string;
+      name: string;
+      target?: string;
+      prescribedSets?: number;
+      prescribedReps?: string;
+      sets?: number;
+      reps?: string;
+      restSeconds?: number;
+      note?: string;
+      loadMode?: ResolvedRoutineExercise['loadMode'];
+      trackingMode?: ResolvedRoutineExercise['trackingMode'];
+      equipment?: ResolvedRoutineExercise['equipment'];
+      tags?: string[];
+      supersetGroupId?: string;
+      alternativeExerciseDefinitionIds?: string[];
+      setPrescriptions?: ResolvedRoutineExercise['setPrescriptions'];
+    };
+
 export interface ExerciseCardProps {
-  ex: Exercise;
+  ex: ExerciseCardInput;
   workoutType: WorkoutType;
+  unitSystem?: UnitSystem;
+  distanceUnit?: DistanceUnit;
+  supersetLabel?: string | null;
+  isSubstitution?: boolean;
+  plannedExerciseName?: string;
   ghostData?: GhostDataEntry;
   advice?: string;
   isLoadingAdvice: boolean;
   sets: SetLog[];
-  getAiAdvice: (ex: Exercise) => void;
-  updateSet: (exId: string, setIndex: number, field: keyof SetLog, value: string | boolean) => void;
-  addSet: (exId: string) => void;
-  deleteSet: (exId: string, setIndex: number) => void;
+  getAiAdvice: (ex: ExerciseCardInput) => void;
+  updateSet: (assignmentKey: string, setIndex: number, field: keyof SetLog, value: string | number | boolean | undefined) => void;
+  addSet: (assignmentKey: string) => void;
+  deleteSet: (assignmentKey: string, setIndex: number) => void;
   isExpanded: boolean;
-  onToggleExpand: (exDefId: string) => void;
+  onToggleExpand: (assignmentKey: string) => void;
+  onOpenSwap?: (assignmentKey: string) => void;
   isLastExercise?: boolean;
-  registerInput?: (exDefId: string, setKey: string, field: SetInputField, el: HTMLInputElement | null) => void;
-  onInputEnter?: (exDefId: string, setIndex: number, field: SetInputField) => boolean;
+  registerInput?: (assignmentKey: string, setKey: string, field: SetInputField, el: HTMLInputElement | null) => void;
+  onInputEnter?: (assignmentKey: string, setIndex: number, field: SetInputField) => boolean;
   onInputFocus?: () => void;
-  onCardCommit?: (exDefId: string) => void;
+  onCardCommit?: (assignmentKey: string) => void;
 }
 
 export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
   ex,
   workoutType,
+  unitSystem = 'metric' as UnitSystem,
+  distanceUnit = 'km' as DistanceUnit,
+  supersetLabel,
+  isSubstitution = false,
+  plannedExerciseName,
   ghostData,
   advice,
   isLoadingAdvice,
@@ -319,56 +463,87 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
   deleteSet,
   isExpanded,
   onToggleExpand,
+  onOpenSwap,
   isLastExercise = false,
   registerInput,
   onInputEnter,
   onInputFocus,
   onCardCommit,
 }) => {
-  const exDefId = ex.exerciseDefinitionId || ex.id;
-  const loadMode = resolveExerciseLoadMode(ex);
+  const assignmentKey = ex.routineExerciseId || ex.id;
+  const loadMode = resolveExerciseLoadMode(ex as any);
+  const trackingMode = ex.trackingMode ?? 'weight_reps';
+  const unitLabel = getWeightUnitLabel(unitSystem);
+
   const weightColumnLabel =
-    loadMode === 'added_load'
-      ? 'Added'
-      : loadMode === 'assistance'
-      ? 'Assist'
-      : loadMode === 'bodyweight'
-      ? 'Opt.'
-      : 'KG';
+    trackingMode === 'duration'
+      ? 'Sec'
+      : trackingMode === 'distance'
+        ? distanceUnit.toUpperCase()
+        : loadMode === 'added_load'
+          ? `Added`
+          : loadMode === 'assistance'
+            ? `Assist`
+            : loadMode === 'bodyweight'
+              ? 'Opt.'
+              : unitLabel.toUpperCase();
+
+  const secondColumnLabel =
+    trackingMode === 'duration'
+      ? `Opt. (${unitLabel})`
+      : trackingMode === 'distance'
+        ? 'Sec'
+        : 'Reps';
+
   const weightPlaceholder =
     loadMode === 'added_load'
-      ? '+kg'
+      ? `+${unitLabel}`
       : loadMode === 'bodyweight'
-      ? 'opt.'
-      : 'kg';
+        ? 'opt.'
+        : unitLabel;
+
   const weightAriaLabelSuffix =
-    loadMode === 'added_load'
-      ? 'added load'
-      : loadMode === 'assistance'
-      ? 'assistance'
-      : loadMode === 'bodyweight'
-      ? 'optional load'
-      : 'weight';
+    trackingMode === 'duration'
+      ? 'duration seconds'
+      : trackingMode === 'distance'
+        ? `distance (${distanceUnit})`
+        : loadMode === 'added_load'
+          ? 'added load'
+          : loadMode === 'assistance'
+            ? 'assistance'
+            : loadMode === 'bodyweight'
+              ? 'optional load'
+              : 'weight';
+
   const loadModeHelperNote =
-    loadMode === 'added_load'
-      ? 'Bodyweight + added load — recorded load does not include bodyweight'
-      : loadMode === 'assistance'
-      ? 'Counterweight assistance — lower load at matched reps = progression'
-      : loadMode === 'bodyweight'
-      ? 'Bodyweight-only — load is optional and excluded from barbell tonnage & e1RM'
-      : null;
+    trackingMode === 'duration'
+      ? 'Timed exercise — record duration in seconds per set.'
+      : trackingMode === 'distance'
+        ? `Distance exercise — record distance (${distanceUnit}) and optional duration.`
+        : loadMode === 'added_load'
+          ? 'Bodyweight + added load — recorded load does not include bodyweight'
+          : loadMode === 'assistance'
+            ? 'Counterweight assistance — lower load at matched reps = progression'
+            : loadMode === 'bodyweight'
+              ? 'Bodyweight-only — load is optional and excluded from barbell tonnage & e1RM'
+              : null;
 
   useEffect(() => {
     if (!onCardCommit) return;
-    onCardCommit(exDefId);
-  }, [onCardCommit, exDefId, ex, workoutType, ghostData, advice, isLoadingAdvice, sets, isExpanded]);
+    onCardCommit(assignmentKey);
+  }, [onCardCommit, assignmentKey, ex, workoutType, ghostData, advice, isLoadingAdvice, sets, isExpanded]);
 
   const { lastSession, allTimePR } = ghostData || { lastSession: null, allTimePR: null };
   const setsForEx = sets;
+  const rawPrescribedCount =
+    Array.isArray(ex.setPrescriptions) && ex.setPrescriptions.length > 0
+      ? ex.setPrescriptions.length
+      : (ex.prescribedSets ?? ex.sets);
   const programmedSetCount =
-    typeof ex.sets === 'number' && Number.isFinite(ex.sets) && ex.sets > 0
-      ? Math.floor(ex.sets)
+    typeof rawPrescribedCount === 'number' && Number.isFinite(rawPrescribedCount) && rawPrescribedCount > 0
+      ? Math.floor(rawPrescribedCount)
       : 0;
+  const prescribedRepsLabel = ex.prescribedReps ?? ex.reps ?? '10–12';
   const programmedRows = setsForEx.slice(0, programmedSetCount);
   const doneCount = programmedRows.filter((s) => s?.done === true).length;
   const totalSets = programmedSetCount;
@@ -381,10 +556,20 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
   const [justCompleted, setJustCompleted] = useState(false);
   const [flashingSets, setFlashingSets] = useState<Set<number>>(new Set());
   const [showPrevBreakdown, setShowPrevBreakdown] = useState(false);
+  const [expandedSetOptionsIdx, setExpandedSetOptionsIdx] = useState<number | null>(null);
+  const [localWeightDrafts, setLocalWeightDrafts] = useState<Record<string, string>>({});
+  const [localDistanceDrafts, setLocalDistanceDrafts] = useState<Record<string, string>>({});
+  const focusedFieldRef = useRef<string | null>(null);
+
+  // Clear local drafts when unitSystem changes so converted values render accurately
+  useEffect(() => {
+    setLocalWeightDrafts({});
+    setLocalDistanceDrafts({});
+  }, [unitSystem, distanceUnit]);
 
   const handleToggle = useCallback(() => {
-    onToggleExpand(ex.exerciseDefinitionId || ex.id);
-  }, [onToggleExpand, ex.exerciseDefinitionId, ex.id]);
+    onToggleExpand(assignmentKey);
+  }, [onToggleExpand, assignmentKey]);
   const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   useEffect(() => {
@@ -405,49 +590,49 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
     return () => {
       if (timer) {
         clearTimeout(timer);
-        timeoutsRef.current = timeoutsRef.current.filter(t => t !== timer);
+        timeoutsRef.current = timeoutsRef.current.filter((t) => t !== timer);
       }
     };
   }, [isDone]);
 
-  const handleSetDone = (exId: string, si: number, currentDone: boolean) => {
+  const handleSetDone = (exKey: string, si: number, currentDone: boolean) => {
     if (!currentDone) {
       haptics.success();
-      setFlashingSets(prev => new Set(prev).add(si));
+      setFlashingSets((prev) => new Set(prev).add(si));
       const timer = setTimeout(() => {
-        setFlashingSets(prev => {
+        setFlashingSets((prev) => {
           const next = new Set(prev);
           next.delete(si);
           return next;
         });
-        timeoutsRef.current = timeoutsRef.current.filter(t => t !== timer);
+        timeoutsRef.current = timeoutsRef.current.filter((t) => t !== timer);
       }, 500);
       timeoutsRef.current.push(timer);
     } else {
       haptics.light();
     }
-    updateSet(exId, si, 'done', !currentDone);
+    updateSet(exKey, si, 'done', !currentDone);
   };
 
   const shouldReduceMotion = useReducedMotion();
 
-  const bestPreviousSet = React.useMemo(
+  const bestPreviousSet = useMemo(
     () => (isExpanded ? selectBestPreviousSet(lastSession) : null),
     [isExpanded, lastSession]
   );
-  const perfComparison = React.useMemo(
+  const perfComparison = useMemo(
     () => (isExpanded ? compareExercisePerformanceToPrevious(setsForEx, lastSession) : null),
     [isExpanded, setsForEx, lastSession]
   );
 
-  const panelId = `exercise-panel-${exDefId}`;
-  const prevBreakdownId = `exercise-prev-sets-${exDefId}`;
+  const panelId = `exercise-panel-${assignmentKey}`;
+  const prevBreakdownId = `exercise-prev-sets-${assignmentKey}`;
   const prevDisplaySets = lastSession ? (lastSession.loggedSets ?? lastSession.sets ?? []) : [];
   const prevSetCount = prevDisplaySets.length;
 
   return (
     <motion.div
-      key={ex.id}
+      key={assignmentKey}
       animate={justCompleted && !shouldReduceMotion ? MOTION_CONFIG.pulseSubtle : {}}
       className={cn(
         SURFACE.default,
@@ -458,7 +643,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
       )}
       style={!isDone ? { borderLeftColor: `${WORKOUT_COLORS[workoutType]}66` } : undefined}
     >
-      {/* Header (strict collapsed hierarchy: 1. Name, 2. Target, 3. Programmed sets + completion, 4. Subordinate note) */}
+      {/* Header (strict collapsed hierarchy) */}
       <div className="p-4 sm:p-5 flex items-start justify-between gap-2">
         <button
           type="button"
@@ -479,11 +664,14 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
               {isDone && <CheckCircle2 size={16} className="text-emerald-500 shrink-0" />}
             </h3>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-400 font-mono tracking-wider uppercase">
-              <span>{ex.target}</span>
+              {supersetLabel && (
+                <Badge label={supersetLabel} color="orange" size="sm" dot={false} />
+              )}
+              {ex.target && <span>{ex.target}</span>}
+              {ex.target && <span aria-hidden="true">·</span>}
+              <span>{programmedSetCount} Sets</span>
               <span aria-hidden="true">·</span>
-              <span>{ex.sets} Sets</span>
-              <span aria-hidden="true">·</span>
-              <span>{ex.reps} Reps</span>
+              <span>{prescribedRepsLabel} {trackingMode === 'duration' || trackingMode === 'distance' ? '' : 'Reps'}</span>
               <Badge
                 label={`${doneCount}/${totalSets} Done`}
                 color={isDone ? 'emerald' : 'zinc'}
@@ -491,6 +679,11 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                 dot={false}
               />
             </div>
+            {isSubstitution && plannedExerciseName && (
+              <p className={cn(TYPOGRAPHY.caption, "text-amber-400/90 pt-0.5")}>
+                Swapped from {plannedExerciseName} (this session only)
+              </p>
+            )}
             {!isExpanded && ex.note && (
               <p className={cn(TYPOGRAPHY.bodySecondary, "truncate pt-0.5")}>
                 {ex.note}
@@ -530,7 +723,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
                     {bestPreviousSet ? (
                       <span className={cn(TYPOGRAPHY.metadata, "text-zinc-300 tabular-nums")}>
-                        Previous best: {bestPreviousSet.weight}kg × {bestPreviousSet.reps}
+                        Previous best: {formatWeight(bestPreviousSet.weight, unitSystem)}{unitLabel} × {bestPreviousSet.reps}
                       </span>
                     ) : lastSession ? (
                       <span className={cn(TYPOGRAPHY.metadata, "text-zinc-400")}>
@@ -540,12 +733,12 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                     {allTimePR && (
                       <span className={cn(TYPOGRAPHY.metadata, "inline-flex items-center gap-1 text-orange-400 tabular-nums")}>
                         <Trophy size={11} className="text-orange-400 shrink-0" aria-hidden="true" />
-                        Weight PR: {allTimePR.weight}kg × {allTimePR.reps}
+                        Weight PR: {formatWeight(allTimePR.weight, unitSystem)}{unitLabel} × {allTimePR.reps}
                       </span>
                     )}
                     {perfComparison && (
                       <span
-                        data-testid={`perf-comparison-${exDefId}`}
+                        data-testid={`perf-comparison-${assignmentKey}`}
                         className={cn(
                           TYPOGRAPHY.micro,
                           perfComparison === 'exceeding'
@@ -600,14 +793,19 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                     )}
                   >
                     {prevDisplaySets.map((s: SetLog, idx: number) => {
-                      const hasWeight = Boolean(String(s.weight ?? '').trim());
+                      const parsedW = parseStrictWeight(s.weight, 0.0001, 5000);
+                      const weightDisp = parsedW !== null ? `${formatWeight(parsedW, unitSystem)}${unitLabel}` : '';
                       const hasReps = Boolean(String(s.reps ?? '').trim());
                       const detail =
-                        hasWeight && hasReps
-                          ? `${s.weight}kg × ${s.reps}${s.done ? '' : ' (incomplete)'}`
-                          : s.done
-                            ? `${hasWeight ? `${s.weight}kg` : '—'} × ${hasReps ? s.reps : '—'}`
-                            : 'Incomplete';
+                        trackingMode === 'duration' && s.durationSeconds
+                          ? formatDurationSeconds(s.durationSeconds)
+                          : trackingMode === 'distance' && s.distanceMeters
+                            ? formatDistance(s.distanceMeters, distanceUnit)
+                            : weightDisp && hasReps
+                              ? `${weightDisp} × ${s.reps}${s.done ? '' : ' (incomplete)'}`
+                              : s.done
+                                ? `${weightDisp || '—'} × ${hasReps ? s.reps : '—'}`
+                                : 'Incomplete';
                       return (
                         <span key={s.id || `ghost-set-${idx}`}>
                           Set {idx + 1}: {detail}
@@ -630,7 +828,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
             <div className={cn("grid grid-cols-[16px_minmax(0,1fr)_minmax(0,1fr)_44px_44px] sm:grid-cols-[40px_1fr_1fr_60px_45px] gap-1 sm:gap-3 uppercase text-zinc-400 px-0 sm:px-2 text-center", TYPOGRAPHY.eyebrow)}>
               <span>Set</span>
               <span>{weightColumnLabel}</span>
-              <span>Reps</span>
+              <span>{secondColumnLabel}</span>
               <span>Done</span>
               <span>Del</span>
             </div>
@@ -644,76 +842,301 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                 const isExtremeReps = parsedR !== null && parsedR > 100;
                 const isExtreme = isExtremeWeight || isExtremeReps;
                 const isFinalWorkoutSet = isLastExercise && si === setsForEx.length - 1;
+                const prescriptionHint = ex.setPrescriptions?.[si];
+                const isOptionsOpen = expandedSetOptionsIdx === si;
+                const hasSetMeta =
+                  (s.setType && s.setType !== 'working') ||
+                  s.rpe !== undefined ||
+                  s.rir !== undefined;
+
+                const weightDisplayValue =
+                  localWeightDrafts[setKey] !== undefined
+                    ? localWeightDrafts[setKey]
+                    : formatStoredWeightStringForInput(s.weight, unitSystem);
+
+                const distanceDisplayValue =
+                  localDistanceDrafts[setKey] !== undefined
+                    ? localDistanceDrafts[setKey]
+                    : s.distanceMeters !== undefined && s.distanceMeters > 0
+                      ? String(Math.round(convertDistanceForDisplay(s.distanceMeters, distanceUnit) * 100) / 100)
+                      : '';
 
                 return (
                   <div
-                    key={s.id ? `set-${ex.id}-${s.id}-${si}` : `set-${ex.id}-${si}`}
+                    key={s.id ? `set-${assignmentKey}-${s.id}-${si}` : `set-${assignmentKey}-${si}`}
                     className={cn(
-                      // Deliberate 500ms set-completion celebration flash (differs from canonical 200ms TRANSITION.colors to provide clear visual acknowledgement)
                       "space-y-1.5 px-0 sm:px-2 py-1 transition-colors duration-500 motion-reduce:transition-none",
                       RADIUS.card,
                       flashingSets.has(si) ? "bg-emerald-500/10" : "bg-transparent"
                     )}
                   >
                     <div className="grid grid-cols-[16px_minmax(0,1fr)_minmax(0,1fr)_44px_44px] sm:grid-cols-[40px_1fr_1fr_60px_45px] gap-1 sm:gap-3 items-center">
-                      <span className={cn(TYPOGRAPHY.metadata, "text-zinc-400 text-center tabular-nums")}>{si + 1}</span>
-                      {/* specialized table/matrix input for active workout set weight */}
-                      <Input
-                        ref={registerInput ? (el) => registerInput(exDefId, setKey, 'weight', el) : undefined}
-                        type="number"
-                        variant="standard"
-                        size="lg"
-                        placeholder={weightPlaceholder}
-                        value={s.weight}
-                        inputMode="decimal"
-                        enterKeyHint="next"
-                        onFocus={onInputFocus}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            if (onInputEnter?.(exDefId, si, 'weight')) {
+                      <button
+                        type="button"
+                        onClick={() => setExpandedSetOptionsIdx((prev) => (prev === si ? null : si))}
+                        aria-expanded={isOptionsOpen}
+                        aria-label={`Set ${si + 1} options`}
+                        title="Set type & RPE/RIR"
+                        className={cn(
+                          TYPOGRAPHY.metadata,
+                          "text-center tabular-nums cursor-pointer hover:text-orange-400 transition-colors",
+                          hasSetMeta ? "text-orange-400 font-bold" : "text-zinc-400"
+                        )}
+                      >
+                        {s.setType && s.setType !== 'working' ? SET_TYPE_SHORT[s.setType] : si + 1}
+                      </button>
+
+                      {/* Primary Column (Weight in kg/lbs, or Duration seconds, or Distance) */}
+                      {trackingMode === 'duration' ? (
+                        <Input
+                          ref={registerInput ? (el) => registerInput(assignmentKey, setKey, 'weight', el) : undefined}
+                          type="number"
+                          variant="standard"
+                          size="lg"
+                          placeholder="sec"
+                          value={s.durationSeconds !== undefined ? String(s.durationSeconds) : ''}
+                          inputMode="numeric"
+                          enterKeyHint="next"
+                          onFocus={onInputFocus}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && onInputEnter?.(assignmentKey, si, 'weight')) {
                               e.preventDefault();
                             }
-                          }
-                        }}
-                        onChange={(e) => updateSet(ex.id, si, 'weight', e.target.value)}
-                        aria-label={`Set ${si + 1} ${weightAriaLabelSuffix}`}
-                        className={cn(
-                          "text-center font-mono tabular-nums px-1 sm:px-3",
-                          isExtremeWeight && "border-amber-500/80 text-amber-400 focus:border-amber-400",
-                          !isExtremeWeight && s.done && "border-emerald-500/25 text-zinc-200"
-                        )}
-                      />
-                      {/* specialized table/matrix input for active workout set reps */}
-                      <Input
-                        ref={registerInput ? (el) => registerInput(exDefId, setKey, 'reps', el) : undefined}
-                        type="number"
-                        variant="standard"
-                        size="lg"
-                        placeholder="reps"
-                        value={s.reps}
-                        inputMode="numeric"
-                        enterKeyHint={isFinalWorkoutSet ? 'done' : 'next'}
-                        onFocus={onInputFocus}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            if (onInputEnter?.(exDefId, si, 'reps')) {
+                          }}
+                          onChange={(e) => {
+                            const raw = e.target.value.trim();
+                            if (!raw) {
+                              updateSet(assignmentKey, si, 'durationSeconds', undefined);
+                              return;
+                            }
+                            if (/^\d+$/.test(raw)) {
+                              const num = Number(raw);
+                              if (num >= 0 && num <= 86400) {
+                                updateSet(assignmentKey, si, 'durationSeconds', num);
+                              }
+                            }
+                          }}
+                          aria-label={`Set ${si + 1} ${weightAriaLabelSuffix}`}
+                          className={cn(
+                            "text-center font-mono tabular-nums px-1 sm:px-3",
+                            s.done && "border-emerald-500/25 text-zinc-200"
+                          )}
+                        />
+                      ) : trackingMode === 'distance' ? (
+                        <Input
+                          ref={registerInput ? (el) => registerInput(assignmentKey, setKey, 'weight', el) : undefined}
+                          type="number"
+                          variant="standard"
+                          size="lg"
+                          placeholder={distanceUnit}
+                          value={distanceDisplayValue}
+                          inputMode="decimal"
+                          enterKeyHint="next"
+                          onFocus={() => {
+                            focusedFieldRef.current = `${setKey}:distance`;
+                            onInputFocus?.();
+                          }}
+                          onBlur={() => {
+                            focusedFieldRef.current = null;
+                            setLocalDistanceDrafts((prev) => {
+                              if (!(setKey in prev)) return prev;
+                              const next = { ...prev };
+                              delete next[setKey];
+                              return next;
+                            });
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && onInputEnter?.(assignmentKey, si, 'weight')) {
                               e.preventDefault();
                             }
-                          }
-                        }}
-                        onChange={(e) => updateSet(ex.id, si, 'reps', e.target.value)}
-                        aria-label={`Set ${si + 1} reps`}
-                        className={cn(
-                          "text-center font-mono tabular-nums px-1 sm:px-3",
-                          isExtremeReps && "border-amber-500/80 text-amber-400 focus:border-amber-400",
-                          !isExtremeReps && s.done && "border-emerald-500/25 text-zinc-200"
-                        )}
-                      />
+                          }}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            if (raw.length > 7 || !/^\d*\.?\d*$/.test(raw)) return;
+                            setLocalDistanceDrafts((prev) => ({ ...prev, [setKey]: raw }));
+                            if (!raw) {
+                              updateSet(assignmentKey, si, 'distanceMeters', undefined);
+                              return;
+                            }
+                            if (/^\d+(\.\d+)?$/.test(raw)) {
+                              const meters = Math.round(convertDistanceInputToMeters(Number(raw), distanceUnit));
+                              if (meters >= 0 && meters <= 500000) {
+                                updateSet(assignmentKey, si, 'distanceMeters', meters);
+                              }
+                            }
+                          }}
+                          aria-label={`Set ${si + 1} ${weightAriaLabelSuffix}`}
+                          className={cn(
+                            "text-center font-mono tabular-nums px-1 sm:px-3",
+                            s.done && "border-emerald-500/25 text-zinc-200"
+                          )}
+                        />
+                      ) : (
+                        <Input
+                          ref={registerInput ? (el) => registerInput(assignmentKey, setKey, 'weight', el) : undefined}
+                          type="number"
+                          variant="standard"
+                          size="lg"
+                          placeholder={weightPlaceholder}
+                          value={weightDisplayValue}
+                          inputMode="decimal"
+                          enterKeyHint="next"
+                          onFocus={() => {
+                            focusedFieldRef.current = `${setKey}:weight`;
+                            onInputFocus?.();
+                          }}
+                          onBlur={() => {
+                            focusedFieldRef.current = null;
+                            setLocalWeightDrafts((prev) => {
+                              if (!(setKey in prev)) return prev;
+                              const next = { ...prev };
+                              delete next[setKey];
+                              return next;
+                            });
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              if (onInputEnter?.(assignmentKey, si, 'weight')) {
+                                e.preventDefault();
+                              }
+                            }
+                          }}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            if (raw.length > 8 || !/^\d*\.?\d*$/.test(raw)) return;
+                            setLocalWeightDrafts((prev) => ({ ...prev, [setKey]: raw }));
+                            if (raw === '') {
+                              updateSet(assignmentKey, si, 'weight', '');
+                              return;
+                            }
+                            const cleaned = raw.endsWith('.') ? raw.slice(0, -1) : raw;
+                            if (cleaned === '') {
+                              updateSet(assignmentKey, si, 'weight', '');
+                              return;
+                            }
+                            const canonicalKg = parseWeightInputToCanonicalString(cleaned, unitSystem);
+                            updateSet(assignmentKey, si, 'weight', canonicalKg);
+                          }}
+                          aria-label={`Set ${si + 1} ${weightAriaLabelSuffix}`}
+                          className={cn(
+                            "text-center font-mono tabular-nums px-1 sm:px-3",
+                            isExtremeWeight && "border-amber-500/80 text-amber-400 focus:border-amber-400",
+                            !isExtremeWeight && s.done && "border-emerald-500/25 text-zinc-200"
+                          )}
+                        />
+                      )}
+
+                      {/* Secondary Column (Reps, or Duration seconds for distance, or Optional load for duration) */}
+                      {trackingMode === 'duration' ? (
+                        <Input
+                          ref={registerInput ? (el) => registerInput(assignmentKey, setKey, 'reps', el) : undefined}
+                          type="number"
+                          variant="standard"
+                          size="lg"
+                          placeholder={`opt.${unitLabel}`}
+                          value={weightDisplayValue}
+                          inputMode="decimal"
+                          enterKeyHint={isFinalWorkoutSet ? 'done' : 'next'}
+                          onFocus={onInputFocus}
+                          onBlur={() => {
+                            setLocalWeightDrafts((prev) => {
+                              if (!(setKey in prev)) return prev;
+                              const next = { ...prev };
+                              delete next[setKey];
+                              return next;
+                            });
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && onInputEnter?.(assignmentKey, si, 'reps')) {
+                              e.preventDefault();
+                            }
+                          }}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            if (raw.length > 8 || !/^\d*\.?\d*$/.test(raw)) return;
+                            setLocalWeightDrafts((prev) => ({ ...prev, [setKey]: raw }));
+                            const cleaned = raw.endsWith('.') ? raw.slice(0, -1) : raw;
+                            updateSet(
+                              assignmentKey,
+                              si,
+                              'weight',
+                              cleaned ? parseWeightInputToCanonicalString(cleaned, unitSystem) : ''
+                            );
+                          }}
+                          aria-label={`Set ${si + 1} optional load`}
+                          className={cn(
+                            "text-center font-mono tabular-nums px-1 sm:px-3",
+                            s.done && "border-emerald-500/25 text-zinc-200"
+                          )}
+                        />
+                      ) : trackingMode === 'distance' ? (
+                        <Input
+                          ref={registerInput ? (el) => registerInput(assignmentKey, setKey, 'reps', el) : undefined}
+                          type="number"
+                          variant="standard"
+                          size="lg"
+                          placeholder="sec"
+                          value={s.durationSeconds !== undefined ? String(s.durationSeconds) : ''}
+                          inputMode="numeric"
+                          enterKeyHint={isFinalWorkoutSet ? 'done' : 'next'}
+                          onFocus={onInputFocus}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && onInputEnter?.(assignmentKey, si, 'reps')) {
+                              e.preventDefault();
+                            }
+                          }}
+                          onChange={(e) => {
+                            const raw = e.target.value.trim();
+                            if (!raw) {
+                              updateSet(assignmentKey, si, 'durationSeconds', undefined);
+                              return;
+                            }
+                            if (/^\d+$/.test(raw)) {
+                              const num = Number(raw);
+                              if (num >= 0 && num <= 86400) {
+                                updateSet(assignmentKey, si, 'durationSeconds', num);
+                              }
+                            }
+                          }}
+                          aria-label={`Set ${si + 1} duration seconds`}
+                          className={cn(
+                            "text-center font-mono tabular-nums px-1 sm:px-3",
+                            s.done && "border-emerald-500/25 text-zinc-200"
+                          )}
+                        />
+                      ) : (
+                        <Input
+                          ref={registerInput ? (el) => registerInput(assignmentKey, setKey, 'reps', el) : undefined}
+                          type="number"
+                          variant="standard"
+                          size="lg"
+                          placeholder={prescriptionHint?.targetReps || 'reps'}
+                          value={s.reps}
+                          inputMode="numeric"
+                          enterKeyHint={isFinalWorkoutSet ? 'done' : 'next'}
+                          onFocus={onInputFocus}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              if (onInputEnter?.(assignmentKey, si, 'reps')) {
+                                e.preventDefault();
+                              }
+                            }
+                          }}
+                          onChange={(e) => updateSet(assignmentKey, si, 'reps', e.target.value)}
+                          aria-label={`Set ${si + 1} reps`}
+                          className={cn(
+                            "text-center font-mono tabular-nums px-1 sm:px-3",
+                            isExtremeReps && "border-amber-500/80 text-amber-400 focus:border-amber-400",
+                            !isExtremeReps && s.done && "border-emerald-500/25 text-zinc-200"
+                          )}
+                        />
+                      )}
+
                       <div className="flex justify-center">
                         <Button
                           variant="ghost"
                           size="icon"
-                          onClick={() => handleSetDone(ex.id, si, s.done)}
+                          onClick={() => handleSetDone(assignmentKey, si, s.done)}
                           className={cn(
                             "relative after:content-[''] after:absolute after:-inset-y-1 after:-left-1 after:-right-0.5 border",
                             TRANSITION.interactive,
@@ -731,7 +1154,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                           icon={<Trash2 size={14} />}
                           onClick={() => {
                             haptics.warning();
-                            deleteSet(ex.id, si);
+                            deleteSet(assignmentKey, si);
                           }}
                           disabled={setsForEx.length <= 1}
                           className={cn(
@@ -744,10 +1167,98 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                       </div>
                     </div>
 
+                    {isOptionsOpen && (
+                      <div className={cn("mx-1 sm:mx-10 p-2.5 border flex flex-wrap items-center justify-between gap-2", SURFACE.recessed, BORDER.subtle, RADIUS.button)}>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {SET_TYPE_OPTIONS.map((opt) => {
+                            const active = (s.setType ?? 'working') === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => {
+                                  haptics.selection();
+                                  updateSet(assignmentKey, si, 'setType', opt.value);
+                                }}
+                                aria-pressed={active}
+                                className={cn(
+                                  "px-2 py-1 text-xs font-mono border cursor-pointer",
+                                  RADIUS.button,
+                                  TRANSITION.colors,
+                                  active
+                                    ? "bg-orange-500/15 border-orange-500/40 text-orange-400 font-bold"
+                                    : cn(SURFACE.default, BORDER.subtle, "text-zinc-400 hover:text-zinc-200")
+                                )}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <label className={cn(TYPOGRAPHY.caption, "text-zinc-400 flex items-center gap-1")}>
+                            RPE
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              min={1}
+                              max={10}
+                              step="0.5"
+                              placeholder="—"
+                              value={s.rpe !== undefined ? String(s.rpe) : ''}
+                              onChange={(e) => {
+                                const raw = e.target.value.trim();
+                                if (!raw) {
+                                  updateSet(assignmentKey, si, 'rpe', undefined);
+                                  return;
+                                }
+                                const parsed = parseStrictRpe(Number(raw));
+                                if (parsed !== undefined) {
+                                  updateSet(assignmentKey, si, 'rpe', parsed);
+                                }
+                              }}
+                              aria-label={`Set ${si + 1} RPE`}
+                              className={cn("w-12 px-1.5 py-1 text-center font-mono text-xs border text-white", SURFACE.default, BORDER.standard, RADIUS.button)}
+                            />
+                          </label>
+                          <label className={cn(TYPOGRAPHY.caption, "text-zinc-400 flex items-center gap-1")}>
+                            RIR
+                            <input
+                              type="number"
+                              inputMode="numeric"
+                              min={0}
+                              max={10}
+                              step="1"
+                              placeholder="—"
+                              value={s.rir !== undefined ? String(s.rir) : ''}
+                              onChange={(e) => {
+                                const raw = e.target.value.trim();
+                                if (!raw) {
+                                  updateSet(assignmentKey, si, 'rir', undefined);
+                                  return;
+                                }
+                                const parsed = parseStrictRir(Number(raw));
+                                if (parsed !== undefined) {
+                                  updateSet(assignmentKey, si, 'rir', parsed);
+                                }
+                              }}
+                              aria-label={`Set ${si + 1} RIR`}
+                              className={cn("w-12 px-1.5 py-1 text-center font-mono text-xs border text-white", SURFACE.default, BORDER.standard, RADIUS.button)}
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    )}
+
                     {isExtreme && (
                       <div className={cn("mx-1 sm:mx-10 p-2 bg-amber-500/10 border border-amber-500/30 flex items-center gap-2 text-amber-400", RADIUS.button, TYPOGRAPHY.metadata)}>
                         <span className="shrink-0 font-bold">⚠️ UNUSUAL PARAMETER:</span>
-                        <span>{isExtremeWeight ? 'Weight exceeds 500kg.' : ''} {isExtremeReps ? 'Reps exceed 100.' : ''} Double-check spelling!</span>
+                        <span>
+                          {isExtremeWeight
+                            ? `Weight exceeds ${unitSystem === 'imperial' ? '1100lbs' : '500kg'}.`
+                            : ''}{' '}
+                          {isExtremeReps ? 'Reps exceed 100.' : ''} Double-check spelling!
+                        </span>
                       </div>
                     )}
                   </div>
@@ -762,7 +1273,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
               icon={<Plus size={14} />}
               onClick={() => {
                 haptics.medium();
-                addSet(ex.id);
+                addSet(assignmentKey);
               }}
               className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[36px] sm:min-w-0 py-2 border-dashed font-mono text-xs")}
             >
@@ -770,30 +1281,44 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
             </Button>
           </div>
 
-          {/* Secondary Utilities Inside Expanded Card: Coach Tips & Subordinate Field Notes */}
+          {/* Secondary Utilities Inside Expanded Card: Swap, Coach Tips & Subordinate Field Notes */}
           <div className={cn("px-3 sm:px-6 pb-4 sm:pb-5 pt-3 border-t space-y-3", BORDER.subtle)}>
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className={TYPOGRAPHY.caption}>Form & Load Cue</span>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => getAiAdvice(ex)}
-                disabled={isLoadingAdvice}
-                aria-label="Get Coach tip"
-                className={cn(
-                  CONTROL_HEIGHT.touchTarget,
-                  "sm:min-h-[36px] px-3 text-zinc-300"
+              <div className="flex items-center gap-2">
+                {onOpenSwap && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onOpenSwap(assignmentKey)}
+                    aria-label={`Swap ${ex.name}`}
+                    className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[36px] px-3 text-zinc-300")}
+                    icon={<ArrowLeftRight size={13} />}
+                  >
+                    Swap
+                  </Button>
                 )}
-                icon={
-                  <Zap
-                    size={14}
-                    className={isLoadingAdvice ? 'opacity-50' : ''}
-                    style={{ color: isLoadingAdvice ? WORKOUT_COLORS[workoutType] : undefined }}
-                  />
-                }
-              >
-                {isLoadingAdvice ? 'Loading...' : advice ? 'Refresh Tip' : 'Coach Tip'}
-              </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => getAiAdvice(ex)}
+                  disabled={isLoadingAdvice}
+                  aria-label="Get Coach tip"
+                  className={cn(
+                    CONTROL_HEIGHT.touchTarget,
+                    "sm:min-h-[36px] px-3 text-zinc-300"
+                  )}
+                  icon={
+                    <Zap
+                      size={14}
+                      className={isLoadingAdvice ? 'opacity-50' : ''}
+                      style={{ color: isLoadingAdvice ? WORKOUT_COLORS[workoutType] : undefined }}
+                    />
+                  }
+                >
+                  {isLoadingAdvice ? 'Loading...' : advice ? 'Refresh Tip' : 'Coach Tip'}
+                </Button>
+              </div>
             </div>
 
             {advice && (
@@ -820,44 +1345,60 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
 
 export interface SessionViewProps {
   onExit: () => void;
+  routineId?: string | null;
   workoutId?: string | null;
-  onCardCommit?: (exDefId: string) => void;
+  onCardCommit?: (assignmentKey: string) => void;
 }
 
 const EMPTY_SESSION_SETS: Record<string, SetLog[]> = {};
 
-export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onCardCommit }) => {
-  const { 
-    workouts, 
+export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, workoutId, onCardCommit }) => {
+  const {
+    routines,
+    activeProgram,
     exerciseDefinitions,
     logs,
     appState,
-    addLog, 
+    addLog,
+    updateProgramSchedule,
     updateCycleStart,
-    user
+    updateRoutineExercise,
+    user,
   } = useFitness();
   const {
     activeSession,
     startActiveSession,
     updateActiveSessionSets,
+    substituteExerciseInSession,
+    reconcileLoadedDraft,
     clearActiveSession,
     flushActiveSession,
     recordCompletionLogId,
-    persistenceError
+    persistenceError,
   } = useActiveSessionContext();
-  const { getLatestForExercise, getWeightPRForExercise, getE1RMPRForExercise, getHistoryForExercise } = useFitnessDerivedData();
+  const {
+    getLatestForExercise,
+    getLatestForAssignment,
+    getWeightPRForExercise,
+    getE1RMPRForExercise,
+    getHistoryForExercise,
+  } = useFitnessDerivedData();
   const { confirm } = useConfirm();
 
-  const [selectedWorkoutId, setSelectedWorkoutId] = useState<string | null>(null);
-  const [activeWorkout, setActiveWorkout] = useState<Workout | null>(null);
+  const unitSystem = appState?.preferences?.unitSystem ?? 'metric';
+  const distanceUnit = appState?.preferences?.distanceUnit ?? (unitSystem === 'imperial' ? 'mi' : 'km');
+  const unitLabel = getWeightUnitLabel(unitSystem);
 
-  // Target Workout ID to run
-  const targetWorkoutId = workoutId || selectedWorkoutId || activeSession?.workoutId || null;
+  const [selectedRoutineId, setSelectedRoutineId] = useState<string | null>(null);
+  const [activeRoutine, setActiveRoutine] = useState<Routine | null>(null);
+  const [isUsingArchivedSnapshot, setIsUsingArchivedSnapshot] = useState(false);
 
-  // Canonical session sets derived directly from activeSession without duplicate local state
-  const sessionSets = (activeSession && activeSession.workoutId === targetWorkoutId && activeSession.sessionSets)
-    ? activeSession.sessionSets
-    : EMPTY_SESSION_SETS;
+  const targetRoutineId = routineId ?? workoutId ?? selectedRoutineId ?? activeSession?.routineId ?? null;
+
+  const sessionSets =
+    activeSession && activeSession.routineId === targetRoutineId && activeSession.sessionSets
+      ? activeSession.sessionSets
+      : EMPTY_SESSION_SETS;
 
   const [startTime, setStartTime] = useState<number | null>(null);
   const [finishedDuration, setFinishedDuration] = useState(0);
@@ -869,6 +1410,8 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
   } | null>(null);
   const [sessionPRs, setSessionPRs] = useState<SessionPR[]>([]);
   const [isIncompleteConfirmOpen, setIsIncompleteConfirmOpen] = useState(false);
+  const [swapAssignmentKey, setSwapAssignmentKey] = useState<string | null>(null);
+  const [swapSearchQuery, setSwapSearchQuery] = useState('');
   const [sessionLifecycle, dispatchSessionLifecycle] = React.useReducer(
     sessionLifecycleTransition,
     initialSessionLifecycleState
@@ -884,24 +1427,33 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
   const finishAnimTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
-
-  // Deterministic focus registry & async focus coordinator (zero global listeners or extra rerenders)
   const inputRegistryRef = useRef<Map<string, HTMLInputElement>>(new Map());
   const pendingFocusRef = useRef<(SetInputFocusTarget & { token: number }) | null>(null);
   const focusTokenRef = useRef<number>(0);
 
-  // Storing stable refs to prevent initialization effect from re-running when context state updates
+  const defsMap = useMemo(() => createExerciseDefinitionMap(exerciseDefinitions), [exerciseDefinitions]);
+
+  // Ensure any pre-existing v1 draft is reconciled cleanly against canonical routines
+  useEffect(() => {
+    if (Array.isArray(routines) && routines.length > 0 && defsMap.size > 0) {
+      reconcileLoadedDraft?.(routines, defsMap, activeProgram?.id);
+    }
+  }, [reconcileLoadedDraft, routines, defsMap, activeProgram?.id]);
+
   const activeSessionRef = useRef(activeSession);
   activeSessionRef.current = activeSession;
 
   const startActiveSessionRef = useRef(startActiveSession);
   startActiveSessionRef.current = startActiveSession;
 
+  const getLatestForAssignmentRef = useRef(getLatestForAssignment);
+  getLatestForAssignmentRef.current = getLatestForAssignment;
+
   const getLatestForExerciseRef = useRef(getLatestForExercise);
   getLatestForExerciseRef.current = getLatestForExercise;
 
-  const activeWorkoutRef = useRef(activeWorkout);
-  activeWorkoutRef.current = activeWorkout;
+  const activeRoutineRef = useRef(activeRoutine);
+  activeRoutineRef.current = activeRoutine;
 
   const sessionSetsRef = useRef(sessionSets);
   sessionSetsRef.current = sessionSets;
@@ -909,9 +1461,9 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
   const expandedExIdRef = useRef(expandedExId);
   expandedExIdRef.current = expandedExId;
 
-  const initializedWorkoutIdRef = useRef<string | null>(null);
+  const initializedRoutineIdRef = useRef<string | null>(null);
   const isInitializedRef = useRef<boolean>(false);
-  const autoExpandedWorkoutIdRef = useRef<string | null>(null);
+  const autoExpandedRoutineIdRef = useRef<string | null>(null);
   const finishInFlightRef = useRef<boolean>(false);
   const committedLogIdRef = useRef<string | null>(null);
 
@@ -921,8 +1473,8 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
   }, []);
 
   const registerInput = useCallback(
-    (exDefId: string, setKey: string, field: SetInputField, el: HTMLInputElement | null) => {
-      const key = `${exDefId}:${setKey}:${field}`;
+    (assignmentKey: string, setKey: string, field: SetInputField, el: HTMLInputElement | null) => {
+      const key = `${assignmentKey}:${setKey}:${field}`;
       if (el) {
         inputRegistryRef.current.set(key, el);
       } else {
@@ -934,9 +1486,9 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
 
   const requestFocus = useCallback((target: SetInputFocusTarget) => {
     const token = ++focusTokenRef.current;
-    const key = `${target.exDefId}:${target.setKey}:${target.field}`;
+    const key = `${target.assignmentKey}:${target.setKey}:${target.field}`;
 
-    if (expandedExIdRef.current === target.exDefId) {
+    if (expandedExIdRef.current === target.assignmentKey) {
       const el = inputRegistryRef.current.get(key);
       if (el && el.isConnected && !el.disabled) {
         pendingFocusRef.current = null;
@@ -946,12 +1498,11 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
     }
 
     pendingFocusRef.current = { token, ...target };
-    if (expandedExIdRef.current !== target.exDefId) {
-      setExpandedExId(target.exDefId);
+    if (expandedExIdRef.current !== target.assignmentKey) {
+      setExpandedExId(target.assignmentKey);
     }
   }, []);
 
-  // Fulfill queued post-render focus (e.g. after cross-exercise card expansion)
   useEffect(() => {
     const pending = pendingFocusRef.current;
     if (!pending) return;
@@ -961,16 +1512,16 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
       return;
     }
 
-    if (expandedExId !== pending.exDefId) return;
+    if (expandedExId !== pending.assignmentKey) return;
 
-    const currentSets = sessionSets[pending.exDefId] || [];
+    const currentSets = sessionSets[pending.assignmentKey] || [];
     const targetStillExists = currentSets.some((s, idx) => (s.id || String(idx)) === pending.setKey);
     if (!targetStillExists) {
       pendingFocusRef.current = null;
       return;
     }
 
-    const key = `${pending.exDefId}:${pending.setKey}:${pending.field}`;
+    const key = `${pending.assignmentKey}:${pending.setKey}:${pending.field}`;
     const el = inputRegistryRef.current.get(key);
     if (el && el.isConnected && !el.disabled) {
       pendingFocusRef.current = null;
@@ -978,30 +1529,63 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
     }
   }, [expandedExId, sessionSets]);
 
-  // Synchronize activeWorkout when targetWorkoutId or workouts list changes
+  // Resolve target routine from canonical routines OR reconstruct from activeSession snapshot if archived/removed mid-session
   useEffect(() => {
-    if (!targetWorkoutId) {
-      setActiveWorkout(null);
+    if (!targetRoutineId) {
+      setActiveRoutine(null);
+      setIsUsingArchivedSnapshot(false);
       return;
     }
-    const resolvedWorkout = workouts.find(w => w.id === targetWorkoutId) || null;
-    setActiveWorkout(resolvedWorkout);
-  }, [targetWorkoutId, workouts]);
+    const found = (routines || []).find((r) => r.id === targetRoutineId);
+    if (found) {
+      setActiveRoutine(found);
+      setIsUsingArchivedSnapshot(found.status === 'archived');
+      return;
+    }
+    const draft = activeSessionRef.current;
+    if (draft && draft.routineId === targetRoutineId && draft.routineSnapshot) {
+      const snapshotKeys = Object.keys(draft.sessionSets || {});
+      const assignments: RoutineExercise[] = snapshotKeys.map((key, idx) => {
+        const snap = draft.exerciseSnapshots?.[key];
+        const setsList = draft.sessionSets[key] || [];
+        return {
+          id: key,
+          exerciseDefinitionId: snap?.plannedExerciseDefinitionId || snap?.exerciseDefinitionId || key,
+          order: idx,
+          prescribedSets: Math.max(1, setsList.length || 3),
+          prescribedReps: '10–12',
+        };
+      });
+      setActiveRoutine({
+        id: targetRoutineId,
+        name: draft.routineSnapshot.name,
+        type: draft.routineSnapshot.type,
+        description: draft.routineSnapshot.description || '',
+        status: 'archived',
+        order: 0,
+        exerciseAssignments: assignments,
+        updatedAt: draft.startTime,
+      });
+      setIsUsingArchivedSnapshot(true);
+      return;
+    }
 
-  // Clean up AbortControllers and pending focus on unmount or workout switch
+    setActiveRoutine(null);
+    setIsUsingArchivedSnapshot(false);
+  }, [targetRoutineId, routines, activeSession?.routineId]);
+
   useEffect(() => {
     cancelPendingFocus();
-  }, [activeWorkout?.id, cancelPendingFocus]);
+  }, [activeRoutine?.id, cancelPendingFocus]);
 
   useEffect(() => {
     return () => {
       cancelPendingFocus();
       // eslint-disable-next-line react-hooks/exhaustive-deps
-      abortControllersRef.current.forEach(controller => controller.abort());
+      abortControllersRef.current.forEach((controller) => controller.abort());
     };
   }, [cancelPendingFocus]);
 
-  // Flush any pending 250ms debounced active-session edits when leaving SessionView
   const flushActiveSessionRef = useRef(flushActiveSession);
   flushActiveSessionRef.current = flushActiveSession;
   useEffect(() => {
@@ -1012,67 +1596,64 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
     };
   }, []);
 
-  // Auto-expand first incomplete exercise once per workout load (never re-expands when user manually collapses)
+  // Auto-expand first incomplete exercise assignment once per routine load
   useEffect(() => {
-    if (!activeWorkout) {
-      autoExpandedWorkoutIdRef.current = null;
+    if (!activeRoutine) {
+      autoExpandedRoutineIdRef.current = null;
       return;
     }
-    if (autoExpandedWorkoutIdRef.current === activeWorkout.id) return;
-    if (activeWorkout.exercises.length === 0) {
-      autoExpandedWorkoutIdRef.current = activeWorkout.id;
+    if (autoExpandedRoutineIdRef.current === activeRoutine.id) return;
+    if (activeRoutine.exerciseAssignments.length === 0) {
+      autoExpandedRoutineIdRef.current = activeRoutine.id;
       return;
     }
 
-    const hasSessionSetsInitialized = activeWorkout.exercises.some(
-      (ex) => (sessionSets[ex.exerciseDefinitionId] || []).length > 0
+    const hasSessionSetsInitialized = activeRoutine.exerciseAssignments.some(
+      (ex) => (sessionSets[ex.id] || []).length > 0
     );
     if (!hasSessionSetsInitialized) return;
 
-    autoExpandedWorkoutIdRef.current = activeWorkout.id;
-    const firstIncomplete = activeWorkout.exercises.find((ex) => {
-      const setsForEx = sessionSets[ex.exerciseDefinitionId] || [];
+    autoExpandedRoutineIdRef.current = activeRoutine.id;
+    const firstIncomplete = activeRoutine.exerciseAssignments.find((ex) => {
+      const setsForEx = sessionSets[ex.id] || [];
+      const targetCount = ex.setPrescriptions?.length || ex.prescribedSets || 0;
       return !(
-        setsForEx.length >= (ex.sets || 0) &&
+        setsForEx.length >= targetCount &&
         setsForEx.length > 0 &&
         setsForEx.every((s) => s?.done === true)
       );
     });
-    setExpandedExId(firstIncomplete?.exerciseDefinitionId || activeWorkout.exercises[0]?.exerciseDefinitionId || null);
-  }, [activeWorkout, sessionSets]);
+    setExpandedExId(firstIncomplete?.id || activeRoutine.exerciseAssignments[0]?.id || null);
+  }, [activeRoutine, sessionSets]);
 
-  // Session Initialization:
-  // Depends only on targetWorkoutId and workouts.
-  // Never re-runs or reinitializes due to activeSession or activeWorkout changes.
+  // Session Initialization (runs once per targetRoutineId)
   useEffect(() => {
-    if (!targetWorkoutId) return;
-
-    const wo = workouts.find(w => w.id === targetWorkoutId);
-    if (!wo) return;
-
-    // Protection: If this workout is already initialized in state, do not overwrite
-    if (isInitializedRef.current && initializedWorkoutIdRef.current === targetWorkoutId) {
-      return;
-    }
+    if (!targetRoutineId) return;
 
     const currentActiveSession = activeSessionRef.current;
 
-    // If restoring an active in-flight session
-    if (currentActiveSession && currentActiveSession.workoutId === targetWorkoutId) {
-      initializedWorkoutIdRef.current = targetWorkoutId;
+    if (isInitializedRef.current && initializedRoutineIdRef.current === targetRoutineId) {
+      return;
+    }
+
+    // Restoring existing in-flight draft (works even if routine was deleted/archived)
+    if (currentActiveSession && currentActiveSession.routineId === targetRoutineId) {
+      initializedRoutineIdRef.current = targetRoutineId;
       isInitializedRef.current = true;
       setStartTime(currentActiveSession.startTime);
       setFinishedDuration(Math.floor((Date.now() - currentActiveSession.startTime) / 1000));
       dispatchSessionLifecycle({
         type: 'RESTORE_DRAFT',
-        workoutId: targetWorkoutId,
-        startTime: currentActiveSession.startTime
+        workoutId: targetRoutineId,
+        startTime: currentActiveSession.startTime,
       });
       return;
     }
 
-    // Otherwise, initialize a fresh session for this workout
-    initializedWorkoutIdRef.current = targetWorkoutId;
+    const r = (routines || []).find((item) => item.id === targetRoutineId);
+    if (!r) return;
+
+    initializedRoutineIdRef.current = targetRoutineId;
     isInitializedRef.current = true;
     const sessionStart = Date.now();
     setStartTime(sessionStart);
@@ -1080,188 +1661,292 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
     setFinishedSummary(null);
     dispatchSessionLifecycle({
       type: 'START',
-      workoutId: wo.id,
-      startTime: sessionStart
+      workoutId: r.id,
+      startTime: sessionStart,
     });
     setSessionPRs([]);
-    
+
     const initialSets: Record<string, SetLog[]> = {};
+    const initialExerciseSnapshots: Record<string, ExerciseSnapshot> = {};
 
-    wo.exercises.forEach(ex => {
-      const exDefId = ex.exerciseDefinitionId;
-      const latestHistorical = getLatestForExerciseRef.current(exDefId);
-      const lastExSets = latestHistorical?.sets || null;
+    (r.exerciseAssignments || []).forEach((assignment) => {
+      const latestForAssignment = getLatestForAssignmentRef.current?.(assignment.id);
+      const latestForDef = getLatestForExerciseRef.current(assignment.exerciseDefinitionId);
+      const lastExSets = (latestForAssignment ?? latestForDef)?.sets || null;
+      const prescriptions = assignment.setPrescriptions;
+      const safeSetCount =
+        Array.isArray(prescriptions) && prescriptions.length > 0
+          ? prescriptions.length
+          : sanitizeWorkoutSetCount(assignment.prescribedSets, 3);
 
-      // Programmed sets count (bounded 1..50) determines initial displayed rows
-      const safeSetCount = sanitizeWorkoutSetCount(ex.sets, 3);
-      initialSets[exDefId] = Array.from({ length: safeSetCount }, (_, idx) => {
+      initialSets[assignment.id] = Array.from({ length: safeSetCount }, (_, idx) => {
         const prevSet = lastExSets?.[idx];
+        const presc = prescriptions?.[idx];
+        const weightVal =
+          presc?.targetWeightKg !== undefined
+            ? String(presc.targetWeightKg)
+            : prevSet?.weight || '';
+        const repsVal =
+          presc?.targetReps !== undefined
+            ? String(presc.targetReps)
+            : prevSet?.reps || '';
         return {
           id: generateId(),
-          weight: prevSet?.weight || '',
-          reps: prevSet?.reps || '',
-          done: false
+          weight: weightVal,
+          reps: repsVal,
+          done: false,
+          ...(presc?.setType && presc.setType !== 'working' ? { setType: presc.setType } : {}),
+          ...(presc?.targetRpe !== undefined ? { rpe: presc.targetRpe } : {}),
+          ...(presc?.targetRir !== undefined ? { rir: presc.targetRir } : {}),
+          ...(presc?.targetDurationSeconds !== undefined
+            ? { durationSeconds: presc.targetDurationSeconds }
+            : prevSet?.durationSeconds !== undefined
+              ? { durationSeconds: prevSet.durationSeconds }
+              : {}),
+          ...(presc?.targetDistanceMeters !== undefined
+            ? { distanceMeters: presc.targetDistanceMeters }
+            : prevSet?.distanceMeters !== undefined
+              ? { distanceMeters: prevSet.distanceMeters }
+              : {}),
         };
       });
+
+      initialExerciseSnapshots[assignment.id] = buildExerciseSnapshotFromDef(
+        assignment.id,
+        assignment.exerciseDefinitionId,
+        defsMap.get(assignment.exerciseDefinitionId)
+      );
     });
 
-    startActiveSessionRef.current(wo.id, initialSets, sessionStart);
-  }, [targetWorkoutId, workouts]);
+    startActiveSessionRef.current({
+      routineId: r.id,
+      programId: activeProgram?.id ?? null,
+      sessionSets: initialSets,
+      routineSnapshot: buildRoutineSnapshotSafe(r),
+      exerciseSnapshots: initialExerciseSnapshots,
+      startTime: sessionStart,
+    });
+  }, [targetRoutineId, routines, defsMap, activeProgram?.id]);
 
-  // Ghost data & All-Time Weight PR computed via canonical derived index (O(exercises in workout) map lookup)
-  const ghostData = React.useMemo<Record<string, GhostDataEntry>>(() => {
+  // Compute deterministic superset badges ("Superset A", "Superset B", ...) in assignment order
+  const supersetLabelsByAssignment = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!activeRoutine) return map;
+    const groupLetters = new Map<string, string>();
+    let letterIdx = 0;
+    const groupCounts = new Map<string, number>();
+
+    activeRoutine.exerciseAssignments.forEach((a) => {
+      if (a.supersetGroupId) {
+        groupCounts.set(a.supersetGroupId, (groupCounts.get(a.supersetGroupId) || 0) + 1);
+      }
+    });
+
+    activeRoutine.exerciseAssignments.forEach((a) => {
+      if (!a.supersetGroupId || (groupCounts.get(a.supersetGroupId) || 0) < 2) return;
+      let letter = groupLetters.get(a.supersetGroupId);
+      if (!letter) {
+        letter = String.fromCharCode(65 + (letterIdx % 26));
+        letterIdx += 1;
+        groupLetters.set(a.supersetGroupId, letter);
+      }
+      map.set(a.id, `Superset ${letter}`);
+    });
+    return map;
+  }, [activeRoutine]);
+
+  // Ghost data & All-Time Weight PR keyed by assignment.id, resolved via performed exerciseDefinitionId
+  const ghostData = useMemo<Record<string, GhostDataEntry>>(() => {
     const data: Record<string, GhostDataEntry> = {};
-    if (!activeWorkout) return data;
+    if (!activeRoutine) return data;
 
-    activeWorkout.exercises.forEach(ex => {
-      const exDefId = ex.exerciseDefinitionId;
-      data[exDefId] = {
-        lastSession: getLatestForExercise(exDefId),
-        allTimePR: getWeightPRForExercise(exDefId)
+    activeRoutine.exerciseAssignments.forEach((assignment) => {
+      const performedDefId =
+        activeSession?.exerciseSubstitutions?.[assignment.id] || assignment.exerciseDefinitionId;
+      const isSwapped = performedDefId !== assignment.exerciseDefinitionId;
+      const lastSession = isSwapped
+        ? getLatestForExercise(performedDefId)
+        : (getLatestForAssignment?.(assignment.id) ?? getLatestForExercise(performedDefId));
+      data[assignment.id] = {
+        lastSession,
+        allTimePR: getWeightPRForExercise(performedDefId),
       };
     });
     return data;
-  }, [activeWorkout, getLatestForExercise, getWeightPRForExercise]);
+  }, [activeRoutine, activeSession?.exerciseSubstitutions, getLatestForAssignment, getLatestForExercise, getWeightPRForExercise]);
 
-  // Memoize resolved workout exercises so references remain stable across transient set updates
-  const resolvedExercises = React.useMemo<Record<string, Exercise>>(() => {
-    const map: Record<string, Exercise> = {};
-    if (!activeWorkout) return map;
-    activeWorkout.exercises.forEach(ex => {
-      map[ex.exerciseDefinitionId] = resolveWorkoutExercise(ex, exerciseDefinitions);
+  // Memoize resolved routine assignments keyed by assignment.id
+  const resolvedExercises = useMemo<Record<string, ResolvedRoutineExercise>>(() => {
+    const map: Record<string, ResolvedRoutineExercise> = {};
+    if (!activeRoutine) return map;
+    activeRoutine.exerciseAssignments.forEach((assignment) => {
+      const performedDefId = activeSession?.exerciseSubstitutions?.[assignment.id];
+      const resolved = resolveRoutineExercise(assignment, defsMap, performedDefId);
+      const draftSnap = activeSession?.exerciseSnapshots?.[assignment.id];
+      if (resolved.isUnknown && draftSnap && draftSnap.name !== 'Unknown Exercise') {
+        map[assignment.id] = {
+          ...resolved,
+          name: draftSnap.name,
+          target: draftSnap.target || resolved.target,
+          primaryMuscles: draftSnap.primaryMuscles?.length ? draftSnap.primaryMuscles : resolved.primaryMuscles,
+          secondaryMuscles: draftSnap.secondaryMuscles?.length ? draftSnap.secondaryMuscles : resolved.secondaryMuscles,
+          equipment: draftSnap.equipment?.length ? draftSnap.equipment : resolved.equipment,
+          loadMode: draftSnap.loadMode ?? resolved.loadMode,
+          trackingMode: draftSnap.trackingMode ?? resolved.trackingMode,
+        };
+      } else {
+        map[assignment.id] = resolved;
+      }
     });
     return map;
-  }, [activeWorkout, exerciseDefinitions]);
+  }, [activeRoutine, activeSession?.exerciseSubstitutions, activeSession?.exerciseSnapshots, defsMap]);
 
   const updateActiveSessionSetsRef = useRef(updateActiveSessionSets);
   updateActiveSessionSetsRef.current = updateActiveSessionSets;
 
-  // Resilient set mutation directly updating canonical active session sets.
-  // Done-button clicks keep focus on the Done button and never trigger focus navigation or card changes.
-  const updateSet = useCallback((exId: string, setIndex: number, field: keyof SetLog, value: string | boolean) => {
-    // Input validation & sanitization
-    if (typeof value === 'string') {
-      if (value.length > 7) return; // Prevent unreasonable input length
-      if (field === 'reps') {
-        // Reps: allow empty while typing, or positive integers
-        if (!/^\d*$/.test(value)) return;
+  const updateSet = useCallback(
+    (assignmentKey: string, setIndex: number, field: keyof SetLog, value: string | number | boolean | undefined) => {
+      if (typeof value === 'string') {
+        if (value.length > 10) return;
+        if (field === 'reps') {
+          if (!/^\d*$/.test(value)) return;
+        }
+        if (field === 'weight') {
+          if (!/^\d*\.?\d*$/.test(value)) return;
+        }
       }
+
+      cancelPendingFocus();
+      const shouldFlushImmediately = field === 'done' || field === 'setType';
+
+      const currentSnapshot = sessionSetsRef.current;
+      const currentExSets = currentSnapshot[assignmentKey] || [];
+      if (setIndex < 0 || setIndex >= currentExSets.length) return;
+
+      updateActiveSessionSetsRef.current((prev) => {
+        const currentSets = prev[assignmentKey] || [];
+        if (setIndex < 0 || setIndex >= currentSets.length) return prev;
+        const updatedExSets = currentSets.map((s, i) => {
+          if (i !== setIndex) return s;
+          const nextSet = { ...s };
+          if (value === undefined) {
+            delete (nextSet as Record<string, unknown>)[field];
+          } else {
+            (nextSet as Record<string, unknown>)[field] = value;
+          }
+          return nextSet;
+        });
+        return { ...prev, [assignmentKey]: updatedExSets };
+      }, shouldFlushImmediately);
+    },
+    [cancelPendingFocus]
+  );
+
+  const handleInputEnter = useCallback(
+    (assignmentKey: string, setIndex: number, field: SetInputField): boolean => {
+      const routine = activeRoutineRef.current;
+      const setsForEx = sessionSetsRef.current[assignmentKey] || [];
+      if (setIndex < 0 || setIndex >= setsForEx.length) return false;
+
       if (field === 'weight') {
-        // Weight: allow empty, positive integers or positive decimals (e.g. 0, 0.5, 10, 100.25)
-        if (!/^\d*\.?\d*$/.test(value)) return;
-      }
-    }
-
-    cancelPendingFocus();
-    const shouldFlushImmediately = field === 'done';
-
-    const currentSnapshot = sessionSetsRef.current;
-    const currentExSets = currentSnapshot[exId] || [];
-    if (setIndex < 0 || setIndex >= currentExSets.length) return;
-
-    updateActiveSessionSetsRef.current(prev => {
-      const currentSets = prev[exId] || [];
-      if (setIndex < 0 || setIndex >= currentSets.length) return prev;
-      const updatedExSets = currentSets.map((s, i) => i === setIndex ? { ...s, [field]: value } : s);
-      return { ...prev, [exId]: updatedExSets };
-    }, shouldFlushImmediately);
-  }, [cancelPendingFocus]);
-
-  const handleInputEnter = useCallback((exDefId: string, setIndex: number, field: SetInputField): boolean => {
-    const workout = activeWorkoutRef.current;
-    const setsForEx = sessionSetsRef.current[exDefId] || [];
-    if (setIndex < 0 || setIndex >= setsForEx.length) return false;
-
-    if (field === 'weight') {
-      const targetSet = setsForEx[setIndex];
-      requestFocus({
-        exDefId,
-        setKey: targetSet.id || String(setIndex),
-        field: 'reps',
-      });
-      return true;
-    }
-
-    // Pressing Next from Reps moves to the Reps field of the next set (never Weight)
-    if (setIndex + 1 < setsForEx.length) {
-      const nextSet = setsForEx[setIndex + 1];
-      requestFocus({
-        exDefId,
-        setKey: nextSet.id || String(setIndex + 1),
-        field: 'reps',
-      });
-      return true;
-    }
-
-    if (!workout || workout.exercises.length === 0) {
-      cancelPendingFocus();
-      return false;
-    }
-
-    const currentExIdx = workout.exercises.findIndex((e) => e.exerciseDefinitionId === exDefId);
-    if (currentExIdx < 0) {
-      cancelPendingFocus();
-      return false;
-    }
-
-    for (let idx = currentExIdx + 1; idx < workout.exercises.length; idx++) {
-      const nextEx = workout.exercises[idx];
-      const nextSets = sessionSetsRef.current[nextEx.exerciseDefinitionId] || [];
-      if (nextSets.length > 0) {
+        const targetSet = setsForEx[setIndex];
         requestFocus({
-          exDefId: nextEx.exerciseDefinitionId,
-          setKey: nextSets[0].id || '0',
+          assignmentKey,
+          setKey: targetSet.id || String(setIndex),
           field: 'reps',
         });
         return true;
       }
-    }
 
-    // At final set of workout: preserve native IME Done behavior and do not redirect focus
-    cancelPendingFocus();
-    return false;
-  }, [cancelPendingFocus, requestFocus]);
+      if (setIndex + 1 < setsForEx.length) {
+        const nextSet = setsForEx[setIndex + 1];
+        requestFocus({
+          assignmentKey,
+          setKey: nextSet.id || String(setIndex + 1),
+          field: 'reps',
+        });
+        return true;
+      }
 
-  const addSet = useCallback((exId: string) => {
-    cancelPendingFocus();
-    updateActiveSessionSetsRef.current(prev => {
-      const currentSets = prev[exId] || [];
-      return {
-        ...prev,
-        [exId]: [...currentSets, { id: generateId(), weight: '', reps: '', done: false }]
-      };
-    }, true);
-  }, [cancelPendingFocus]);
+      if (!routine || routine.exerciseAssignments.length === 0) {
+        cancelPendingFocus();
+        return false;
+      }
 
-  const deleteSet = useCallback(async (exId: string, setIndex: number) => {
-    cancelPendingFocus();
-    const sets = sessionSetsRef.current[exId] || [];
-    if (sets.length <= 1) return;
-    
-    const setToDelete = sets[setIndex];
-    if (setToDelete?.done) {
-      const proceed = await confirm({
-        title: 'Delete Completed Set',
-        message: `Are you sure you want to delete Set ${setIndex + 1}? This set is marked as completed and will be lost.`,
-        isDanger: true
-      });
-      if (!proceed) return;
-    }
+      const currentExIdx = routine.exerciseAssignments.findIndex((e) => e.id === assignmentKey);
+      if (currentExIdx < 0) {
+        cancelPendingFocus();
+        return false;
+      }
 
-    updateActiveSessionSetsRef.current(prev => {
-      const currentSets = prev[exId] || [];
-      if (setIndex < 0 || setIndex >= currentSets.length) return prev;
-      return {
-        ...prev,
-        [exId]: currentSets.filter((_, i) => i !== setIndex)
-      };
-    }, true);
-  }, [cancelPendingFocus, confirm]);
+      for (let idx = currentExIdx + 1; idx < routine.exerciseAssignments.length; idx++) {
+        const nextEx = routine.exerciseAssignments[idx];
+        const nextSets = sessionSetsRef.current[nextEx.id] || [];
+        if (nextSets.length > 0) {
+          requestFocus({
+            assignmentKey: nextEx.id,
+            setKey: nextSets[0].id || '0',
+            field: 'reps',
+          });
+          return true;
+        }
+      }
 
-  const handleToggleExpand = useCallback((exDefId: string) => {
-    cancelPendingFocus();
-    setExpandedExId(prev => prev === exDefId ? null : exDefId);
-  }, [cancelPendingFocus]);
+      cancelPendingFocus();
+      return false;
+    },
+    [cancelPendingFocus, requestFocus]
+  );
+
+  const addSet = useCallback(
+    (assignmentKey: string) => {
+      cancelPendingFocus();
+      updateActiveSessionSetsRef.current((prev) => {
+        const currentSets = prev[assignmentKey] || [];
+        return {
+          ...prev,
+          [assignmentKey]: [...currentSets, { id: generateId(), weight: '', reps: '', done: false }],
+        };
+      }, true);
+    },
+    [cancelPendingFocus]
+  );
+
+  const deleteSet = useCallback(
+    async (assignmentKey: string, setIndex: number) => {
+      cancelPendingFocus();
+      const sets = sessionSetsRef.current[assignmentKey] || [];
+      if (sets.length <= 1) return;
+
+      const setToDelete = sets[setIndex];
+      if (setToDelete?.done) {
+        const proceed = await confirm({
+          title: 'Delete Completed Set',
+          message: `Are you sure you want to delete Set ${setIndex + 1}? This set is marked as completed and will be lost.`,
+          isDanger: true,
+        });
+        if (!proceed) return;
+      }
+
+      updateActiveSessionSetsRef.current((prev) => {
+        const currentSets = prev[assignmentKey] || [];
+        if (setIndex < 0 || setIndex >= currentSets.length) return prev;
+        return {
+          ...prev,
+          [assignmentKey]: currentSets.filter((_, i) => i !== setIndex),
+        };
+      }, true);
+    },
+    [cancelPendingFocus, confirm]
+  );
+
+  const handleToggleExpand = useCallback(
+    (assignmentKey: string) => {
+      cancelPendingFocus();
+      setExpandedExId((prev) => (prev === assignmentKey ? null : assignmentKey));
+    },
+    [cancelPendingFocus]
+  );
 
   const userRef = useRef(user);
   userRef.current = user;
@@ -1269,141 +1954,188 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
   const getHistoryForExerciseRef = useRef(getHistoryForExercise);
   getHistoryForExerciseRef.current = getHistoryForExercise;
 
-  const getAiAdvice = useCallback(async (ex: Exercise) => {
-    cancelPendingFocus();
-    // Canonical data identity: ex is the resolved Exercise where ex.id === ex.exerciseDefinitionId
-    const exDefId = ex.exerciseDefinitionId || ex.id;
+  const getAiAdvice = useCallback(
+    async (ex: ExerciseCardInput) => {
+      cancelPendingFocus();
+      const assignmentKey = ex.routineExerciseId || ex.id;
+      const performedDefId = ex.exerciseDefinitionId || ex.id;
 
-    // Abort previous advice request for this exercise if one is active
-    if (abortControllersRef.current.has(exDefId)) {
-      abortControllersRef.current.get(exDefId)?.abort();
-    }
-
-    const requestId = `advice_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const controller = new AbortController();
-    abortControllersRef.current.set(exDefId, controller);
-
-    dispatchCoaching({ type: 'REQUEST_STARTED', exerciseId: exDefId, requestId });
-    let history: any[] = [];
-    try {
-      // Historical lookup using canonical derived index (most recent 3 sessions)
-      history = getHistoryForExerciseRef.current(exDefId).slice(0, 3);
-
-      let idToken = '';
-      const currentUser = userRef.current;
-      if (currentUser && typeof currentUser.getIdToken === 'function') {
-        try {
-          idToken = await currentUser.getIdToken();
-        } catch (tokenErr) {
-          console.warn("Could not retrieve Firebase ID token:", tokenErr);
-        }
+      if (abortControllersRef.current.has(assignmentKey)) {
+        abortControllersRef.current.get(assignmentKey)?.abort();
       }
 
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json'
-      };
-      if (idToken) {
-        headers['Authorization'] = `Bearer ${idToken}`;
-      }
+      const requestId = `advice_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const controller = new AbortController();
+      abortControllersRef.current.set(assignmentKey, controller);
 
-      const targetApiUrl = buildApiUrl('/api/fitness/advice');
-      if (!targetApiUrl) {
-        const clientAdvice = generateClientCoachingFallback(ex.name, ex.reps || '', history as any);
-        dispatchCoaching({ type: 'REQUEST_FALLBACK', exerciseId: exDefId, requestId, advice: clientAdvice });
-        return;
-      }
+      dispatchCoaching({ type: 'REQUEST_STARTED', exerciseId: assignmentKey, requestId });
+      let history: any[] = [];
+      try {
+        history = getHistoryForExerciseRef.current(performedDefId).slice(0, 3);
 
-      const response = await fetch(targetApiUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          exercise: ex,
-          history
-        }),
-        signal: controller.signal
-      });
-      
-      const contentType = response.headers.get('content-type') || '';
-      const isJson = contentType.includes('application/json');
-
-      if (!response.ok) {
-        let serverErrorMsg = `Server error (${response.status})`;
-        if (isJson) {
-          const errData = await response.json().catch(() => null);
-          if (errData && errData.error) {
-            serverErrorMsg = errData.error;
-          }
-        } else {
-          const textData = await response.text().catch(() => '');
-          if (textData) {
-            serverErrorMsg = textData.substring(0, 150);
+        let idToken = '';
+        const currentUser = userRef.current;
+        if (currentUser && typeof currentUser.getIdToken === 'function') {
+          try {
+            idToken = await currentUser.getIdToken();
+          } catch (tokenErr) {
+            console.warn('Could not retrieve Firebase ID token:', tokenErr);
           }
         }
-        throw new Error(serverErrorMsg);
-      }
 
-      if (!isJson) {
-        throw new Error('Server returned an invalid response format.');
-      }
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+        };
+        if (idToken) {
+          headers['Authorization'] = `Bearer ${idToken}`;
+        }
 
-      const data = await response.json();
-      dispatchCoaching({
-        type: 'REQUEST_SUCCEEDED',
-        exerciseId: exDefId,
-        requestId,
-        advice: data.suggestion || "No advice provided. Stick to the program!"
-      });
-    } catch (error: unknown) {
-      if (error instanceof Error && error.name === 'AbortError') {
-        // Ignored, request was aborted
-        dispatchCoaching({ type: 'REQUEST_CANCELLED', exerciseId: exDefId, requestId });
-        return;
-      }
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      console.error('AI Coaching advice service notice:', errorMessage);
-      
-      // When network fails or server is unreachable, deliver client-side progressive overload advice
-      let humanMsg = generateClientCoachingFallback(ex.name, ex.reps || '', history as any);
-      if (error instanceof Error) {
-        const msg = error.message;
-        if (msg.includes("GEMINI_API_KEY") || msg.includes("api key") || msg.includes("API key")) {
-          humanMsg = "Coaching engine requires a configured GEMINI_API_KEY environment variable. Please make sure it is added inside the project Settings.";
-        } else if (msg.includes("Too many advice requests") || msg.includes("rate-limit") || msg.includes("cooldown")) {
-          humanMsg = "Coaching engine cooldown: " + msg;
-        } else if (msg && !msg.toLowerCase().includes("fetch") && !msg.includes("Server error") && !msg.includes("invalid response")) {
-          humanMsg = msg;
+        const targetApiUrl = buildApiUrl('/api/fitness/advice');
+        const repsLabel = ex.prescribedReps || ('reps' in ex ? ex.reps : undefined) || '';
+        if (!targetApiUrl) {
+          const clientAdvice = generateClientCoachingFallback(ex.name, repsLabel, history as any);
+          dispatchCoaching({ type: 'REQUEST_FALLBACK', exerciseId: assignmentKey, requestId, advice: clientAdvice });
+          return;
+        }
+
+        const response = await fetch(targetApiUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            exercise: ex,
+            history,
+          }),
+          signal: controller.signal,
+        });
+
+        const contentType = response.headers.get('content-type') || '';
+        const isJson = contentType.includes('application/json');
+
+        if (!response.ok) {
+          let serverErrorMsg = `Server error (${response.status})`;
+          if (isJson) {
+            const errData = await response.json().catch(() => null);
+            if (errData && errData.error) {
+              serverErrorMsg = errData.error;
+            }
+          } else {
+            const textData = await response.text().catch(() => '');
+            if (textData) {
+              serverErrorMsg = textData.substring(0, 150);
+            }
+          }
+          throw new Error(serverErrorMsg);
+        }
+
+        if (!isJson) {
+          throw new Error('Server returned an invalid response format.');
+        }
+
+        const data = await response.json();
+        dispatchCoaching({
+          type: 'REQUEST_SUCCEEDED',
+          exerciseId: assignmentKey,
+          requestId,
+          advice: data.suggestion || 'No advice provided. Stick to the program!',
+        });
+      } catch (error: unknown) {
+        if (error instanceof Error && error.name === 'AbortError') {
+          dispatchCoaching({ type: 'REQUEST_CANCELLED', exerciseId: assignmentKey, requestId });
+          return;
+        }
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        console.error('AI Coaching advice service notice:', errorMessage);
+
+        let humanMsg = generateClientCoachingFallback(ex.name, ex.prescribedReps || ('reps' in ex ? ex.reps : undefined) || '', history as any);
+        if (error instanceof Error) {
+          const msg = error.message;
+          if (msg.includes('GEMINI_API_KEY') || msg.includes('api key') || msg.includes('API key')) {
+            humanMsg =
+              'Coaching engine requires a configured GEMINI_API_KEY environment variable. Please make sure it is added inside the project Settings.';
+          } else if (msg.includes('Too many advice requests') || msg.includes('rate-limit') || msg.includes('cooldown')) {
+            humanMsg = 'Coaching engine cooldown: ' + msg;
+          } else if (msg && !msg.toLowerCase().includes('fetch') && !msg.includes('Server error') && !msg.includes('invalid response')) {
+            humanMsg = msg;
+          }
+        }
+
+        dispatchCoaching({
+          type: 'REQUEST_FALLBACK',
+          exerciseId: assignmentKey,
+          requestId,
+          advice: humanMsg,
+        });
+      } finally {
+        if (abortControllersRef.current.get(assignmentKey) === controller) {
+          abortControllersRef.current.delete(assignmentKey);
         }
       }
+    },
+    [cancelPendingFocus]
+  );
 
-      dispatchCoaching({
-        type: 'REQUEST_FALLBACK',
-        exerciseId: exDefId,
-        requestId,
-        advice: humanMsg
-      });
-    } finally {
-      if (abortControllersRef.current.get(exDefId) === controller) {
-        abortControllersRef.current.delete(exDefId);
-      }
-    }
-  }, [cancelPendingFocus]);
-
-  // Calculate volume: only done === true sets count as completed training volume, respecting exercise loadMode
   const calculateVolumeLocal = () => {
-    return computeSessionVolumeByLoadMode(activeWorkout, sessionSets, exerciseDefinitions);
+    return computeSessionVolumeByLoadMode(
+      activeRoutine,
+      sessionSets,
+      exerciseDefinitions,
+      activeSession?.exerciseSubstitutions,
+      activeSession?.exerciseSnapshots
+    );
   };
 
-  // STEP 3: Transactional session completion flow
-  // 1. Acquire immediate finishInFlightRef concurrency lock synchronously before any await
-  // 2. Validate extreme parameters inside try
-  // 3. Harden & sanitize SessionLog contract
-  // 4. Persist (await addLog with confirmed local persistence before clearing draft)
-  // 5. Trigger haptic feedback ONLY after verified local durability
-  // 6. Update cycle progression if core workout
-  // 7. Clear active in-flight session and render completion summary
-  // 8. Release concurrency lock in exactly one finally block across all exit branches
+  // Swap modal resolution
+  const swapAssignment = useMemo(() => {
+    if (!swapAssignmentKey || !activeRoutine) return null;
+    return activeRoutine.exerciseAssignments.find((a) => a.id === swapAssignmentKey) ?? null;
+  }, [swapAssignmentKey, activeRoutine]);
+
+  const currentSwapPerformedDefId = swapAssignment
+    ? (activeSession?.exerciseSubstitutions?.[swapAssignment.id] ?? swapAssignment.exerciseDefinitionId)
+    : null;
+
+  const swapAlternativeDefs = useMemo(() => {
+    if (!swapAssignment?.alternativeExerciseDefinitionIds?.length) return [];
+    return swapAssignment.alternativeExerciseDefinitionIds
+      .map((id) => defsMap.get(id))
+      .filter((d): d is ExerciseDefinition => Boolean(d && !d.archivedAt && d.id !== currentSwapPerformedDefId));
+  }, [swapAssignment, defsMap, currentSwapPerformedDefId]);
+
+  const swapLibraryCandidates = useMemo(() => {
+    if (!swapAssignment) return [];
+    const altSet = new Set(swapAssignment.alternativeExerciseDefinitionIds || []);
+    return filterExerciseDefinitions(exerciseDefinitions, {
+      archiveFilter: 'active',
+      query: swapSearchQuery,
+    }).filter((d) => d.id !== currentSwapPerformedDefId && !altSet.has(d.id));
+  }, [exerciseDefinitions, swapSearchQuery, swapAssignment, currentSwapPerformedDefId]);
+
+  const handleSessionOnlySwap = (chosenDef: ExerciseDefinition) => {
+    if (!swapAssignment) return;
+    substituteExerciseInSession?.(
+      swapAssignment.id,
+      chosenDef,
+      swapAssignment.exerciseDefinitionId
+    );
+    haptics.selection();
+    setSwapAssignmentKey(null);
+    setSwapSearchQuery('');
+  };
+
+  const handlePermanentRoutineSwap = async (chosenDef: ExerciseDefinition) => {
+    if (!swapAssignment || !activeRoutine) return;
+    await updateRoutineExercise(activeRoutine.id, swapAssignment.id, {
+      exerciseDefinitionId: chosenDef.id,
+    });
+    // Also clear any session substitution override since planned routine assignment now matches chosenDef
+    substituteExerciseInSession?.(swapAssignment.id, chosenDef, chosenDef.id);
+    haptics.success();
+    setSwapAssignmentKey(null);
+    setSwapSearchQuery('');
+  };
+
   const executeFinishSession = async () => {
-    if (finishInFlightRef.current || !activeWorkout || isSubmitting || isFinishing) return;
+    if (finishInFlightRef.current || !activeRoutine || isSubmitting || isFinishing) return;
     finishInFlightRef.current = true;
     cancelPendingFocus();
     setIsIncompleteConfirmOpen(false);
@@ -1412,32 +2144,37 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
       flushActiveSessionRef.current?.();
       dispatchSessionLifecycle({
         type: 'REQUEST_FINISH',
-        workoutId: activeWorkout.id,
-        startTime: startTime || Date.now()
+        workoutId: activeRoutine.id,
+        startTime: startTime || Date.now(),
       });
 
-      // Safety checks for extreme or illogical inputs to secure tracking data
+      const substitutions = activeSessionRef.current?.exerciseSubstitutions;
       const extremeSets: { exName: string; weight: number; reps: number }[] = [];
-      Object.entries(sessionSets).forEach(([exDefId, sets]) => {
-        const ex = activeWorkout.exercises.find(e => e.exerciseDefinitionId === exDefId);
-        const exName = ex ? resolveWorkoutExercise(ex, exerciseDefinitions).name : 'Exercise';
+      Object.entries(sessionSets).forEach(([assignmentKey, sets]) => {
+        const assignment = activeRoutine.exerciseAssignments.find((e) => e.id === assignmentKey);
+        const performedDefId = substitutions?.[assignmentKey] ?? assignment?.exerciseDefinitionId;
+        const resolvedName = assignment
+          ? resolveRoutineExercise(assignment, defsMap, performedDefId).name
+          : activeSessionRef.current?.exerciseSnapshots?.[assignmentKey]?.name || 'Exercise';
         (sets as SetLog[]).forEach((s: SetLog) => {
           if (s.done === true) {
             const w = parseStrictWeight(s.weight, 0.0001, 5000) || 0;
             const r = parseStrictReps(s.reps, 1, 1000) || 0;
             if (w > 500 || r > 100) {
-              extremeSets.push({ exName, weight: w, reps: r });
+              extremeSets.push({ exName: resolvedName, weight: w, reps: r });
             }
           }
         });
       });
 
       if (extremeSets.length > 0) {
-        const warningLines = extremeSets.map(e => `• ${e.exName}: ${e.weight}kg × ${e.reps} reps`).join('\n');
+        const warningLines = extremeSets
+          .map((e) => `• ${e.exName}: ${formatWeight(e.weight, unitSystem)}${unitLabel} × ${e.reps} reps`)
+          .join('\n');
         const proceed = await confirm({
           title: 'Illogical Protocol Warning',
-          message: `Abnormally high parameters detected:\n${warningLines}\n\nMost training routines don't exceed 500kg or 100 reps per set. Proceed only if these are genuine, intentional values and NOT typos.`,
-          isDanger: true
+          message: `Abnormally high parameters detected:\n${warningLines}\n\nMost training routines don't exceed ${unitSystem === 'imperial' ? '1100lbs' : '500kg'} or 100 reps per set. Proceed only if these are genuine, intentional values and NOT typos.`,
+          isDanger: true,
         });
         if (!proceed) {
           dispatchSessionLifecycle({ type: 'VALIDATION_FAILED', reason: 'Abnormally high parameters cancelled' });
@@ -1454,7 +2191,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
       const logId =
         committedLogIdRef.current ||
         activeSessionRef.current?.completionLogId ||
-        `${dk()}_${activeWorkout.id}_${effectiveStartTime}`;
+        `${dk()}_${activeRoutine.id}_${effectiveStartTime}`;
       committedLogIdRef.current = logId;
       recordCompletionLogId?.(logId);
 
@@ -1463,80 +2200,128 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
       let summarySetsSource: Record<string, SetLog[]> = existingPersistedLog?.sets || sessionSets;
 
       if (!alreadyPersistedLocally) {
-        const rawLog = {
+        const finalExerciseSnapshots: Record<string, ExerciseSnapshot> = {};
+        activeRoutine.exerciseAssignments.forEach((assignment) => {
+          const existingSnap = activeSessionRef.current?.exerciseSnapshots?.[assignment.id];
+          const subDefId = substitutions?.[assignment.id];
+          const performedDefId = subDefId || existingSnap?.exerciseDefinitionId || assignment.exerciseDefinitionId;
+          const def = defsMap.get(performedDefId);
+          if (def) {
+            finalExerciseSnapshots[assignment.id] = buildExerciseSnapshotFromDef(
+              assignment.id,
+              performedDefId,
+              def,
+              subDefId && subDefId !== assignment.exerciseDefinitionId
+                ? { plannedExerciseDefinitionId: assignment.exerciseDefinitionId, isSubstitution: true }
+                : undefined
+            );
+          } else if (existingSnap) {
+            finalExerciseSnapshots[assignment.id] = existingSnap;
+          } else {
+            finalExerciseSnapshots[assignment.id] = buildExerciseSnapshotFromDef(
+              assignment.id,
+              performedDefId,
+              undefined
+            );
+          }
+        });
+
+        // Also preserve snapshots for any extra keys present in sessionSets
+        Object.keys(sessionSets).forEach((k) => {
+          if (!finalExerciseSnapshots[k]) {
+            const existingSnap = activeSessionRef.current?.exerciseSnapshots?.[k];
+            if (existingSnap) {
+              finalExerciseSnapshots[k] = existingSnap;
+            } else {
+              finalExerciseSnapshots[k] = buildExerciseSnapshotFromDef(k, k, defsMap.get(k));
+            }
+          }
+        });
+
+        const effectiveProgramId = activeSessionRef.current?.programId ?? activeProgram?.id ?? undefined;
+        const rawLog: SessionLog = {
           id: logId,
-          workoutId: activeWorkout.id,
+          routineId: activeRoutine.id,
+          ...(effectiveProgramId ? { programId: effectiveProgramId } : {}),
           date: dk(),
           sets: sessionSets,
           complete: true,
-          durationMinutes: calculatedDurationMinutes
+          durationMinutes: calculatedDurationMinutes,
+          routineSnapshot: activeSessionRef.current?.routineSnapshot ?? buildRoutineSnapshotSafe(activeRoutine),
+          exerciseSnapshots: finalExerciseSnapshots,
         };
 
-        // Harden log according to GainLog contract
         const sanitizedLog = sanitizeSessionLog(rawLog);
         summarySetsSource = sanitizedLog.sets;
 
         // Snapshot qualifying PRs against pre-session canonical history BEFORE persistence
         const detectedPRs = calculateSessionPRs({
-          workout: activeWorkout,
+          routine: activeRoutine,
           sessionSets,
           exerciseDefinitions,
+          exerciseSubstitutions: substitutions,
           getWeightPRForExercise,
-          getE1RMPRForExercise
+          getE1RMPRForExercise,
         });
         setSessionPRs(detectedPRs);
 
-        // Await persistence: explicit local durability boundary
         const persistResult = await addLog(logId, sanitizedLog);
         if (!persistResult || persistResult.success !== true || persistResult.localPersisted !== true) {
-          throw new Error(persistResult?.error || "Failed to persist workout locally.");
+          throw new Error(persistResult?.error || 'Failed to persist workout locally.');
         }
 
-        // Haptics fire only after confirmed durable local persistence
         haptics.success();
       }
 
-      if (
-        !isValidCalendarDate(appState?.cycleStart) &&
-        activeWorkout.isCore === true &&
-        typeof activeWorkout.cycleDay === 'number' &&
-        Number.isInteger(activeWorkout.cycleDay) &&
-        activeWorkout.cycleDay >= 1 &&
-        activeWorkout.cycleDay <= CYCLE_LENGTH
-      ) {
-        const newCycleStart = getAdjustedCycleStart(activeWorkout.cycleDay);
-        await updateCycleStart(newCycleStart);
+      // Initialize rotation schedule anchorDate if uninitialized on the active rotation program
+      if (activeProgram && activeProgram.schedule.mode === 'rotation') {
+        const matchingSlot = activeProgram.schedule.slots.find((s) => s.routineId === activeRoutine.id);
+        if (matchingSlot) {
+          if (!isValidCalendarDate(activeProgram.schedule.anchorDate)) {
+            const derivedAnchor = format(subDays(new Date(), matchingSlot.position - 1), 'yyyy-MM-dd');
+            await updateProgramSchedule(activeProgram.id, {
+              ...activeProgram.schedule,
+              anchorDate: derivedAnchor,
+            });
+          }
+          if (!isValidCalendarDate(appState?.cycleStart)) {
+            const legacyStart = getAdjustedCycleStart(matchingSlot.position);
+            await updateCycleStart(legacyStart);
+          }
+        }
       }
 
-      // Snapshot final summary metrics before clearing active session so completion view stays accurate
-      // Sets Done strictly reports programmed sets (completedProgrammedSets / totalProgrammedSets);
-      // Total Volume includes all valid completed sets (including additional manual sets).
-      const summaryProgrammedStatus = getProgrammedFinishStatus(activeWorkout, summarySetsSource);
+      const summaryProgrammedStatus = getProgrammedFinishStatus(activeRoutine, summarySetsSource);
       setFinishedSummary({
         completedSets: summaryProgrammedStatus.completedProgrammedSets,
         programmedSets: summaryProgrammedStatus.totalProgrammedSets,
-        totalVolume: computeSessionVolumeByLoadMode(activeWorkout, summarySetsSource, exerciseDefinitions),
+        totalVolume: computeSessionVolumeByLoadMode(
+          activeRoutine,
+          summarySetsSource,
+          exerciseDefinitions,
+          substitutions,
+          activeSessionRef.current?.exerciseSnapshots
+        ),
         wasPartial: summaryProgrammedStatus.hasIncompleteProgrammedSets,
       });
 
-      // Only after durable local persistence and cycle realignment complete do we clear active session and display finish summary
       committedLogIdRef.current = null;
       clearActiveSession();
       dispatchSessionLifecycle({ type: 'COMMIT_SUCCEEDED', logId });
     } catch (err: any) {
-      console.error("Failed to persist session log:", err);
+      console.error('Failed to persist session log:', err);
       dispatchSessionLifecycle({ type: 'COMMIT_FAILED', error: err?.message || String(err) });
     } finally {
       finishInFlightRef.current = false;
     }
   };
 
-  const programmedFinishStatus = getProgrammedFinishStatus(activeWorkout, sessionSets);
+  const programmedFinishStatus = getProgrammedFinishStatus(activeRoutine, sessionSets);
 
   const handleFinishClick = () => {
-    if (finishInFlightRef.current || !activeWorkout || isSubmitting || isFinishing) return;
+    if (finishInFlightRef.current || !activeRoutine || isSubmitting || isFinishing) return;
     cancelPendingFocus();
-    const latestFinishStatus = getProgrammedFinishStatus(activeWorkout, sessionSetsRef.current);
+    const latestFinishStatus = getProgrammedFinishStatus(activeRoutine, sessionSetsRef.current);
     if (latestFinishStatus.hasIncompleteProgrammedSets) {
       setIsIncompleteConfirmOpen(true);
       return;
@@ -1544,9 +2329,8 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
     executeFinishSession();
   };
 
-  // Logged-row counters include manual sets (distinct from programmed finish readiness above)
   const { completedSets: completedLoggedSets, targetSets: totalLoggedSets } = getSessionSetCounts(
-    activeWorkout,
+    activeRoutine,
     sessionSets
   );
   const allExercisesDone =
@@ -1561,7 +2345,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
       clearTimeout(finishAnimTimeoutRef.current);
       finishAnimTimeoutRef.current = null;
     }
-  }, [activeWorkout?.id]);
+  }, [activeRoutine?.id]);
 
   useEffect(() => {
     return () => {
@@ -1572,7 +2356,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
   }, []);
 
   useEffect(() => {
-    if (!activeWorkout) return;
+    if (!activeRoutine) return;
     const prev = prevAllExercisesDoneRef.current;
 
     if (prev === null) {
@@ -1601,14 +2385,14 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
     }
 
     prevAllExercisesDoneRef.current = allExercisesDone;
-  }, [allExercisesDone, activeWorkout, shouldReduceMotion]);
+  }, [allExercisesDone, activeRoutine, shouldReduceMotion]);
 
   const handleExitAttempt = async () => {
     cancelPendingFocus();
     const proceed = await confirm({
       title: 'Abandon Active Session?',
       message: 'Your current training progress is in-flight. Exiting now will suspend or clear this active protocol. Are you sure you want to abort?',
-      isDanger: true
+      isDanger: true,
     });
     if (proceed) {
       clearActiveSession();
@@ -1616,60 +2400,65 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
     }
   };
 
-  if (!activeWorkout) return (
-    <Stack spacing="xl" className="py-20">
-      {persistenceError && (
-        <Banner
-          variant="warning"
-          size="compact"
-          badge="DRAFT STORAGE ISSUE"
-          title="Active workout storage error"
-          description={persistenceError}
-          action={
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => flushActiveSession()}
-              className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
-            >
-              Retry
-            </Button>
-          }
+  if (!activeRoutine) {
+    const selectableRoutines = (routines || []).filter((r) => r.status !== 'archived' && r.type !== 'rest');
+    return (
+      <Stack spacing="xl" className="py-20">
+        {persistenceError && (
+          <Banner
+            variant="warning"
+            size="compact"
+            badge="DRAFT STORAGE ISSUE"
+            title="Active workout storage error"
+            description={persistenceError}
+            action={
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => flushActiveSession()}
+                className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0")}
+              >
+                Retry
+              </Button>
+            }
+          />
+        )}
+        <SectionHeader
+          size="section"
+          title="Select a Routine to Begin"
+          className="text-center sm:text-center items-center"
         />
-      )}
-      <SectionHeader
-        size="section"
-        title="Select a Protocol to Begin"
-        className="text-center sm:text-center items-center"
-      />
-      <Grid cols={1} colsSm={2} gap="md">
-        {workouts.map((wo, woIdx) => (
-          <Card
-            key={wo.id ? `wo-${wo.id}-${woIdx}` : `wo-${woIdx}`}
-            variant="interactive"
-            padding="standard"
-            onClick={async () => {
-              if (activeSession && activeSession.workoutId !== wo.id) {
-                const proceed = await confirm({
-                  title: 'Discard Unfinished Session?',
-                  message: 'All unsubmitted progress and logged sets in this active session will be lost.',
-                  confirmText: 'Discard Session',
-                  isDanger: true,
-                });
-                if (!proceed) return;
-                clearActiveSession();
-              }
-              setSelectedWorkoutId(wo.id);
-            }}
-            className="text-left cursor-pointer"
-          >
-            <div className="text-xs font-mono text-zinc-400 mb-1">{wo.badge}</div>
-            <div className="font-bold text-white text-base">{wo.name}</div>
-          </Card>
-        ))}
-      </Grid>
-    </Stack>
-  );
+        <Grid cols={1} colsSm={2} gap="md">
+          {selectableRoutines.map((r, rIdx) => (
+            <Card
+              key={r.id ? `r-${r.id}-${rIdx}` : `r-${rIdx}`}
+              variant="interactive"
+              padding="standard"
+              onClick={async () => {
+                if (activeSession && activeSession.routineId !== r.id) {
+                  const proceed = await confirm({
+                    title: 'Discard Unfinished Session?',
+                    message: 'All unsubmitted progress and logged sets in this active session will be lost.',
+                    confirmText: 'Discard Session',
+                    isDanger: true,
+                  });
+                  if (!proceed) return;
+                  clearActiveSession();
+                }
+                setSelectedRoutineId(r.id);
+              }}
+              className="text-left cursor-pointer"
+            >
+              <div className="text-xs font-mono text-zinc-400 uppercase mb-1">
+                {r.type} · {r.exerciseAssignments.length} exercises
+              </div>
+              <div className="font-bold text-white text-base">{r.name}</div>
+            </Card>
+          ))}
+        </Grid>
+      </Stack>
+    );
+  }
 
   if (isFinishing) {
     const completionStatusText = persistenceError
@@ -1708,13 +2497,12 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
           />
         )}
 
-        {/* Performance First: Total Volume, Sets Done, and PR achievements */}
         <Grid cols={2} gap="md">
           <StatCard
             label="Total Volume"
             value={finishedSummary ? finishedSummary.totalVolume : calculateVolumeLocal()}
-            formatValue={formatCompactWeight}
-            unit="kg"
+            formatValue={(val) => formatCompactTonnage(val, unitSystem)}
+            unit={unitLabel}
             accent="emerald"
             animateValue
           />
@@ -1745,7 +2533,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
                       </div>
                     </div>
                     <Badge
-                      label={`${pr.weight}kg × ${pr.reps}`}
+                      label={`${formatWeight(pr.weight, unitSystem)}${unitLabel} × ${pr.reps}`}
                       color="orange"
                       size="sm"
                       dot={false}
@@ -1757,7 +2545,6 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
           )}
         </Grid>
 
-        {/* Completion Second: Duration & Completion Status */}
         <div
           className={cn(
             "border px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-left",
@@ -1806,7 +2593,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
             TRANSITION.colors
           )}
           style={{
-            borderTop: `1px solid ${WORKOUT_COLORS[activeWorkout.type]}40`
+            borderTop: `1px solid ${WORKOUT_COLORS[activeRoutine.type]}40`,
           }}
         >
           <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
@@ -1821,11 +2608,11 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
             />
             <div className="space-y-1 min-w-0">
               <Badge
-                label={activeWorkout.badge}
-                colorOverride={WORKOUT_COLORS[activeWorkout.type]}
+                label={activeRoutine.type.toUpperCase()}
+                colorOverride={WORKOUT_COLORS[activeRoutine.type]}
                 variant="subtle"
               />
-              <h2 className={cn(TYPOGRAPHY.titlePage, "text-2xl sm:text-3xl break-words")}>{activeWorkout.name}</h2>
+              <h2 className={cn(TYPOGRAPHY.titlePage, "text-2xl sm:text-3xl break-words")}>{activeRoutine.name}</h2>
             </div>
           </div>
 
@@ -1909,7 +2696,16 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
         />
       </div>
 
-      {/* Session Completion / Validation Failure Banner */}
+      {isUsingArchivedSnapshot && (
+        <Banner
+          variant="warning"
+          size="compact"
+          badge="ARCHIVED ROUTINE"
+          title="Continuing from saved session snapshot"
+          description="This routine was archived or edited since you started; completing this session saves all historical details safely."
+        />
+      )}
+
       {sessionLifecycle.phase === 'error' && (
         <Banner
           variant="destructive"
@@ -1918,8 +2714,8 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
           onDismiss={() =>
             dispatchSessionLifecycle({
               type: 'START',
-              workoutId: activeWorkout.id,
-              startTime: startTime || Date.now()
+              workoutId: activeRoutine.id,
+              startTime: startTime || Date.now(),
             })
           }
           action={
@@ -1955,27 +2751,42 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
         />
       )}
 
-      {/* Exercises List */}
+      {/* Exercise Assignments List */}
       <Stack spacing="lg">
-        {activeWorkout.exercises.map((ex, exIdx) => {
-          const exDefId = ex.exerciseDefinitionId;
-          const resolvedEx = resolvedExercises[exDefId] || resolveWorkoutExercise(ex, exerciseDefinitions);
+        {activeRoutine.exerciseAssignments.map((assignment, exIdx) => {
+          const assignmentKey = assignment.id;
+          const resolvedEx =
+            resolvedExercises[assignmentKey] ||
+            resolveRoutineExercise(assignment, defsMap, activeSession?.exerciseSubstitutions?.[assignmentKey]);
+          const substitutedDefId = activeSession?.exerciseSubstitutions?.[assignmentKey];
+          const isSubstituted = Boolean(substitutedDefId && substitutedDefId !== assignment.exerciseDefinitionId);
+          const plannedDefName = isSubstituted ? defsMap.get(assignment.exerciseDefinitionId)?.name : undefined;
+
           return (
             <ExerciseCard
-              key={`session-ex-${exDefId}-${exIdx}`}
+              key={`session-ex-${assignmentKey}-${exIdx}`}
               ex={resolvedEx}
-              workoutType={activeWorkout.type}
-              ghostData={ghostData[exDefId]}
-              advice={coachingMap[exDefId]?.advice}
-              isLoadingAdvice={coachingMap[exDefId]?.status === 'loading'}
-              sets={sessionSets[exDefId] || []}
+              workoutType={activeRoutine.type}
+              unitSystem={unitSystem}
+              distanceUnit={distanceUnit}
+              supersetLabel={supersetLabelsByAssignment.get(assignmentKey) ?? null}
+              isSubstitution={isSubstituted}
+              plannedExerciseName={plannedDefName}
+              ghostData={ghostData[assignmentKey]}
+              advice={coachingMap[assignmentKey]?.advice}
+              isLoadingAdvice={coachingMap[assignmentKey]?.status === 'loading'}
+              sets={sessionSets[assignmentKey] || []}
               getAiAdvice={getAiAdvice}
               updateSet={updateSet}
               addSet={addSet}
               deleteSet={deleteSet}
-              isExpanded={expandedExId === exDefId}
+              isExpanded={expandedExId === assignmentKey}
               onToggleExpand={handleToggleExpand}
-              isLastExercise={exIdx === activeWorkout.exercises.length - 1}
+              onOpenSwap={!isUsingArchivedSnapshot ? (k) => {
+                setSwapAssignmentKey(k);
+                setSwapSearchQuery('');
+              } : undefined}
+              isLastExercise={exIdx === activeRoutine.exerciseAssignments.length - 1}
               registerInput={registerInput}
               onInputEnter={handleInputEnter}
               onInputFocus={cancelPendingFocus}
@@ -1983,27 +2794,129 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, workoutId, onC
             />
           );
         })}
-
-        {activeWorkout.cardio && (
-          <Card variant="standard" padding="section" className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-2">
-                <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: WORKOUT_COLORS[activeWorkout.type] }} />
-                <span className={cn(TYPOGRAPHY.eyebrow, "text-zinc-400")}>Active Finish Protocol</span>
-              </div>
-              <h3 className={cn(TYPOGRAPHY.titleSubsection, "text-white")}>{activeWorkout.cardio.name}</h3>
-              <p className={cn(TYPOGRAPHY.metadata, "normal-case")}>{activeWorkout.cardio.detail}</p>
-            </div>
-            <div className={cn("border px-4 py-2.5 flex items-center gap-3 self-stretch sm:self-auto justify-center", SURFACE.subtle, BORDER.standard, RADIUS.card)}>
-              <Clock size={16} style={{ color: WORKOUT_COLORS[activeWorkout.type] }} />
-              <div className="text-left leading-none">
-                <span className={cn(TYPOGRAPHY.micro, "text-zinc-400 block mb-1")}>Target Dur</span>
-                <span className="text-xs font-bold font-mono tracking-tight">{activeWorkout.cardio.duration}</span>
-              </div>
-            </div>
-          </Card>
-        )}
       </Stack>
+
+      {/* Swap Exercise Dialog (Session-Only vs Replace in Routine) */}
+      <Dialog
+        isOpen={Boolean(swapAssignment)}
+        onClose={() => {
+          setSwapAssignmentKey(null);
+          setSwapSearchQuery('');
+        }}
+        size="md"
+      >
+        <DialogHeader
+          eyebrow="Exercise Substitution"
+          title={swapAssignment ? `Swap ${defsMap.get(currentSwapPerformedDefId || '')?.name || 'Exercise'}` : 'Swap Exercise'}
+        />
+        <DialogBody className="my-4 space-y-4">
+          {swapAssignment &&
+            activeSession?.exerciseSubstitutions?.[swapAssignment.id] &&
+            activeSession.exerciseSubstitutions[swapAssignment.id] !== swapAssignment.exerciseDefinitionId && (
+              <div className={cn("p-3 border flex items-center justify-between gap-2", SURFACE.recessed, BORDER.subtle, RADIUS.card)}>
+                <div className="min-w-0">
+                  <div className={cn(TYPOGRAPHY.caption, "text-zinc-400")}>Originally planned</div>
+                  <div className="text-sm font-bold text-white truncate">
+                    {defsMap.get(swapAssignment.exerciseDefinitionId)?.name || 'Original Exercise'}
+                  </div>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    const plannedDef = defsMap.get(swapAssignment.exerciseDefinitionId);
+                    if (plannedDef) handleSessionOnlySwap(plannedDef);
+                  }}
+                >
+                  Revert to Planned
+                </Button>
+              </div>
+            )}
+
+          {swapAlternativeDefs.length > 0 && (
+            <div className="space-y-2">
+              <div className={cn(TYPOGRAPHY.eyebrow, "text-orange-400")}>Configured Alternatives</div>
+              <div className="space-y-1.5">
+                {swapAlternativeDefs.map((def) => (
+                  <div
+                    key={`alt-${def.id}`}
+                    className={cn("p-2.5 border flex flex-col sm:flex-row sm:items-center justify-between gap-2", SURFACE.recessed, BORDER.standard, RADIUS.button)}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-white break-words">{def.name}</div>
+                      <div className={cn(TYPOGRAPHY.caption, "text-zinc-400")}>
+                        {formatMuscleSummary(def.primaryMuscles, def.secondaryMuscles, def.target)}
+                        {def.equipment?.length ? ` · ${formatEquipmentSummary(def.equipment, def.customEquipment)}` : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Button variant="primary" size="sm" onClick={() => handleSessionOnlySwap(def)}>
+                        This Session
+                      </Button>
+                      <Button variant="outline" size="sm" onClick={() => void handlePermanentRoutineSwap(def)}>
+                        Update Routine
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <div className={cn(TYPOGRAPHY.eyebrow, "text-zinc-400")}>All Active Exercises</div>
+            <Input
+              size="sm"
+              value={swapSearchQuery}
+              onChange={(e) => setSwapSearchQuery(e.target.value)}
+              placeholder="Search exercises by name, muscle, or equipment..."
+              leftIcon={<Search size={13} className="text-zinc-500" />}
+              aria-label="Search exercises to swap"
+            />
+            <div className="max-h-60 overflow-y-auto custom-scrollbar space-y-1.5 pr-1">
+              {swapLibraryCandidates.length === 0 ? (
+                <p className={cn(TYPOGRAPHY.bodySecondary, "text-center py-4 text-zinc-400")}>
+                  No matching active exercises found.
+                </p>
+              ) : (
+                swapLibraryCandidates.map((def) => (
+                  <div
+                    key={`lib-swap-${def.id}`}
+                    className={cn("p-2.5 border flex flex-col sm:flex-row sm:items-center justify-between gap-2", SURFACE.subtle, BORDER.subtle, RADIUS.button)}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-white break-words">{def.name}</div>
+                      <div className={cn(TYPOGRAPHY.micro, "text-zinc-400")}>
+                        {formatMuscleSummary(def.primaryMuscles, def.secondaryMuscles, def.target)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Button variant="secondary" size="sm" onClick={() => handleSessionOnlySwap(def)}>
+                        This Session
+                      </Button>
+                      <Button variant="ghost" size="sm" onClick={() => void handlePermanentRoutineSwap(def)}>
+                        Update Routine
+                      </Button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </DialogBody>
+        <DialogFooter className="mt-4">
+          <Button
+            variant="outline"
+            size="md"
+            onClick={() => {
+              setSwapAssignmentKey(null);
+              setSwapSearchQuery('');
+            }}
+          >
+            Close
+          </Button>
+        </DialogFooter>
+      </Dialog>
 
       {/* Incomplete Programmed Sets Confirmation */}
       <Dialog

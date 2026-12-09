@@ -1,11 +1,15 @@
-import React, { createContext, useMemo, useCallback, useEffect } from 'react';
+import React, { createContext, useMemo, useCallback } from 'react';
 import { format, subDays } from 'date-fns';
 import { useFitness } from './FitnessContext';
-import { SessionLog, Workout, ExerciseDefinition } from '../types/fitness';
+import {
+  ExerciseDefinition,
+  LegacyWorkout,
+  Routine,
+  SessionLog,
+  TrainingProgram
+} from '../types/fitness';
 import {
   buildFitnessIndex,
-  buildValidatedCoreWorkoutMap,
-  buildCycleScheduleResolver,
   selectWeightSummary,
   selectMuscleDistribution,
   FitnessIndex,
@@ -24,6 +28,12 @@ import {
   getPriorityExercises,
   ResolvedExerciseMeta
 } from '../utils/exerciseResolver';
+import {
+  buildProgramScheduleResolver,
+  NextScheduledSession,
+  ProgramScheduleResolver,
+  ScheduledDayState
+} from '../utils/programSchedule';
 import {
   calculateTrainingStreak,
   calculateTrainingFrequency,
@@ -44,8 +54,15 @@ import {
 export interface FitnessDerivedData {
   index: FitnessIndex;
   defsMap: Map<string, ExerciseDefinition>;
-  workoutMap: Map<string, Workout>;
-  coreWorkoutByCycleDayMap: Map<number, Workout>;
+  routines: Routine[];
+  routineMap: Map<string, Routine>;
+  workoutMap: Map<string, Routine | LegacyWorkout>;
+  activeProgram: TrainingProgram | null;
+  programScheduleResolver: ProgramScheduleResolver;
+  todayDayState: ScheduledDayState | null;
+  todayRoutine: Routine | undefined;
+  nextScheduledSession: NextScheduledSession | null;
+  coreWorkoutByCycleDayMap: Map<number, Routine | LegacyWorkout>;
   priorityExercises: ResolvedExerciseMeta[];
   exerciseIndex: Map<string, ExerciseIndexEntry>;
   sortedLogs: SessionLog[];
@@ -71,6 +88,7 @@ export interface FitnessDerivedData {
   resolveExerciseMeta: (exerciseDefinitionId: string) => ResolvedExerciseMeta;
   getHistoryForExercise: (exerciseDefinitionId: string) => ExerciseSessionHistoryEntry[];
   getLatestForExercise: (exerciseDefinitionId: string) => ExerciseSessionHistoryEntry | null;
+  getLatestForAssignment: (assignmentId: string) => ExerciseSessionHistoryEntry | null;
   getWeightPRForExercise: (exerciseDefinitionId: string) => WeightPRRecord | null;
   getE1RMPRForExercise: (exerciseDefinitionId: string) => E1RMPRRecord | null;
   getStrengthTrendForRange: (currentRange: DateRange, comparisonRange: DateRange) => StrengthTrendInsight;
@@ -82,13 +100,12 @@ export interface FitnessDerivedData {
 export const FitnessDerivedContext = createContext<FitnessDerivedData | null>(null);
 
 export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { logs, workouts, exerciseDefinitions, appState } = useFitness();
+  const { logs, routines, activeProgram, exerciseDefinitions, appState } = useFitness();
 
   // 1. Reactive Calendar Date Tracking (midnight and visibility updates)
   const [currentDate, setCurrentDate] = React.useState<Date>(() => new Date());
 
   React.useEffect(() => {
-    // Check and update if calendar day has changed
     const checkDayChange = () => {
       const latest = new Date();
       setCurrentDate(prev => {
@@ -99,7 +116,6 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
       });
     };
 
-    // 1. Window focus & visibility listener
     const onVisibilityOrFocus = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         checkDayChange();
@@ -112,7 +128,6 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
       window.addEventListener('focus', onVisibilityOrFocus);
     }
 
-    // 2. Midnight scheduler: calculate ms until next midnight + 1 second
     let timerId: NodeJS.Timeout | null = null;
     const scheduleNextMidnight = () => {
       const current = new Date();
@@ -145,41 +160,37 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
     return createExerciseDefinitionMap(exerciseDefinitions);
   }, [exerciseDefinitions]);
 
-  // 3. Workout Lookup Map
-  const workoutMap = useMemo(() => {
-    const map = new Map<string, Workout>();
-    (workouts || []).forEach(w => map.set(w.id, w));
+  // 3. Routine Lookup Map
+  const routineMap = useMemo(() => {
+    const map = new Map<string, Routine>();
+    (routines || []).forEach(r => {
+      if (r && r.id) map.set(r.id, r);
+    });
     return map;
-  }, [workouts]);
+  }, [routines]);
 
-  // 4. Core Workout by Cycle Day Map (Canonical 8-Day Validation Boundary)
-  const validationResult = useMemo(() => {
-    return buildValidatedCoreWorkoutMap(workouts);
-  }, [workouts]);
-
-  const { coreWorkoutByCycleDayMap } = validationResult;
-
-  const lastLoggedValidationErrorsRef = React.useRef<string>('');
-  useEffect(() => {
-    if (process.env.NODE_ENV === 'production') return;
-
-    if (!validationResult.isValid) {
-      const errorFingerprint = validationResult.errors.join('|');
-      if (lastLoggedValidationErrorsRef.current !== errorFingerprint) {
-        lastLoggedValidationErrorsRef.current = errorFingerprint;
-        validationResult.errors.forEach(err => console.warn(`[Core Workout Map Validation] ${err}`));
-      }
-    } else {
-      lastLoggedValidationErrorsRef.current = '';
+  // 4. Rotation Cycle Day Bridge Map (derived strictly from active rotation program if any)
+  const coreWorkoutByCycleDayMap = useMemo(() => {
+    const map = new Map<number, Routine | LegacyWorkout>();
+    if (activeProgram && activeProgram.schedule.mode === 'rotation') {
+      activeProgram.schedule.slots.forEach(slot => {
+        if (slot.routineId) {
+          const r = routineMap.get(slot.routineId);
+          if (r && r.status !== 'archived') {
+            map.set(slot.position, r);
+          }
+        }
+      });
     }
-  }, [validationResult.isValid, validationResult.errors]);
+    return map;
+  }, [activeProgram, routineMap]);
 
   // 5. Priority & Compound Exercises for Strength Progression
   const priorityExercises = useMemo(() => {
-    return getPriorityExercises(exerciseDefinitions || [], workouts || [], defsMap);
-  }, [exerciseDefinitions, workouts, defsMap]);
+    return getPriorityExercises(exerciseDefinitions || [], routines || [], defsMap);
+  }, [exerciseDefinitions, routines, defsMap]);
 
-  // 6. Canonical FitnessIndex (Deterministic O(N log N + S + E log E + D log D) pass on logs/definitions or calendar day boundary transition)
+  // 6. Canonical FitnessIndex
   const index = useMemo(() => {
     return buildFitnessIndex(logs, defsMap, currentDate);
   }, [logs, defsMap, todayStr]);
@@ -194,35 +205,47 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
     return selectMuscleDistribution(index);
   }, [index]);
 
-  // 9. Canonical Cycle Schedule Resolver & Cycle Day Calculations
-  const cycleScheduleResolver = useMemo(() => {
-    return buildCycleScheduleResolver({
-      cycleStart: appState?.cycleStart,
-      referenceToday: currentDate,
-      coreWorkoutByCycleDayMap,
-      logsByDate: index.logsByDate
+  // 9. Canonical Program Schedule Resolver & Today Calculations
+  const programScheduleResolver = useMemo(() => {
+    return buildProgramScheduleResolver({
+      program: activeProgram,
+      routines: routineMap,
+      logsByDate: index.logsByDate,
+      referenceToday: currentDate
     });
-  }, [appState?.cycleStart, currentDate, coreWorkoutByCycleDayMap, index.logsByDate]);
+  }, [activeProgram, routineMap, index.logsByDate, currentDate]);
+
+  const todayDayState = useMemo(() => {
+    return programScheduleResolver.getDayState(currentDate);
+  }, [programScheduleResolver, currentDate]);
+
+  const todayRoutine = useMemo(() => {
+    return todayDayState?.expectedRoutine;
+  }, [todayDayState]);
+
+  const nextScheduledSession = useMemo(() => {
+    return programScheduleResolver.getNextScheduledSession(currentDate);
+  }, [programScheduleResolver, currentDate]);
 
   const nextCycleDay = useMemo(() => {
-    return cycleScheduleResolver.getCycleDayForDate(currentDate);
-  }, [cycleScheduleResolver, currentDate]);
+    return todayDayState?.effectivePosition ?? todayDayState?.schedulePosition ?? 0;
+  }, [todayDayState]);
 
   const getCycleDayForDate = useCallback((targetDate: Date | string): number => {
-    return cycleScheduleResolver.getCycleDayForDate(targetDate);
-  }, [cycleScheduleResolver]);
+    const ds = programScheduleResolver.getDayState(targetDate);
+    return ds?.effectivePosition ?? ds?.schedulePosition ?? 0;
+  }, [programScheduleResolver]);
 
   // 10. Canonical Training Intelligence Calculations
-
   const trainingStreak = useMemo(() => {
     return calculateTrainingStreak({
       index,
-      coreWorkoutByCycleDayMap,
-      cycleStart: appState?.cycleStart,
       now: currentDate,
-      scheduleResolver: appState?.cycleStart ? cycleScheduleResolver : undefined
+      scheduleResolver: programScheduleResolver,
+      activeProgram,
+      routines: routineMap
     });
-  }, [index, coreWorkoutByCycleDayMap, appState?.cycleStart, currentDate, cycleScheduleResolver]);
+  }, [index, currentDate, programScheduleResolver, activeProgram, routineMap]);
 
   const trainingFrequency = useMemo(() => {
     return calculateTrainingFrequency({
@@ -237,14 +260,14 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
     const currentStartStr = format(subDays(currentDate, 27), 'yyyy-MM-dd');
     return calculateAdherence({
       index,
-      coreWorkoutByCycleDayMap,
-      cycleStart: appState?.cycleStart,
       startDate: currentStartStr,
       endDate: currentEndStr,
       now: currentDate,
-      scheduleResolver: appState?.cycleStart ? cycleScheduleResolver : undefined
+      scheduleResolver: programScheduleResolver,
+      activeProgram,
+      routines: routineMap
     });
-  }, [index, coreWorkoutByCycleDayMap, appState?.cycleStart, currentDate, todayStr, cycleScheduleResolver]);
+  }, [index, currentDate, todayStr, programScheduleResolver, activeProgram, routineMap]);
 
   const strengthTrend = useMemo(() => {
     const currentEndStr = todayStr;
@@ -295,6 +318,10 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
     return index.latestLoggedSessionByExercise.get(exerciseDefinitionId) || null;
   }, [index]);
 
+  const getLatestForAssignment = useCallback((assignmentId: string): ExerciseSessionHistoryEntry | null => {
+    return index.latestLoggedSessionByAssignment?.get(assignmentId) || null;
+  }, [index]);
+
   const getWeightPRForExercise = useCallback((exerciseDefinitionId: string): WeightPRRecord | null => {
     return index.weightPRsMap.get(exerciseDefinitionId) || null;
   }, [index]);
@@ -318,7 +345,14 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
   const value: FitnessDerivedData = useMemo(() => ({
     index,
     defsMap,
-    workoutMap,
+    routines: routines || [],
+    routineMap,
+    workoutMap: routineMap,
+    activeProgram,
+    programScheduleResolver,
+    todayDayState,
+    todayRoutine,
+    nextScheduledSession,
     coreWorkoutByCycleDayMap,
     priorityExercises,
     exerciseIndex: index.exerciseIndex,
@@ -345,6 +379,7 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
     resolveExerciseMeta,
     getHistoryForExercise,
     getLatestForExercise,
+    getLatestForAssignment,
     getWeightPRForExercise,
     getE1RMPRForExercise,
     getStrengthTrendForRange,
@@ -354,7 +389,13 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
   }), [
     index,
     defsMap,
-    workoutMap,
+    routines,
+    routineMap,
+    activeProgram,
+    programScheduleResolver,
+    todayDayState,
+    todayRoutine,
+    nextScheduledSession,
     coreWorkoutByCycleDayMap,
     priorityExercises,
     trainingStreak,
@@ -370,6 +411,7 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
     resolveExerciseMeta,
     getHistoryForExercise,
     getLatestForExercise,
+    getLatestForAssignment,
     getWeightPRForExercise,
     getE1RMPRForExercise,
     getStrengthTrendForRange,
@@ -384,3 +426,4 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
     </FitnessDerivedContext.Provider>
   );
 };
+

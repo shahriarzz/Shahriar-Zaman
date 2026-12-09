@@ -87,6 +87,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   } = useFitnessDerivedData();
 
   const {
+    unitSystem,
+    activeProgram,
+    programScheduleResolver,
     coreWorkoutByCycleDayMap,
     priorityExercises,
     selectable1RMExercises,
@@ -169,6 +172,8 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 
       <AnalyticsOverviewHero
         timeRange={timeRange}
+        unitSystem={unitSystem}
+        activeProgram={activeProgram}
         trainingStreak={trainingStreak}
         adherenceInsight={adherenceInsight}
         performanceScore={performanceScore}
@@ -185,7 +190,10 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       />
 
       <MonthlyIntensityHeatmapSection
+        unitSystem={unitSystem}
         heatmapData={heatmapData}
+        activeProgram={activeProgram}
+        programScheduleResolver={programScheduleResolver}
         coreWorkoutByCycleDayMap={coreWorkoutByCycleDayMap}
         getCycleDayForDate={getCycleDayForDate}
         onPrevMonth={() => setCurrentHeatmapMonth(subMonths(currentHeatmapMonth, 1))}
@@ -195,6 +203,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       <div id="analytics-section-weekly-trends" data-analytics-section="weekly-trends">
         <DeferredViewSection minHeight={360}>
           <WeeklyTrainingTrends
+            unitSystem={unitSystem}
             weeklyTrends={weeklyTrends}
             weeklyTrendMetric={weeklyTrendMetric}
             onChangeWeeklyTrendMetric={setWeeklyTrendMetric}
@@ -244,6 +253,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
         <DeferredViewSection minHeight={420}>
           <Estimated1RMProgressionSection
             timeRange={timeRange}
+            unitSystem={unitSystem}
             liftSelectorOptions={liftSelectorOptions}
             active1RMExerciseId={active1RMExerciseId}
             active1RMExerciseName={active1RMExerciseName}
@@ -255,6 +265,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       </div>
 
       <RecordsAndLifetimeSection
+        unitSystem={unitSystem}
         recordsList={aggregated.recordsList}
         e1RMPRsMap={index?.e1RMPRsMap}
         repBandPRs={repBandPRs}

@@ -7,7 +7,7 @@ import {
   endOfWeek,
   eachDayOfInterval
 } from 'date-fns';
-import { SessionLog, Workout } from '../types/fitness';
+import { LegacyWorkout, Routine, SessionLog } from '../types/fitness';
 import { FitnessIndex } from '../utils/fitnessDerivedSelectors';
 import {
   isCompletedSession,
@@ -39,7 +39,8 @@ export interface DayDetail {
 export interface UseCalendarGridOptions {
   monthDate: Date;
   index: FitnessIndex;
-  workoutMap: Map<string, Workout>;
+  workoutMap?: Map<string, Routine | LegacyWorkout>;
+  routineMap?: Map<string, Routine | LegacyWorkout>;
   weekStartsOn?: 0 | 1;
   referenceToday?: Date | string;
 }
@@ -55,9 +56,12 @@ export function useCalendarGrid({
   monthDate,
   index,
   workoutMap,
+  routineMap,
   weekStartsOn = 0,
   referenceToday
 }: UseCalendarGridOptions): UseCalendarGridResult {
+  const effectiveMap = routineMap ?? workoutMap ?? new Map<string, Routine | LegacyWorkout>();
+
   const effectiveTodayStr = useMemo(() => {
     if (referenceToday !== undefined) {
       return format(resolveLocalCalendarDate(referenceToday), 'yyyy-MM-dd');
@@ -101,10 +105,13 @@ export function useCalendarGrid({
       const workoutIds: string[] = [];
 
       logsForDate.forEach(l => {
-        const wo = workoutMap.get(l.workoutId);
-        const name = wo?.name || 'Session';
+        const rId = l.routineId || (l as { workoutId?: string }).workoutId || '';
+        const wo = rId ? effectiveMap.get(rId) : undefined;
+        const snapName = l.routineSnapshot?.name?.trim();
+        const hasRealSnap = Boolean(snapName) && snapName !== 'Archived / Removed Routine';
+        const name = hasRealSnap ? snapName! : (wo?.name || 'Session');
         workoutNames.push(name);
-        workoutIds.push(l.workoutId);
+        workoutIds.push(rId);
 
         if (isFutureDate) {
           futureLogs.push(l);
@@ -158,7 +165,7 @@ export function useCalendarGrid({
       logsByDateMap: dateMap,
       dayDetailMap: detailMap
     };
-  }, [index, workoutMap, effectiveTodayStr]);
+  }, [index, effectiveMap, effectiveTodayStr]);
 
   return {
     monthStart,
@@ -167,3 +174,4 @@ export function useCalendarGrid({
     dayDetailMap
   };
 }
+

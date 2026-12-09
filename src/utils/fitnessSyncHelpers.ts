@@ -1,6 +1,15 @@
 import { db, doc, writeBatch, collection, getDocs } from '../lib/firebase';
-import { ExerciseDefinition, Workout, SessionLog, AppState, WeightLogEntry } from '../types/fitness';
+import {
+  AppState,
+  ExerciseDefinition,
+  Routine,
+  SessionLog,
+  TrainingProgram,
+  UserPreferences,
+  WeightLogEntry,
+} from '../types/fitness';
 import { normalizeWeightEntry } from './fitnessCalculations';
+import { DEFAULT_USER_PREFERENCES, sanitizeUserPreferences } from './unitConversion';
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../lib/safeStorage';
 
 // Chunked batch operations helper to prevent Firestore 500-operation limits
@@ -13,18 +22,21 @@ export async function commitBatchOperations<T>(
   for (let i = 0; i < items.length; i += chunkSize) {
     const chunk = items.slice(i, i + chunkSize);
     const batch = writeBatch(db);
-    chunk.forEach(item => op(batch, item));
+    chunk.forEach((item) => op(batch, item));
     await batch.commit();
   }
 }
 
 export interface DeletedIdsTracker {
   defs: string[];
+  programs: string[];
+  routines: string[];
   workouts: string[];
   logs: string[];
   weightDates?: Record<string, number>;
 }
 
+export type TombstoneEntityType = 'defs' | 'programs' | 'routines' | 'workouts' | 'logs';
 export type TombstoneErrorReason = 'read_error' | 'parse_error' | 'corrupt';
 
 export class TombstoneStorageError extends Error {
@@ -69,10 +81,10 @@ function getTombstoneStorageKey(uid?: string | null): string {
 }
 
 function createEmptyTracker(): DeletedIdsTracker {
-  return { defs: [], workouts: [], logs: [], weightDates: {} };
+  return { defs: [], programs: [], routines: [], workouts: [], logs: [], weightDates: {} };
 }
 
-function normalizeTracker(tracker: DeletedIdsTracker): DeletedIdsTracker {
+function normalizeTracker(tracker: Partial<DeletedIdsTracker>): DeletedIdsTracker {
   const cleanWeightDates: Record<string, number> = {};
   if (tracker.weightDates && typeof tracker.weightDates === 'object') {
     for (const [date, ts] of Object.entries(tracker.weightDates)) {
@@ -82,9 +94,11 @@ function normalizeTracker(tracker: DeletedIdsTracker): DeletedIdsTracker {
     }
   }
   return {
-    defs: Array.from(new Set((tracker.defs || []).filter(v => typeof v === 'string' && v.length > 0))),
-    workouts: Array.from(new Set((tracker.workouts || []).filter(v => typeof v === 'string' && v.length > 0))),
-    logs: Array.from(new Set((tracker.logs || []).filter(v => typeof v === 'string' && v.length > 0))),
+    defs: Array.from(new Set((tracker.defs || []).filter((v) => typeof v === 'string' && v.length > 0))),
+    programs: Array.from(new Set((tracker.programs || []).filter((v) => typeof v === 'string' && v.length > 0))),
+    routines: Array.from(new Set((tracker.routines || []).filter((v) => typeof v === 'string' && v.length > 0))),
+    workouts: Array.from(new Set((tracker.workouts || []).filter((v) => typeof v === 'string' && v.length > 0))),
+    logs: Array.from(new Set((tracker.logs || []).filter((v) => typeof v === 'string' && v.length > 0))),
     weightDates: cleanWeightDates,
   };
 }
@@ -92,13 +106,14 @@ function normalizeTracker(tracker: DeletedIdsTracker): DeletedIdsTracker {
 function isTrackerEmpty(tracker: DeletedIdsTracker): boolean {
   return (
     tracker.defs.length === 0 &&
+    tracker.programs.length === 0 &&
+    tracker.routines.length === 0 &&
     tracker.workouts.length === 0 &&
     tracker.logs.length === 0 &&
     Object.keys(tracker.weightDates || {}).length === 0
   );
 }
 
-// In-memory guard preventing silent resurrection when tombstone persistence fails within a session.
 const inMemoryPendingTombstonesByScope = new Map<string, DeletedIdsTracker>();
 const tombstonePersistenceErrorsByScope = new Map<string, string>();
 
@@ -121,6 +136,8 @@ function mergeTrackers(base: DeletedIdsTracker, overlay?: DeletedIdsTracker): De
   }
   return normalizeTracker({
     defs: [...(base.defs || []), ...(overlay.defs || [])],
+    programs: [...(base.programs || []), ...(overlay.programs || [])],
+    routines: [...(base.routines || []), ...(overlay.routines || [])],
     workouts: [...(base.workouts || []), ...(overlay.workouts || [])],
     logs: [...(base.logs || []), ...(overlay.logs || [])],
     weightDates,
@@ -202,13 +219,23 @@ export function readDeletedIdsTracker(uid?: string | null): DeletedIdsTrackerRea
   }
 
   const record = parsed as Record<string, unknown>;
-  for (const field of ['defs', 'workouts', 'logs'] as const) {
+  for (const field of ['defs', 'logs'] as const) {
     const val = record[field];
-    if (!Array.isArray(val) || !val.every(item => typeof item === 'string' && item.length > 0)) {
+    if (!Array.isArray(val) || !val.every((item) => typeof item === 'string' && item.length > 0)) {
       return {
         ok: false,
         status: 'corrupt',
         error: `Deletion tombstones field "${field}" in ${key} is missing or malformed.`,
+      };
+    }
+  }
+  for (const optField of ['programs', 'routines', 'workouts'] as const) {
+    const val = record[optField];
+    if (val !== undefined && (!Array.isArray(val) || !val.every((item) => typeof item === 'string' && item.length > 0))) {
+      return {
+        ok: false,
+        status: 'corrupt',
+        error: `Deletion tombstones field "${optField}" in ${key} is malformed.`,
       };
     }
   }
@@ -236,7 +263,9 @@ export function readDeletedIdsTracker(uid?: string | null): DeletedIdsTrackerRea
 
   const normalized: DeletedIdsTracker = normalizeTracker({
     defs: record.defs as string[],
-    workouts: record.workouts as string[],
+    programs: Array.isArray(record.programs) ? (record.programs as string[]) : [],
+    routines: Array.isArray(record.routines) ? (record.routines as string[]) : [],
+    workouts: Array.isArray(record.workouts) ? (record.workouts as string[]) : [],
     logs: record.logs as string[],
     weightDates: cleanWeightDates,
   });
@@ -262,6 +291,8 @@ export function saveDeletedIdsTracker(tracker: DeletedIdsTracker, uid?: string |
   const normalized = normalizeTracker(tracker);
   const payloadToStore: Record<string, unknown> = {
     defs: normalized.defs,
+    programs: normalized.programs,
+    routines: normalized.routines,
     workouts: normalized.workouts,
     logs: normalized.logs,
   };
@@ -282,14 +313,14 @@ export function saveDeletedIdsTracker(tracker: DeletedIdsTracker, uid?: string |
   const primaryWrite = safeSetItem(key, serialized);
   if (!primaryWrite.ok) {
     const errMsg = primaryWrite.error?.message || `Failed to save deletion tombstones to ${key}.`;
-    console.warn("Failed to save deleted ids tracker", errMsg);
+    console.warn('Failed to save deleted ids tracker', errMsg);
     return { success: false, error: errMsg };
   }
 
   if (!uid) {
     const fallbackWrite = safeSetItem('gl_deleted_ids', serialized);
     if (!fallbackWrite.ok) {
-      console.warn("Failed to mirror anonymous deleted ids tracker to gl_deleted_ids:", fallbackWrite.error?.message);
+      console.warn('Failed to mirror anonymous deleted ids tracker to gl_deleted_ids:', fallbackWrite.error?.message);
     }
   }
 
@@ -297,7 +328,7 @@ export function saveDeletedIdsTracker(tracker: DeletedIdsTracker, uid?: string |
 }
 
 export function trackDeletedId(
-  type: 'defs' | 'workouts' | 'logs',
+  type: TombstoneEntityType,
   id: string,
   uid?: string | null
 ): TrackTombstoneResult {
@@ -368,14 +399,14 @@ export function trackDeletedWeightDate(
 }
 
 export function removeDeletedId(
-  type: 'defs' | 'workouts' | 'logs',
+  type: TombstoneEntityType,
   id: string,
   uid?: string | null
 ): TombstoneSaveResult {
   const scope = getTombstoneScopeKey(uid);
   const pending = inMemoryPendingTombstonesByScope.get(scope);
   if (pending) {
-    pending[type] = pending[type].filter(item => item !== id);
+    pending[type] = pending[type].filter((item) => item !== id);
     if (isTrackerEmpty(pending)) {
       inMemoryPendingTombstonesByScope.delete(scope);
     }
@@ -395,7 +426,7 @@ export function removeDeletedId(
 
   const next = {
     ...readRes.tracker,
-    [type]: readRes.tracker[type].filter(item => item !== id),
+    [type]: readRes.tracker[type].filter((item) => item !== id),
   };
   const saveRes = saveDeletedIdsTracker(next, uid);
   if (saveRes.success && !inMemoryPendingTombstonesByScope.has(scope)) {
@@ -455,7 +486,6 @@ export function flushPendingInMemoryTombstones(uid?: string | null): TombstoneSa
   }
 
   if (!pending) {
-    // No unpersisted IDs remain and storage is readable; try a no-op write if previously write-blocked
     const saveRes = saveDeletedIdsTracker(readRes.tracker, uid);
     if (saveRes.success) {
       tombstonePersistenceErrorsByScope.delete(scope);
@@ -489,7 +519,6 @@ export function clearDeletedIdsTracker(uid?: string | null): TombstoneSaveResult
     return { success: true };
   }
 
-  // Clear anonymous and fallback keys
   const primaryRes = safeRemoveItem('gl_deleted_ids_anon');
   const fallbackRes = safeRemoveItem('gl_deleted_ids');
   if (!primaryRes.ok) {
@@ -510,23 +539,22 @@ export function _resetInMemoryTombstoneGuardsForTests(): void {
   tombstonePersistenceErrorsByScope.clear();
 }
 
-/**
- * Excludes IDs and body-weight dates present in a pending restored/imported snapshot from active
- * deletion tombstones so stale tombstones cannot delete restored records while cloud
- * reconciliation is still pending.
- */
+export interface SnapshotTombstoneFilterInput {
+  exerciseDefinitions?: ExerciseDefinition[];
+  programs?: TrainingProgram[];
+  routines?: Routine[];
+  logs?: Record<string, SessionLog>;
+  appState?: AppState;
+}
+
 export function filterTombstonesExcludingSnapshot(
   tracker: DeletedIdsTracker,
-  snapshot?: {
-    exerciseDefinitions?: ExerciseDefinition[];
-    workouts?: Workout[];
-    logs?: Record<string, SessionLog>;
-    appState?: AppState;
-  } | null
+  snapshot?: SnapshotTombstoneFilterInput | null
 ): DeletedIdsTracker {
   if (!snapshot) return tracker;
-  const restoredDefIds = new Set((snapshot.exerciseDefinitions || []).map(d => d.id));
-  const restoredWorkoutIds = new Set((snapshot.workouts || []).map(w => w.id));
+  const restoredDefIds = new Set((snapshot.exerciseDefinitions || []).map((d) => d.id));
+  const restoredProgramIds = new Set((snapshot.programs || []).map((p) => p.id));
+  const restoredRoutineIds = new Set((snapshot.routines || []).map((r) => r.id));
   const restoredLogIds = new Set(Object.keys(snapshot.logs || {}));
   const restoredWeightDates = new Set(Object.keys(snapshot.appState?.weightLog || {}));
 
@@ -538,24 +566,17 @@ export function filterTombstonesExcludingSnapshot(
   }
 
   return {
-    defs: tracker.defs.filter(id => !restoredDefIds.has(id)),
-    workouts: tracker.workouts.filter(id => !restoredWorkoutIds.has(id)),
-    logs: tracker.logs.filter(id => !restoredLogIds.has(id)),
+    defs: tracker.defs.filter((id) => !restoredDefIds.has(id)),
+    programs: tracker.programs.filter((id) => !restoredProgramIds.has(id)),
+    routines: tracker.routines.filter((id) => !restoredRoutineIds.has(id)),
+    workouts: tracker.workouts.filter((id) => !restoredRoutineIds.has(id)),
+    logs: tracker.logs.filter((id) => !restoredLogIds.has(id)),
     weightDates: filteredWeightDates,
   };
 }
 
-/**
- * Actively removes stale tombstone markers for records present in a restored/imported snapshot
- * so restored records cannot be deleted by pre-restore deletion tombstones.
- */
 export function reconcileTombstonesWithRestoredSnapshot(
-  snapshot: {
-    exerciseDefinitions?: ExerciseDefinition[];
-    workouts?: Workout[];
-    logs?: Record<string, SessionLog>;
-    appState?: AppState;
-  },
+  snapshot: SnapshotTombstoneFilterInput,
   uid?: string | null
 ): TombstoneSaveResult {
   const scope = getTombstoneScopeKey(uid);
@@ -577,6 +598,8 @@ export function reconcileTombstonesWithRestoredSnapshot(
   const filtered = filterTombstonesExcludingSnapshot(readRes.tracker, snapshot);
   if (
     filtered.defs.length === readRes.tracker.defs.length &&
+    filtered.programs.length === readRes.tracker.programs.length &&
+    filtered.routines.length === readRes.tracker.routines.length &&
     filtered.workouts.length === readRes.tracker.workouts.length &&
     filtered.logs.length === readRes.tracker.logs.length &&
     Object.keys(filtered.weightDates || {}).length === Object.keys(readRes.tracker.weightDates || {}).length
@@ -587,68 +610,101 @@ export function reconcileTombstonesWithRestoredSnapshot(
   return saveDeletedIdsTracker(filtered, uid);
 }
 
+function stripUndefinedPlain(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => stripUndefinedPlain(item));
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (v !== undefined) {
+      out[k] = stripUndefinedPlain(v);
+    }
+  }
+  return out;
+}
+
 export const syncCloudDataWithRestored = async (
   uid: string,
   restoredDefs: ExerciseDefinition[],
-  restoredWorkouts: Workout[],
+  restoredPrograms: TrainingProgram[],
+  restoredRoutines: Routine[],
   restoredLogs: Record<string, SessionLog>
 ) => {
   // Staged, failure-safe cloud restore:
-  // STEP 1: Upload all restored definitions, workouts, and logs FIRST.
-  // If an upload fails, existing cloud data has not been prematurely destroyed.
+  // STEP 1: Upload all restored definitions, programs, routines, and logs FIRST.
   const defsColRef = collection(db, 'users', uid, 'exerciseDefinitions');
   await commitBatchOperations<ExerciseDefinition>(restoredDefs, (batch, d) => {
-    batch.set(doc(defsColRef, d.id), d);
+    batch.set(doc(defsColRef, d.id), stripUndefinedPlain(d) as ExerciseDefinition);
   });
 
-  const workoutsColRef = collection(db, 'users', uid, 'workouts');
-  await commitBatchOperations<Workout>(restoredWorkouts, (batch, w) => {
-    batch.set(doc(workoutsColRef, w.id), w);
+  const programsColRef = collection(db, 'users', uid, 'programs');
+  await commitBatchOperations<TrainingProgram>(restoredPrograms, (batch, p) => {
+    batch.set(doc(programsColRef, p.id), stripUndefinedPlain(p) as TrainingProgram);
+  });
+
+  const routinesColRef = collection(db, 'users', uid, 'routines');
+  await commitBatchOperations<Routine>(restoredRoutines, (batch, r) => {
+    batch.set(doc(routinesColRef, r.id), stripUndefinedPlain(r) as Routine);
   });
 
   const logsColRef = collection(db, 'users', uid, 'logs');
   const logEntries = Object.entries(restoredLogs);
   await commitBatchOperations<[string, SessionLog]>(logEntries, (batch, [id, log]) => {
-    batch.set(doc(logsColRef, id), log);
+    batch.set(doc(logsColRef, id), stripUndefinedPlain(log) as SessionLog);
   });
 
-  // STEP 2: Only after all restored items are successfully written to the cloud,
-  // query current cloud collections and purge any orphaned documents absent from the restored snapshot.
+  // STEP 2: Purge orphaned cloud documents ONLY after canonical uploads succeed
   const cloudDefsSnap = await getDocs(defsColRef);
-  const restoredDefIds = new Set(restoredDefs.map(d => d.id));
-  const orphanedDefDocs = cloudDefsSnap.docs.filter(d => !restoredDefIds.has(d.id));
+  const restoredDefIds = new Set(restoredDefs.map((d) => d.id));
+  const orphanedDefDocs = cloudDefsSnap.docs.filter((d) => !restoredDefIds.has(d.id));
   if (orphanedDefDocs.length > 0) {
     await commitBatchOperations(orphanedDefDocs, (batch, docSnap) => {
       batch.delete(docSnap.ref);
     });
   }
 
-  const cloudWorkoutsSnap = await getDocs(workoutsColRef);
-  const restoredWorkoutIds = new Set(restoredWorkouts.map(w => w.id));
-  const orphanedWorkoutDocs = cloudWorkoutsSnap.docs.filter(d => !restoredWorkoutIds.has(d.id));
-  if (orphanedWorkoutDocs.length > 0) {
-    await commitBatchOperations(orphanedWorkoutDocs, (batch, docSnap) => {
+  const cloudProgramsSnap = await getDocs(programsColRef);
+  const restoredProgramIds = new Set(restoredPrograms.map((p) => p.id));
+  const orphanedProgramDocs = cloudProgramsSnap.docs.filter((d) => !restoredProgramIds.has(d.id));
+  if (orphanedProgramDocs.length > 0) {
+    await commitBatchOperations(orphanedProgramDocs, (batch, docSnap) => {
+      batch.delete(docSnap.ref);
+    });
+  }
+
+  const cloudRoutinesSnap = await getDocs(routinesColRef);
+  const restoredRoutineIds = new Set(restoredRoutines.map((r) => r.id));
+  const orphanedRoutineDocs = cloudRoutinesSnap.docs.filter((d) => !restoredRoutineIds.has(d.id));
+  if (orphanedRoutineDocs.length > 0) {
+    await commitBatchOperations(orphanedRoutineDocs, (batch, docSnap) => {
       batch.delete(docSnap.ref);
     });
   }
 
   const cloudLogsSnap = await getDocs(logsColRef);
   const restoredLogIds = new Set(Object.keys(restoredLogs));
-  const orphanedLogDocs = cloudLogsSnap.docs.filter(d => !restoredLogIds.has(d.id));
+  const orphanedLogDocs = cloudLogsSnap.docs.filter((d) => !restoredLogIds.has(d.id));
   if (orphanedLogDocs.length > 0) {
     await commitBatchOperations(orphanedLogDocs, (batch, docSnap) => {
       batch.delete(docSnap.ref);
     });
   }
+
+  // Clean up legacy workouts collection only after canonical collections are confirmed persisted
+  const legacyWorkoutsColRef = collection(db, 'users', uid, 'workouts');
+  const legacyWorkoutsSnap = await getDocs(legacyWorkoutsColRef);
+  if (legacyWorkoutsSnap.docs.length > 0) {
+    await commitBatchOperations(legacyWorkoutsSnap.docs, (batch, docSnap) => {
+      batch.delete(docSnap.ref);
+    });
+  }
 };
 
-/**
- * Structural log equality helper verified by regression tests (`fullSuite.test.ts`, `canonicalDataContract.test.ts`).
- * Runtime sync conflict tie-breaking in `resolveLocalCloudRecord` uses canonical JSON comparison.
- */
 export const areLogsEqual = (a: SessionLog, b: SessionLog): boolean => {
   if (!a || !b) return false;
-  if (a.workoutId !== b.workoutId) return false;
+  if (a.routineId !== b.routineId) return false;
+  if ((a.programId ?? '') !== (b.programId ?? '')) return false;
   if (a.date !== b.date) return false;
   if (a.complete !== b.complete) return false;
   if (a.durationMinutes !== b.durationMinutes) return false;
@@ -666,7 +722,18 @@ export const areLogsEqual = (a: SessionLog, b: SessionLog): boolean => {
     for (let i = 0; i < aSetList.length; i++) {
       const sA = aSetList[i];
       const sB = bSetList[i];
-      if (sA.reps !== sB.reps || sA.weight !== sB.weight || !!sA.done !== !!sB.done) return false;
+      if (
+        sA.reps !== sB.reps ||
+        sA.weight !== sB.weight ||
+        !!sA.done !== !!sB.done ||
+        (sA.setType ?? undefined) !== (sB.setType ?? undefined) ||
+        (sA.rpe ?? undefined) !== (sB.rpe ?? undefined) ||
+        (sA.rir ?? undefined) !== (sB.rir ?? undefined) ||
+        (sA.durationSeconds ?? undefined) !== (sB.durationSeconds ?? undefined) ||
+        (sA.distanceMeters ?? undefined) !== (sB.distanceMeters ?? undefined)
+      ) {
+        return false;
+      }
     }
   }
   return true;
@@ -684,10 +751,6 @@ export interface ResolveRecordResult<T> {
   needsUpload: boolean;
 }
 
-/**
- * Canonical conflict resolution function between local and cloud records.
- * Follows strict updatedAt rules and offline deletion tombstones.
- */
 export function resolveLocalCloudRecord<T extends { id?: string; updatedAt?: number }>(
   local: T | undefined | null,
   cloud: T | undefined | null,
@@ -720,13 +783,49 @@ export function resolveLocalCloudRecord<T extends { id?: string; updatedAt?: num
     return { winner: 'cloud', resolved: cloud!, needsUpload: false };
   }
 
-  // Same timestamp: compare content
   if (JSON.stringify(local) !== JSON.stringify(cloud)) {
-    // If content differs at equal timestamps, local is preferred and uploaded
     return { winner: 'local', resolved: local!, needsUpload: true };
   }
 
   return { winner: 'equal', resolved: local!, needsUpload: false };
+}
+
+function mergeRecordArrays<T extends { id: string; updatedAt?: number }>(
+  localItems: T[],
+  cloudItems: T[],
+  tombstones: string[] = []
+): { merged: T[]; toUpload: T[] } {
+  const tombstoneSet = new Set(tombstones);
+  const cloudMap = new Map<string, T>();
+  (cloudItems || []).forEach((item) => {
+    if (item && item.id && !tombstoneSet.has(item.id)) {
+      cloudMap.set(item.id, item);
+    }
+  });
+
+  const mergedMap = new Map<string, T>();
+  const toUpload: T[] = [];
+
+  (localItems || []).forEach((localItem) => {
+    if (!localItem || !localItem.id || tombstoneSet.has(localItem.id)) return;
+    const cloudItem = cloudMap.get(localItem.id);
+    const result = resolveLocalCloudRecord(localItem, cloudItem, false);
+
+    if (result.resolved) {
+      mergedMap.set(localItem.id, result.resolved);
+      if (result.needsUpload) toUpload.push(result.resolved);
+    }
+    cloudMap.delete(localItem.id);
+  });
+
+  cloudMap.forEach((cloudItem) => {
+    mergedMap.set(cloudItem.id, cloudItem);
+  });
+
+  return {
+    merged: Array.from(mergedMap.values()),
+    toUpload,
+  };
 }
 
 export function mergeDefinitions(
@@ -734,83 +833,23 @@ export function mergeDefinitions(
   cloudDefs: ExerciseDefinition[],
   tombstones: string[] = []
 ): { merged: ExerciseDefinition[]; toUpload: ExerciseDefinition[] } {
-  const tombstoneSet = new Set(tombstones);
-  const cloudMap = new Map<string, ExerciseDefinition>();
-  (cloudDefs || []).forEach(d => {
-    if (d && d.id && !tombstoneSet.has(d.id)) {
-      cloudMap.set(d.id, d);
-    }
-  });
-
-  const mergedMap = new Map<string, ExerciseDefinition>();
-  const toUpload: ExerciseDefinition[] = [];
-
-  (localDefs || []).forEach(localDef => {
-    if (!localDef || !localDef.id || tombstoneSet.has(localDef.id)) return;
-    const cloudDef = cloudMap.get(localDef.id);
-    const result = resolveLocalCloudRecord(localDef, cloudDef, false);
-
-    if (result.winner === 'local' && result.resolved) {
-      mergedMap.set(localDef.id, result.resolved);
-      if (result.needsUpload) toUpload.push(result.resolved);
-    } else if (result.winner === 'cloud' && result.resolved) {
-      mergedMap.set(localDef.id, result.resolved);
-    } else if (result.resolved) {
-      mergedMap.set(localDef.id, result.resolved);
-    }
-    cloudMap.delete(localDef.id);
-  });
-
-  cloudMap.forEach(cloudDef => {
-    mergedMap.set(cloudDef.id, cloudDef);
-  });
-
-  return {
-    merged: Array.from(mergedMap.values()),
-    toUpload
-  };
+  return mergeRecordArrays(localDefs, cloudDefs, tombstones);
 }
 
-export function mergeWorkouts(
-  localWorkouts: Workout[],
-  cloudWorkouts: Workout[],
+export function mergePrograms(
+  localPrograms: TrainingProgram[],
+  cloudPrograms: TrainingProgram[],
   tombstones: string[] = []
-): { merged: Workout[]; toUpload: Workout[] } {
-  const tombstoneSet = new Set(tombstones);
-  const cloudMap = new Map<string, Workout>();
-  (cloudWorkouts || []).forEach(w => {
-    if (w && w.id && !tombstoneSet.has(w.id)) {
-      cloudMap.set(w.id, w);
-    }
-  });
+): { merged: TrainingProgram[]; toUpload: TrainingProgram[] } {
+  return mergeRecordArrays(localPrograms, cloudPrograms, tombstones);
+}
 
-  const mergedMap = new Map<string, Workout>();
-  const toUpload: Workout[] = [];
-
-  (localWorkouts || []).forEach(localW => {
-    if (!localW || !localW.id || tombstoneSet.has(localW.id)) return;
-    const cloudW = cloudMap.get(localW.id);
-    const result = resolveLocalCloudRecord(localW, cloudW, false);
-
-    if (result.winner === 'local' && result.resolved) {
-      mergedMap.set(localW.id, result.resolved);
-      if (result.needsUpload) toUpload.push(result.resolved);
-    } else if (result.winner === 'cloud' && result.resolved) {
-      mergedMap.set(localW.id, result.resolved);
-    } else if (result.resolved) {
-      mergedMap.set(localW.id, result.resolved);
-    }
-    cloudMap.delete(localW.id);
-  });
-
-  cloudMap.forEach(cloudW => {
-    mergedMap.set(cloudW.id, cloudW);
-  });
-
-  return {
-    merged: Array.from(mergedMap.values()),
-    toUpload
-  };
+export function mergeRoutines(
+  localRoutines: Routine[],
+  cloudRoutines: Routine[],
+  tombstones: string[] = []
+): { merged: Routine[]; toUpload: Routine[] } {
+  return mergeRecordArrays(localRoutines, cloudRoutines, tombstones);
 }
 
 export function mergeLogs(
@@ -834,13 +873,9 @@ export function mergeLogs(
     const cloudL = cloudMap.get(id);
     const result = resolveLocalCloudRecord(localL, cloudL, false);
 
-    if (result.winner === 'local' && result.resolved) {
+    if (result.resolved) {
       merged[id] = result.resolved;
       if (result.needsUpload) toUpload[id] = result.resolved;
-    } else if (result.winner === 'cloud' && result.resolved) {
-      merged[id] = result.resolved;
-    } else if (result.resolved) {
-      merged[id] = result.resolved;
     }
     cloudMap.delete(id);
   });
@@ -851,17 +886,17 @@ export function mergeLogs(
 
   return {
     merged,
-    toUpload
+    toUpload,
   };
 }
 
 function hasExplicitWeightTimestamp(raw: number | WeightLogEntry | undefined): boolean {
   return Boolean(
     raw &&
-    typeof raw === 'object' &&
-    typeof raw.updatedAt === 'number' &&
-    Number.isFinite(raw.updatedAt) &&
-    raw.updatedAt >= 0
+      typeof raw === 'object' &&
+      typeof raw.updatedAt === 'number' &&
+      Number.isFinite(raw.updatedAt) &&
+      raw.updatedAt >= 0
   );
 }
 
@@ -883,6 +918,9 @@ export function mergeAppState(
   cloudState: AppState | null,
   weightTombstones: Record<string, number> = {}
 ): MergeAppStateResult {
+  const localPrefs = sanitizeUserPreferences(localState.preferences ?? DEFAULT_USER_PREFERENCES);
+  const localActiveProg = localState.activeProgramId ?? null;
+
   if (!cloudState) {
     const localDeletedDates = localState.deletedWeightDates || {};
     const mergedWeight: Record<string, number | WeightLogEntry> = {};
@@ -893,10 +931,10 @@ export function mergeAppState(
     const allDates = new Set([
       ...Object.keys(localState.weightLog || {}),
       ...Object.keys(localDeletedDates),
-      ...Object.keys(weightTombstones || {})
+      ...Object.keys(weightTombstones || {}),
     ]);
 
-    allDates.forEach(date => {
+    allDates.forEach((date) => {
       const localRaw = localState.weightLog?.[date];
       const localEntry = normalizeWeightEntry(localRaw, localUpdated);
       const localMarker = isValidDeletionMarkerTimestamp(localDeletedDates[date]) ? localDeletedDates[date] : undefined;
@@ -912,14 +950,10 @@ export function mergeAppState(
         );
         if (localRecreated) {
           mergedWeight[date] = localRaw !== undefined ? localRaw : localEntry!;
-          if (tombstoneTs !== undefined) {
-            clearedWeightTombstones.push(date);
-          }
+          if (tombstoneTs !== undefined) clearedWeightTombstones.push(date);
         } else {
           mergedDeletedWeightDates[date] = effectiveDeletedAt;
-          if (tombstoneTs !== undefined) {
-            clearedWeightTombstones.push(date);
-          }
+          if (tombstoneTs !== undefined) clearedWeightTombstones.push(date);
         }
         return;
       }
@@ -931,11 +965,13 @@ export function mergeAppState(
 
     const hasMergedDeleted = Object.keys(mergedDeletedWeightDates).length > 0;
     const merged: AppState = {
-      cycleStart: localState.cycleStart,
+      activeProgramId: localActiveProg,
+      preferences: localPrefs,
+      ...(localState.cycleStart ? { cycleStart: localState.cycleStart } : {}),
       ...(localState.cycleStartUpdatedAt !== undefined ? { cycleStartUpdatedAt: localState.cycleStartUpdatedAt } : {}),
       ...(localState.weightLog !== undefined || Object.keys(mergedWeight).length > 0 ? { weightLog: mergedWeight } : {}),
       ...(hasMergedDeleted ? { deletedWeightDates: mergedDeletedWeightDates } : {}),
-      ...(localState.updatedAt !== undefined ? { updatedAt: localState.updatedAt } : {})
+      ...(localState.updatedAt !== undefined ? { updatedAt: localState.updatedAt } : {}),
     };
 
     return {
@@ -967,24 +1003,24 @@ export function mergeAppState(
   let cycleStartNeedsUpload = false;
 
   if (hasLocalCycle && !hasCloudCycle) {
-    cycleStart = localState.cycleStart;
+    cycleStart = localState.cycleStart!;
     cycleStartUpdatedAt = localState.cycleStartUpdatedAt;
     cycleStartNeedsUpload = true;
   } else if (!hasLocalCycle && hasCloudCycle) {
-    cycleStart = cloudState.cycleStart;
+    cycleStart = cloudState.cycleStart!;
     cycleStartUpdatedAt = cloudState.cycleStartUpdatedAt;
   } else if (hasLocalCycle && hasCloudCycle) {
     if (localCycleTs > cloudCycleTs) {
-      cycleStart = localState.cycleStart;
+      cycleStart = localState.cycleStart!;
       cycleStartUpdatedAt = localState.cycleStartUpdatedAt ?? localUpdated;
       cycleStartNeedsUpload =
         localState.cycleStart !== cloudState.cycleStart ||
         cycleStartUpdatedAt !== cloudState.cycleStartUpdatedAt;
     } else if (cloudCycleTs > localCycleTs) {
-      cycleStart = cloudState.cycleStart;
+      cycleStart = cloudState.cycleStart!;
       cycleStartUpdatedAt = cloudState.cycleStartUpdatedAt ?? cloudUpdated;
     } else {
-      cycleStart = localState.cycleStart || cloudState.cycleStart;
+      cycleStart = localState.cycleStart || cloudState.cycleStart || '';
       cycleStartUpdatedAt = localState.cycleStartUpdatedAt ?? cloudState.cycleStartUpdatedAt;
       cycleStartNeedsUpload = localState.cycleStart !== cloudState.cycleStart;
     }
@@ -993,7 +1029,42 @@ export function mergeAppState(
     cycleStartUpdatedAt = localState.cycleStartUpdatedAt ?? cloudState.cycleStartUpdatedAt;
   }
 
-  // Per-entry timestamp merge for weightLog, respecting cloud deletedWeightDates markers & local deletion tombstones
+  // Merge activeProgramId & preferences deterministically
+  const cloudActiveProg = cloudState.activeProgramId !== undefined ? cloudState.activeProgramId : localActiveProg;
+  const cloudPrefsRaw = cloudState.preferences;
+  const cloudHasPrefs = Boolean(cloudPrefsRaw && typeof cloudPrefsRaw === 'object');
+  const cloudPrefs = cloudHasPrefs ? sanitizeUserPreferences(cloudPrefsRaw) : localPrefs;
+
+  let mergedActiveProgramId: string | null;
+  let mergedPreferences: UserPreferences;
+  let metaNeedsUpload = false;
+
+  if (cloudUpdated > localUpdated) {
+    mergedActiveProgramId = cloudState.activeProgramId !== undefined ? cloudState.activeProgramId : localActiveProg;
+    mergedPreferences = cloudPrefs;
+  } else if (localUpdated > cloudUpdated) {
+    mergedActiveProgramId = localActiveProg;
+    mergedPreferences = localPrefs;
+    if (
+      localActiveProg !== cloudActiveProg ||
+      !cloudHasPrefs ||
+      JSON.stringify(localPrefs) !== JSON.stringify(cloudPrefs)
+    ) {
+      metaNeedsUpload = true;
+    }
+  } else {
+    mergedActiveProgramId = localActiveProg ?? cloudActiveProg;
+    mergedPreferences = localPrefs;
+    if (
+      !cloudHasPrefs ||
+      mergedActiveProgramId !== cloudActiveProg ||
+      JSON.stringify(localPrefs) !== JSON.stringify(cloudPrefs)
+    ) {
+      metaNeedsUpload = true;
+    }
+  }
+
+  // Per-entry timestamp merge for weightLog
   const mergedWeight: Record<string, number | WeightLogEntry> = {};
   const mergedDeletedWeightDates: Record<string, number> = {};
   const allDates = new Set([
@@ -1001,7 +1072,7 @@ export function mergeAppState(
     ...Object.keys(cloudState.weightLog || {}),
     ...Object.keys(localState.deletedWeightDates || {}),
     ...Object.keys(cloudState.deletedWeightDates || {}),
-    ...Object.keys(weightTombstones || {})
+    ...Object.keys(weightTombstones || {}),
   ]);
 
   let weightNeedsUpload = false;
@@ -1010,7 +1081,7 @@ export function mergeAppState(
   const clearedCloudWeightMarkers: string[] = [];
   const clearedWeightTombstones: string[] = [];
 
-  allDates.forEach(date => {
+  allDates.forEach((date) => {
     const localRaw = localState.weightLog?.[date];
     const cloudRaw = cloudState.weightLog?.[date];
 
@@ -1042,23 +1113,15 @@ export function mergeAppState(
       if (localRecreated && !cloudRecreated) {
         mergedWeight[date] = localRaw !== undefined ? localRaw : localEntry!;
         weightNeedsUpload = true;
-        if (cloudMarker !== undefined) {
-          clearedCloudWeightMarkers.push(date);
-        }
-        if (tombstoneTs !== undefined) {
-          clearedWeightTombstones.push(date);
-        }
+        if (cloudMarker !== undefined) clearedCloudWeightMarkers.push(date);
+        if (tombstoneTs !== undefined) clearedWeightTombstones.push(date);
         return;
       }
 
       if (cloudRecreated && (!localRecreated || cloudEntry!.updatedAt > localEntry!.updatedAt)) {
         mergedWeight[date] = cloudRaw !== undefined ? cloudRaw : cloudEntry!;
-        if (cloudMarker !== undefined) {
-          clearedCloudWeightMarkers.push(date);
-        }
-        if (tombstoneTs !== undefined) {
-          clearedWeightTombstones.push(date);
-        }
+        if (cloudMarker !== undefined) clearedCloudWeightMarkers.push(date);
+        if (tombstoneTs !== undefined) clearedWeightTombstones.push(date);
         return;
       }
 
@@ -1071,16 +1134,11 @@ export function mergeAppState(
         } else {
           mergedWeight[date] = cloudRaw !== undefined ? cloudRaw : cloudEntry!;
         }
-        if (cloudMarker !== undefined) {
-          clearedCloudWeightMarkers.push(date);
-        }
-        if (tombstoneTs !== undefined) {
-          clearedWeightTombstones.push(date);
-        }
+        if (cloudMarker !== undefined) clearedCloudWeightMarkers.push(date);
+        if (tombstoneTs !== undefined) clearedWeightTombstones.push(date);
         return;
       }
 
-      // Active deletion marker wins: suppress older or legacy entries and keep cloud/local marker synchronized
       mergedDeletedWeightDates[date] = effectiveDeletedAt;
       const cloudHasEntry = cloudEntry !== null;
       const cloudMarkerNeedsSync = cloudMarker === undefined || cloudMarker < effectiveDeletedAt;
@@ -1088,7 +1146,6 @@ export function mergeAppState(
         deletedWeightDatesToSync.push(date);
         deletedWeightTimestamps[date] = effectiveDeletedAt;
       } else if (tombstoneTs !== undefined) {
-        // Cloud already persists a >= marker and has no weight entry for this date; safe to clear local retry queue
         clearedWeightTombstones.push(date);
       }
       return;
@@ -1108,7 +1165,6 @@ export function mergeAppState(
       } else if (cTime > lTime) {
         mergedWeight[date] = cloudRaw !== undefined ? cloudRaw : cloudEntry;
       } else {
-        // Equal timestamps: deterministic comparison (prefer local if content differs)
         if (localEntry.weight !== cloudEntry.weight) {
           mergedWeight[date] = localRaw !== undefined ? localRaw : localEntry;
           weightNeedsUpload = true;
@@ -1120,14 +1176,16 @@ export function mergeAppState(
   });
 
   const merged: AppState = {
-    cycleStart,
+    activeProgramId: mergedActiveProgramId,
+    preferences: mergedPreferences,
+    ...(cycleStart ? { cycleStart } : {}),
     ...(cycleStartUpdatedAt !== undefined ? { cycleStartUpdatedAt } : {}),
     weightLog: mergedWeight,
     ...(Object.keys(mergedDeletedWeightDates).length > 0 ? { deletedWeightDates: mergedDeletedWeightDates } : {}),
-    updatedAt: Math.max(localUpdated, cloudUpdated)
+    updatedAt: Math.max(localUpdated, cloudUpdated),
   };
 
-  const needsUpload = weightNeedsUpload || cycleStartNeedsUpload || (localUpdated > cloudUpdated);
+  const needsUpload = weightNeedsUpload || cycleStartNeedsUpload || metaNeedsUpload || localUpdated > cloudUpdated;
 
   return {
     merged,
@@ -1135,7 +1193,6 @@ export function mergeAppState(
     deletedWeightDatesToSync,
     deletedWeightTimestamps,
     clearedCloudWeightMarkers,
-    clearedWeightTombstones
+    clearedWeightTombstones,
   };
 }
-

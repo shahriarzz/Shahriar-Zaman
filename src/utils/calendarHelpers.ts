@@ -1,7 +1,7 @@
 import { isAfter, startOfDay, isSameDay } from 'date-fns';
 import { WORKOUT_COLORS, UNKNOWN_WORKOUT_COLOR } from './fitnessHelpers';
 import { SEMANTIC_COLORS } from '../styles/tokens';
-import { SessionLog, Workout } from '../types/fitness';
+import { LegacyWorkout, Routine, RoutineSnapshot, SessionLog } from '../types/fitness';
 
 export interface CalendarDayStatusContext {
   date: Date;
@@ -9,8 +9,11 @@ export interface CalendarDayStatusContext {
   today?: Date;
   log?: SessionLog | null;
   dayDetail?: { doneSets: number; totalSets: number } | null;
-  workout?: Workout | null;
-  expectedWorkout?: Workout | null;
+  workout?: Routine | LegacyWorkout | null;
+  expectedWorkout?: Routine | LegacyWorkout | null;
+  routineSnapshot?: RoutineSnapshot | null;
+  isScheduledRest?: boolean;
+  isUnassigned?: boolean;
 }
 
 export interface CalendarDayStatus {
@@ -23,12 +26,12 @@ export interface CalendarDayStatus {
   isRest?: boolean;
   isMissed?: boolean;
   log?: SessionLog;
-  expectedWo?: Workout;
+  expectedWo?: Routine | LegacyWorkout;
 }
 
 /**
  * Pure production resolver for Calendar day indicator colors and status.
- * Evaluates completed, partial, scheduled (today & upcoming), rest, and missed days.
+ * Evaluates completed, partial, scheduled (today & upcoming), rest, unassigned, and missed days.
  */
 export function resolveCalendarDayStatus({
   date,
@@ -37,6 +40,9 @@ export function resolveCalendarDayStatus({
   dayDetail,
   workout,
   expectedWorkout,
+  routineSnapshot,
+  isScheduledRest,
+  isUnassigned,
 }: CalendarDayStatusContext): CalendarDayStatus | null {
   const isFuture = isAfter(startOfDay(date), startOfDay(today));
 
@@ -52,27 +58,34 @@ export function resolveCalendarDayStatus({
         log
       };
     }
-    const woTypeColor = workout?.type ? WORKOUT_COLORS[workout.type] : undefined;
+    const snap = routineSnapshot ?? log.routineSnapshot;
+    const snapType = snap?.name && snap.name !== 'Archived / Removed Routine' ? snap.type : undefined;
+    const resolvedType = snapType ?? workout?.type;
+    const woTypeColor = resolvedType ? WORKOUT_COLORS[resolvedType] : undefined;
     return {
       color: woTypeColor || UNKNOWN_WORKOUT_COLOR,
-      label: workout?.type || 'session',
+      label: resolvedType || 'session',
       isComplete: true,
       log
     };
   }
 
+  if (isUnassigned && !expectedWorkout && !isScheduledRest) {
+    return null;
+  }
+
   if (isFuture) {
+    if (isScheduledRest || expectedWorkout?.type === 'rest') {
+      return {
+        color: WORKOUT_COLORS.rest,
+        label: 'rest',
+        isFuture: true,
+        isScheduled: true,
+        isRest: true,
+        ...(expectedWorkout ? { expectedWo: expectedWorkout } : {})
+      };
+    }
     if (expectedWorkout) {
-      if (expectedWorkout.type === 'rest') {
-        return {
-          color: WORKOUT_COLORS.rest,
-          label: 'rest',
-          isFuture: true,
-          isScheduled: true,
-          isRest: true,
-          expectedWo: expectedWorkout
-        };
-      }
       return {
         color: WORKOUT_COLORS[expectedWorkout.type] || UNKNOWN_WORKOUT_COLOR,
         label: `scheduled: ${expectedWorkout.name}`,
@@ -84,15 +97,16 @@ export function resolveCalendarDayStatus({
     return null;
   }
 
+  if (isScheduledRest || expectedWorkout?.type === 'rest') {
+    return {
+      color: WORKOUT_COLORS.rest,
+      label: 'rest',
+      isRest: true,
+      ...(expectedWorkout ? { expectedWo: expectedWorkout } : {})
+    };
+  }
+
   if (expectedWorkout) {
-    if (expectedWorkout.type === 'rest') {
-      return {
-        color: WORKOUT_COLORS.rest,
-        label: 'rest',
-        isRest: true,
-        expectedWo: expectedWorkout
-      };
-    }
     if (isSameDay(date, today)) {
       return {
         color: WORKOUT_COLORS[expectedWorkout.type] || UNKNOWN_WORKOUT_COLOR,

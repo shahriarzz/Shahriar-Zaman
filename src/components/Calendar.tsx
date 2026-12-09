@@ -15,12 +15,17 @@ import {
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { useFitness } from '../context/FitnessContext';
 import { useFitnessDerivedData } from '../hooks/useFitnessDerivedData';
-import {
-  WORKOUT_COLORS,
-  formatCompactWeight
-} from '../utils/fitnessHelpers';
+import { WORKOUT_COLORS } from '../utils/fitnessHelpers';
+import { parseStrictWeight } from '../utils/fitnessCalculations';
 import { resolveCalendarDayStatus } from '../utils/calendarHelpers';
-import { SetLog, Exercise } from '../types/fitness';
+import {
+  formatCompactTonnage,
+  formatDistance,
+  formatDurationSeconds,
+  formatWeight,
+  getWeightUnitLabel,
+} from '../utils/unitConversion';
+import { RoutineExercise, SetLog } from '../types/fitness';
 import { HistoryNavigationTarget } from '../types/tabViewState';
 import { haptics } from '../utils/haptics';
 import { useCalendarGrid } from '../hooks/useCalendarGrid';
@@ -53,8 +58,21 @@ interface CalendarProps {
 }
 
 export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStartWorkout }) => {
-  const { workouts } = useFitness();
-  const { index, workoutMap, coreWorkoutByCycleDayMap, getCycleDayForDate, resolveExerciseMeta, currentDate } = useFitnessDerivedData();
+  const { routines, appState } = useFitness();
+  const {
+    index,
+    routineMap,
+    workoutMap,
+    programScheduleResolver,
+    cycleScheduleResolver,
+    resolveExerciseMeta,
+    currentDate
+  } = useFitnessDerivedData();
+  const effectiveRoutineMap = routineMap ?? workoutMap ?? new Map();
+  const activeResolver = programScheduleResolver ?? cycleScheduleResolver;
+  const unitSystem = appState?.preferences?.unitSystem ?? 'metric';
+  const unitLabel = getWeightUnitLabel(unitSystem);
+  const distanceUnit = appState?.preferences?.distanceUnit ?? (unitSystem === 'imperial' ? 'mi' : 'km');
   const todayDate = currentDate || new Date();
   const [currentMonth, setCurrentMonth] = useState<Date>(() => todayDate);
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
@@ -69,22 +87,22 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
   } = useCalendarGrid({
     monthDate: currentMonth,
     index,
-    workoutMap,
+    routineMap: effectiveRoutineMap,
     weekStartsOn: 0
   });
 
-  const exerciseMap = useMemo(() => {
-    const map = new Map<string, Exercise>();
-    (workouts || []).forEach(w => {
-      (w.exercises || []).forEach(ex => {
+  const assignmentMap = useMemo(() => {
+    const map = new Map<string, RoutineExercise>();
+    (routines || []).forEach(r => {
+      (r.exerciseAssignments || []).forEach(ex => {
         map.set(ex.id, ex);
-        if (ex.exerciseDefinitionId) {
+        if (ex.exerciseDefinitionId && !map.has(ex.exerciseDefinitionId)) {
           map.set(ex.exerciseDefinitionId, ex);
         }
       });
     });
     return map;
-  }, [workouts]);
+  }, [routines]);
 
   // Forward navigation cap: disable navigating beyond the current calendar month
   const isCurrentOrFutureMonth = useMemo(() => {
@@ -97,9 +115,8 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
   const getDayStatus = (date: Date, dateStr: string) => {
     const log = logsByDateMap.get(dateStr);
     const dayDetail = dayDetailMap[dateStr];
-    const cycleDay = getCycleDayForDate(date);
-    const expectedWo = coreWorkoutByCycleDayMap.get(cycleDay);
-    const wo = log ? workoutMap.get(log.workoutId) : undefined;
+    const dayState = activeResolver?.getDayState(dateStr) ?? null;
+    const wo = log ? effectiveRoutineMap.get(log.routineId || (log as { workoutId?: string }).workoutId || '') : undefined;
 
     return resolveCalendarDayStatus({
       date,
@@ -108,20 +125,21 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
       log,
       dayDetail,
       workout: wo,
-      expectedWorkout: expectedWo,
+      expectedWorkout: (dayState as any)?.expectedRoutine ?? (dayState as any)?.expectedWorkout,
+      routineSnapshot: log?.routineSnapshot,
+      isScheduledRest: dayState?.isScheduledRest,
+      isUnassigned: (dayState as any)?.kind === 'unassigned',
     });
   };
 
   // 4. Selected date analysis
   const selectedDateStr = selectedDate ? format(selectedDate, 'yyyy-MM-dd') : null;
   const selectedLog = selectedDateStr ? (logsByDateMap.get(selectedDateStr) || null) : null;
-
-  const selectedCycleDay = selectedDate
-    ? getCycleDayForDate(selectedDate)
-    : null;
-  const expectedWoForSelected = selectedCycleDay !== null
-    ? coreWorkoutByCycleDayMap.get(selectedCycleDay)
-    : null;
+  const selectedDayState = selectedDateStr ? (activeResolver?.getDayState(selectedDateStr) ?? null) : null;
+  const expectedWoForSelected = selectedDayState?.expectedRoutine ?? null;
+  const isSelectedScheduledRest = Boolean(
+    selectedDayState?.isScheduledRest || expectedWoForSelected?.type === 'rest'
+  );
 
   const isSelectedDateFuture = selectedDate
     ? isAfter(startOfDay(selectedDate), startOfDay(todayDate))
@@ -409,27 +427,32 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                         <Badge label="TODAY" color="orange" variant="subtle" size="md" />
                       )}
                     </>
+                  ) : (isSelectedDateFuture || isSelectedDateToday) && isSelectedScheduledRest ? (
+                    <Badge
+                      label="SCHEDULED REST"
+                      colorOverride={WORKOUT_COLORS.rest}
+                      variant="subtle"
+                    />
                   ) : (isSelectedDateFuture || isSelectedDateToday) && expectedWoForSelected ? (
                     <Badge
                       label={
-                        expectedWoForSelected.type === 'rest'
-                          ? 'SCHEDULED REST'
-                          : isSelectedDateToday
-                            ? `TODAY: ${expectedWoForSelected.name}`
-                            : `UPCOMING: ${expectedWoForSelected.name}`
+                        isSelectedDateToday
+                          ? `TODAY: ${expectedWoForSelected.name}`
+                          : `UPCOMING: ${expectedWoForSelected.name}`
                       }
                       colorOverride={WORKOUT_COLORS[expectedWoForSelected.type] || SEMANTIC_COLORS.zinc}
                       variant="subtle"
                     />
+                  ) : isSelectedDatePast && isSelectedScheduledRest ? (
+                    <Badge
+                      label="SCHEDULED REST"
+                      colorOverride={WORKOUT_COLORS.rest}
+                      variant="subtle"
+                    />
                   ) : isSelectedDatePast && expectedWoForSelected ? (
                     <Badge
-                      label={
-                        expectedWoForSelected.type === 'rest'
-                          ? 'SCHEDULED REST'
-                          : `MISSED: ${expectedWoForSelected.name}`
-                      }
-                      colorOverride={expectedWoForSelected.type === 'rest' ? WORKOUT_COLORS.rest : undefined}
-                      color={expectedWoForSelected.type === 'rest' ? undefined : 'red'}
+                      label={`MISSED: ${expectedWoForSelected.name}`}
+                      color="red"
                       variant="subtle"
                     />
                   ) : (
@@ -453,29 +476,42 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                     </div>
 
                     <div className={cn("border divide-y divide-zinc-800/60 overflow-hidden", RADIUS.card, BORDER.subtle, SURFACE.recessed)}>
-                      {Object.entries(selectedLog.sets || {}).map(([exId, sets]) => {
-                        const exercise = exerciseMap.get(exId);
-                        const meta = resolveExerciseMeta(exId);
+                      {Object.entries(selectedLog.sets || {}).map(([exKey, sets]) => {
+                        const snap = selectedLog.exerciseSnapshots?.[exKey];
+                        const assignment = assignmentMap.get(exKey);
+                        const performedDefId =
+                          snap?.exerciseDefinitionId ||
+                          assignment?.exerciseDefinitionId ||
+                          exKey;
+                        const meta = resolveExerciseMeta(performedDefId);
+                        const plannedMeta = snap?.plannedExerciseDefinitionId
+                          ? resolveExerciseMeta(snap.plannedExerciseDefinitionId)
+                          : null;
                         const setsList = (sets as SetLog[]) || [];
                         const doneSets = setsList.filter(s => s && s.done);
+                        const trackingMode = snap?.trackingMode ?? meta.trackingMode;
 
                         if (setsList.length === 0) return null;
 
                         return (
                           <div
-                            key={exId}
+                            key={exKey}
                             className="p-3 space-y-2"
                           >
                             <div className="flex justify-between items-start gap-2">
                               <div className="min-w-0">
                                 <h5 className={cn(TYPOGRAPHY.titleSubsection, "text-sm text-white leading-tight break-words")}>
-                                  {meta?.name || exercise?.name || 'Custom Exercise'}
+                                  {snap?.name || meta?.name || 'Custom Exercise'}
                                 </h5>
-                                {exercise?.target && (
-                                  <span className={TYPOGRAPHY.caption}>
-                                    {exercise.target}
+                                {snap?.isSubstitution && plannedMeta && !plannedMeta.isUnknown ? (
+                                  <span className={cn(TYPOGRAPHY.caption, "text-amber-400/90 block")}>
+                                    Swapped from {plannedMeta.name}
                                   </span>
-                                )}
+                                ) : (snap?.target || meta?.target) ? (
+                                  <span className={TYPOGRAPHY.caption}>
+                                    {snap?.target || meta.target}
+                                  </span>
+                                ) : null}
                               </div>
                               <Badge
                                 label={`${doneSets.length} / ${setsList.length} sets`}
@@ -486,25 +522,45 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
 
                             {/* Set Pills */}
                             <div className="flex gap-1.5 flex-wrap pt-0.5">
-                              {setsList.map((s, idx) => (
-                                <div
-                                  key={`set-${exId}-${idx}`}
-                                  className={cn(
-                                    "border px-2 py-1 flex items-center gap-1.5",
-                                    RADIUS.badge,
-                                    TYPOGRAPHY.metadata,
-                                    s.done
-                                      ? cn(SURFACE.default, BORDER.strong, "text-white")
-                                      : cn(SURFACE.recessed, BORDER.subtle, "text-zinc-600 line-through")
-                                  )}
-                                >
-                                  <span className="font-bold text-white/90">
-                                    {s.weight ? `${s.weight}kg` : 'BW'}
-                                  </span>
-                                  <span className={cn(TYPOGRAPHY.micro, "text-zinc-500")}>×</span>
-                                  <span className="text-zinc-300">{s.reps || '0'}</span>
-                                </div>
-                              ))}
+                              {setsList.map((s, idx) => {
+                                const parsedW = parseStrictWeight(s.weight, 0.0001, 5000);
+                                const primaryText =
+                                  trackingMode === 'duration' && typeof s.durationSeconds === 'number' && s.durationSeconds > 0
+                                    ? formatDurationSeconds(s.durationSeconds)
+                                    : trackingMode === 'distance' && typeof s.distanceMeters === 'number' && s.distanceMeters > 0
+                                      ? formatDistance(s.distanceMeters, distanceUnit)
+                                      : parsedW !== null
+                                        ? `${formatWeight(parsedW, unitSystem)}${unitLabel}`
+                                        : 'BW';
+                                const showReps =
+                                  trackingMode !== 'duration' && trackingMode !== 'distance';
+                                return (
+                                  <div
+                                    key={`set-${exKey}-${idx}`}
+                                    className={cn(
+                                      "border px-2 py-1 flex items-center gap-1.5",
+                                      RADIUS.badge,
+                                      TYPOGRAPHY.metadata,
+                                      s.done
+                                        ? cn(SURFACE.default, BORDER.strong, "text-white")
+                                        : cn(SURFACE.recessed, BORDER.subtle, "text-zinc-600 line-through")
+                                    )}
+                                  >
+                                    {s.setType && s.setType !== 'working' && (
+                                      <span className={cn(TYPOGRAPHY.micro, "text-orange-400 uppercase")}>
+                                        {s.setType === 'warmup' ? 'W' : s.setType === 'drop' ? 'D' : s.setType === 'failure' ? 'F' : 'A'}
+                                      </span>
+                                    )}
+                                    <span className="font-bold text-white/90">{primaryText}</span>
+                                    {showReps && (
+                                      <>
+                                        <span className={cn(TYPOGRAPHY.micro, "text-zinc-500")}>×</span>
+                                        <span className="text-zinc-300">{s.reps || '0'}</span>
+                                      </>
+                                    )}
+                                  </div>
+                                );
+                              })}
                             </div>
                           </div>
                         );
@@ -514,7 +570,7 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                 )}
 
                 {/* 2. PRIMARY SECTION: Scheduled Workout Preview (Today or Future) */}
-                {!selectedLog && (isSelectedDateFuture || isSelectedDateToday) && expectedWoForSelected && (
+                {!selectedLog && (isSelectedDateFuture || isSelectedDateToday) && (expectedWoForSelected || isSelectedScheduledRest) && (
                   <div className="space-y-3">
                     <div className="flex items-center justify-between">
                       <span className={cn(TYPOGRAPHY.label, "text-orange-400 flex items-center gap-1.5")}>
@@ -522,32 +578,22 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                         {isSelectedDateToday ? "Today's Scheduled Protocol" : "Scheduled Protocol"}
                       </span>
                       <span className={TYPOGRAPHY.metadata}>
-                        {expectedWoForSelected.type === 'rest'
+                        {isSelectedScheduledRest
                           ? 'Rest Day'
-                          : `${expectedWoForSelected.exercises?.length || 0} Exercises`}
+                          : `${expectedWoForSelected?.exerciseAssignments?.length || 0} Exercises`}
                       </span>
                     </div>
 
-                    {expectedWoForSelected.type === 'rest' ? (
+                    {isSelectedScheduledRest ? (
                       <Card variant="standard" padding="standard" className="space-y-2.5 border-emerald-500/30 bg-emerald-500/5">
                         <h5 className={cn(TYPOGRAPHY.titleSubsection, "text-sm text-emerald-300")}>
-                          Rest & Adaptation Protocol
+                          {expectedWoForSelected?.name || selectedDayState?.label || 'Rest & Adaptation Protocol'}
                         </h5>
                         <p className={cn(TYPOGRAPHY.body, "text-xs text-zinc-300 leading-relaxed")}>
-                          Muscle recovery window. Prioritize hydration, sleep quality, and reaching your daily protein targets.
+                          {selectedDayState?.note || expectedWoForSelected?.description || 'Muscle recovery window. Prioritize hydration, sleep quality, and reaching your daily protein targets.'}
                         </p>
-                        {expectedWoForSelected.restNotes && expectedWoForSelected.restNotes.length > 0 && (
-                          <div className="space-y-1.5 pt-2 border-t border-emerald-500/20">
-                            {expectedWoForSelected.restNotes.map((note, nIdx) => (
-                              <div key={`note-${nIdx}`} className={cn(TYPOGRAPHY.bodySecondary, "flex items-center gap-2 font-mono text-emerald-200")}>
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-                                <span>{note}</span>
-                              </div>
-                            ))}
-                          </div>
-                        )}
                       </Card>
-                    ) : (
+                    ) : expectedWoForSelected ? (
                       <div className="space-y-2">
                         <Card variant="standard" padding="compact" className="flex items-center justify-between">
                           <div>
@@ -555,7 +601,7 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                             <h5 className={cn(TYPOGRAPHY.titleSubsection, "text-sm text-white")}>{expectedWoForSelected.name}</h5>
                           </div>
                           <Badge
-                            label={expectedWoForSelected.badge}
+                            label={expectedWoForSelected.type.toUpperCase()}
                             colorOverride={WORKOUT_COLORS[expectedWoForSelected.type] || SEMANTIC_COLORS.zinc}
                             variant="solid"
                           />
@@ -563,12 +609,12 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
 
                         {/* List of Planned Exercises as unified divided rows */}
                         <div className={cn("border divide-y divide-zinc-800/60 overflow-hidden", RADIUS.card, BORDER.subtle, SURFACE.recessed)}>
-                          {(expectedWoForSelected.exercises || []).map((ex, eIdx) => {
-                            const exId = ex.exerciseDefinitionId || (ex as { id?: string }).id || '';
-                            const meta = resolveExerciseMeta(exId);
+                          {(expectedWoForSelected.exerciseAssignments || []).map((ex, eIdx) => {
+                            const exDefId = ex.exerciseDefinitionId || '';
+                            const meta = resolveExerciseMeta(exDefId);
                             return (
                               <div
-                                key={`planned-${exId || eIdx}`}
+                                key={`planned-${ex.id || exDefId || eIdx}`}
                                 className="p-3 flex items-center justify-between gap-2"
                               >
                                 <div className="space-y-0.5 min-w-0">
@@ -579,20 +625,13 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                                 </div>
                                 <div className="text-right shrink-0">
                                   <span className={cn("font-mono text-xs font-bold text-zinc-200 bg-zinc-900 border border-zinc-800 px-2 py-0.5 tabular-nums", RADIUS.badge)}>
-                                    {ex.sets} × {ex.reps}
+                                    {ex.prescribedSets} × {ex.prescribedReps}
                                   </span>
                                 </div>
                               </div>
                             );
                           })}
                         </div>
-
-                        {expectedWoForSelected.cardio && (
-                          <div className={cn("p-2.5 border text-xs font-mono text-zinc-300 flex items-center justify-between", RADIUS.button, BORDER.subtle, SURFACE.recessed)}>
-                            <span>Cardio: {expectedWoForSelected.cardio.name}</span>
-                            <span className="text-zinc-400">{expectedWoForSelected.cardio.duration}</span>
-                          </div>
-                        )}
 
                         {isSelectedDateToday && onStartWorkout && (
                           <Button
@@ -608,30 +647,30 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                           </Button>
                         )}
                       </div>
-                    )}
+                    ) : null}
                   </div>
                 )}
 
                 {/* 3. PRIMARY SECTION: Missed Past Day Preview */}
-                {!selectedLog && isSelectedDatePast && expectedWoForSelected && (
+                {!selectedLog && isSelectedDatePast && (expectedWoForSelected || isSelectedScheduledRest) && (
                   <div className="space-y-3">
                     <div className="flex items-center justify-between">
-                      <span className={cn(TYPOGRAPHY.label, "text-red-400 flex items-center gap-1.5")}>
+                      <span className={cn(TYPOGRAPHY.label, isSelectedScheduledRest ? "text-emerald-400" : "text-red-400", "flex items-center gap-1.5")}>
                         <AlertCircle size={12} />
-                        Missed Session Preview
+                        {isSelectedScheduledRest ? 'Rest Day' : 'Missed Session Preview'}
                       </span>
                     </div>
 
-                    {expectedWoForSelected.type === 'rest' ? (
+                    {isSelectedScheduledRest ? (
                       <Card variant="standard" padding="standard" className="space-y-2 border-emerald-500/30 bg-emerald-500/5">
                         <h5 className={cn(TYPOGRAPHY.titleSubsection, "text-sm text-emerald-300")}>
-                          Scheduled Rest Day
+                          {expectedWoForSelected?.name || selectedDayState?.label || 'Scheduled Rest Day'}
                         </h5>
                         <p className={cn(TYPOGRAPHY.body, "text-xs text-zinc-300 leading-relaxed")}>
-                          This date was a planned recovery day.
+                          {selectedDayState?.note || 'This date was a planned recovery day.'}
                         </p>
                       </Card>
-                    ) : (
+                    ) : expectedWoForSelected ? (
                       <div className="space-y-2.5">
                         <Card variant="standard" padding="standard" className="space-y-1.5 border-red-500/30 bg-red-500/5">
                           <div className="flex justify-between items-center">
@@ -651,12 +690,12 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                             Planned Exercises:
                           </span>
                           <div className={cn("border divide-y divide-zinc-800/60 overflow-hidden", RADIUS.card, BORDER.subtle, SURFACE.recessed)}>
-                            {(expectedWoForSelected.exercises || []).map((ex, eIdx) => {
-                              const exId = ex.exerciseDefinitionId || (ex as { id?: string }).id || '';
-                              const meta = resolveExerciseMeta(exId);
+                            {(expectedWoForSelected.exerciseAssignments || []).map((ex, eIdx) => {
+                              const exDefId = ex.exerciseDefinitionId || '';
+                              const meta = resolveExerciseMeta(exDefId);
                               return (
                                 <div
-                                  key={`missed-${exId || eIdx}`}
+                                  key={`missed-${ex.id || exDefId || eIdx}`}
                                   className="p-3 flex items-center justify-between gap-2 text-xs"
                                 >
                                   <div className="min-w-0">
@@ -666,7 +705,7 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                                     )}
                                   </div>
                                   <span className={cn(TYPOGRAPHY.metadata, "text-zinc-300 shrink-0 tabular-nums")}>
-                                    {ex.sets} × {ex.reps}
+                                    {ex.prescribedSets} × {ex.prescribedReps}
                                   </span>
                                 </div>
                               );
@@ -674,12 +713,12 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                           </div>
                         </div>
                       </div>
-                    )}
+                    ) : null}
                   </div>
                 )}
 
                 {/* 4. Empty / Unscheduled Day fallback */}
-                {!selectedLog && !expectedWoForSelected && (
+                {!selectedLog && !expectedWoForSelected && !isSelectedScheduledRest && (
                   <EmptyState
                     icon={CalendarIcon}
                     title="Off-Protocol Day"
@@ -698,8 +737,8 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                       <StatCard
                         label="Total Volume"
                         value={selectedDayVolume}
-                        formatValue={formatCompactWeight}
-                        unit="kg"
+                        formatValue={(v) => formatCompactTonnage(v, unitSystem)}
+                        unit={unitLabel}
                         accent="zinc"
                         icon={TrendingUp}
                         size="standard"

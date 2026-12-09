@@ -8,16 +8,39 @@ import {
   collection,
   deleteDoc,
   deleteField,
-  onSnapshot
+  onSnapshot,
 } from '../lib/firebase';
-import { ExerciseDefinition, Workout, SessionLog, AppState } from '../types/fitness';
+import {
+  AppState,
+  ExerciseDefinition,
+  LegacyWorkout,
+  Routine,
+  SessionLog,
+  TrainingProgram,
+} from '../types/fitness';
 import { commitBatchOperations } from '../utils/fitnessSyncHelpers';
-import { 
-  sanitizeExerciseDefinition, 
-  sanitizeWorkout, 
+import {
+  sanitizeAppState,
+  sanitizeExerciseDefinition,
+  sanitizeRoutine,
   sanitizeSessionLog,
-  sanitizeAppState
+  sanitizeTrainingProgram,
+  sanitizeWorkout,
 } from '../utils/fitnessCalculations';
+
+function stripUndefinedPlain(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => stripUndefinedPlain(item));
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (v !== undefined) {
+      out[k] = stripUndefinedPlain(v);
+    }
+  }
+  return out;
+}
 
 // ==========================================
 // EXERCISE DEFINITIONS FIRESTORE OPERATIONS
@@ -25,13 +48,13 @@ import {
 
 export async function saveExerciseDefinition(uid: string, def: ExerciseDefinition): Promise<void> {
   const ref = doc(db, 'users', uid, 'exerciseDefinitions', def.id);
-  await setDoc(ref, def);
+  await setDoc(ref, stripUndefinedPlain(def) as ExerciseDefinition);
 }
 
 export async function saveExerciseDefinitionsBatch(uid: string, defs: ExerciseDefinition[]): Promise<void> {
   const colRef = collection(db, 'users', uid, 'exerciseDefinitions');
   await commitBatchOperations<ExerciseDefinition>(defs, (batch, d) => {
-    batch.set(doc(colRef, d.id), d);
+    batch.set(doc(colRef, d.id), stripUndefinedPlain(d) as ExerciseDefinition);
   });
 }
 
@@ -40,44 +63,10 @@ export async function deleteExerciseDefinition(uid: string, id: string): Promise
   await deleteDoc(ref);
 }
 
-/**
- * Atomically deletes an exercise definition and updates affected workouts when <= 400 operations,
- * or chunks safely via commitBatchOperations (updating workouts before deleting the definition)
- * so Firestore's 500-write batch limit is never exceeded.
- */
-export async function deleteExerciseDefinitionWithWorkouts(
-  uid: string, 
-  defId: string, 
-  updatedWorkouts: Workout[]
-): Promise<void> {
-  const defRef = doc(db, 'users', uid, 'exerciseDefinitions', defId);
-  const workoutsCol = collection(db, 'users', uid, 'workouts');
-
-  type BatchOp =
-    | { kind: 'setWorkout'; workout: Workout }
-    | { kind: 'deleteDef' };
-
-  const ops: BatchOp[] = [
-    ...updatedWorkouts.map((workout): BatchOp => ({ kind: 'setWorkout', workout })),
-    { kind: 'deleteDef' }
-  ];
-
-  await commitBatchOperations<BatchOp>(ops, (batch, op) => {
-    if (op.kind === 'setWorkout') {
-      batch.set(doc(workoutsCol, op.workout.id), {
-        ...op.workout,
-        exercises: op.workout.exercises || []
-      });
-    } else {
-      batch.delete(defRef);
-    }
-  });
-}
-
 export async function getExerciseDefinitions(uid: string): Promise<ExerciseDefinition[]> {
   const colRef = collection(db, 'users', uid, 'exerciseDefinitions');
   const snap = await getDocs(colRef);
-  return snap.docs.map(d => sanitizeExerciseDefinition(d.data(), d.id));
+  return snap.docs.map((d) => sanitizeExerciseDefinition(d.data(), d.id));
 }
 
 export function subscribeExerciseDefinitions(
@@ -86,53 +75,119 @@ export function subscribeExerciseDefinitions(
   onError?: (error: any) => void
 ): () => void {
   const colRef = collection(db, 'users', uid, 'exerciseDefinitions');
-  return onSnapshot(colRef, (snapshot) => {
-    onNext(snapshot.docChanges());
-  }, onError);
+  return onSnapshot(
+    colRef,
+    (snapshot) => {
+      onNext(snapshot.docChanges());
+    },
+    onError
+  );
 }
 
 // ==========================================
-// WORKOUTS FIRESTORE OPERATIONS
+// TRAINING PROGRAMS FIRESTORE OPERATIONS
 // ==========================================
 
-export async function saveWorkout(uid: string, workout: Workout): Promise<void> {
-  const ref = doc(db, 'users', uid, 'workouts', workout.id);
-  await setDoc(ref, {
-    ...workout,
-    exercises: workout.exercises || []
+export async function saveProgram(uid: string, program: TrainingProgram): Promise<void> {
+  const ref = doc(db, 'users', uid, 'programs', program.id);
+  await setDoc(ref, stripUndefinedPlain(program) as TrainingProgram);
+}
+
+export async function saveProgramsBatch(uid: string, programs: TrainingProgram[]): Promise<void> {
+  const colRef = collection(db, 'users', uid, 'programs');
+  await commitBatchOperations<TrainingProgram>(programs, (batch, p) => {
+    batch.set(doc(colRef, p.id), stripUndefinedPlain(p) as TrainingProgram);
   });
 }
 
-export async function saveWorkoutsBatch(uid: string, workouts: Workout[]): Promise<void> {
-  const colRef = collection(db, 'users', uid, 'workouts');
-  await commitBatchOperations<Workout>(workouts, (batch, wo) => {
-    batch.set(doc(colRef, wo.id), {
-      ...wo,
-      exercises: wo.exercises || []
-    });
-  });
-}
-
-export async function deleteWorkout(uid: string, id: string): Promise<void> {
-  const ref = doc(db, 'users', uid, 'workouts', id);
+export async function deleteProgram(uid: string, id: string): Promise<void> {
+  const ref = doc(db, 'users', uid, 'programs', id);
   await deleteDoc(ref);
 }
 
-export async function getWorkouts(uid: string): Promise<Workout[]> {
-  const colRef = collection(db, 'users', uid, 'workouts');
+export async function getPrograms(uid: string): Promise<TrainingProgram[]> {
+  const colRef = collection(db, 'users', uid, 'programs');
   const snap = await getDocs(colRef);
-  return snap.docs.map(d => sanitizeWorkout(d.data(), d.id));
+  return snap.docs.map((d) => sanitizeTrainingProgram(d.data(), d.id));
 }
 
-export function subscribeWorkouts(
+export function subscribePrograms(
   uid: string,
   onNext: (docChanges: DocumentChange[]) => void,
   onError?: (error: any) => void
 ): () => void {
+  const colRef = collection(db, 'users', uid, 'programs');
+  return onSnapshot(
+    colRef,
+    (snapshot) => {
+      onNext(snapshot.docChanges());
+    },
+    onError
+  );
+}
+
+// ==========================================
+// ROUTINES FIRESTORE OPERATIONS
+// ==========================================
+
+export async function saveRoutine(uid: string, routine: Routine): Promise<void> {
+  const ref = doc(db, 'users', uid, 'routines', routine.id);
+  await setDoc(ref, stripUndefinedPlain(routine) as Routine);
+}
+
+export async function saveRoutinesBatch(uid: string, routines: Routine[]): Promise<void> {
+  const colRef = collection(db, 'users', uid, 'routines');
+  await commitBatchOperations<Routine>(routines, (batch, r) => {
+    batch.set(doc(colRef, r.id), stripUndefinedPlain(r) as Routine);
+  });
+}
+
+export async function deleteRoutine(uid: string, id: string): Promise<void> {
+  const ref = doc(db, 'users', uid, 'routines', id);
+  await deleteDoc(ref);
+}
+
+export async function getRoutines(uid: string): Promise<Routine[]> {
+  const colRef = collection(db, 'users', uid, 'routines');
+  const snap = await getDocs(colRef);
+  return snap.docs.map((d) => sanitizeRoutine(d.data(), d.id));
+}
+
+export function subscribeRoutines(
+  uid: string,
+  onNext: (docChanges: DocumentChange[]) => void,
+  onError?: (error: any) => void
+): () => void {
+  const colRef = collection(db, 'users', uid, 'routines');
+  return onSnapshot(
+    colRef,
+    (snapshot) => {
+      onNext(snapshot.docChanges());
+    },
+    onError
+  );
+}
+
+// ==========================================
+// LEGACY WORKOUTS FIRESTORE MIGRATION HELPERS
+// ==========================================
+
+export async function getLegacyWorkouts(uid: string): Promise<LegacyWorkout[]> {
   const colRef = collection(db, 'users', uid, 'workouts');
-  return onSnapshot(colRef, (snapshot) => {
-    onNext(snapshot.docChanges());
-  }, onError);
+  const snap = await getDocs(colRef);
+  return snap.docs.map((d) => sanitizeWorkout(d.data(), d.id));
+}
+
+export async function deleteLegacyWorkout(uid: string, id: string): Promise<void> {
+  const ref = doc(db, 'users', uid, 'workouts', id);
+  await deleteDoc(ref);
+}
+
+export async function deleteLegacyWorkoutsBatch(uid: string, workoutIds: string[]): Promise<void> {
+  const colRef = collection(db, 'users', uid, 'workouts');
+  await commitBatchOperations(workoutIds, (batch, id) => {
+    batch.delete(doc(colRef, id));
+  });
 }
 
 // ==========================================
@@ -142,7 +197,7 @@ export function subscribeWorkouts(
 export async function saveLog(uid: string, id: string, log: SessionLog): Promise<void> {
   const ref = doc(db, 'users', uid, 'logs', id);
   const { id: _, ...firebaseLog } = log as any;
-  await setDoc(ref, firebaseLog);
+  await setDoc(ref, stripUndefinedPlain(firebaseLog) as Record<string, unknown>);
 }
 
 export async function saveLogsBatch(uid: string, logs: Record<string, SessionLog>): Promise<void> {
@@ -150,7 +205,7 @@ export async function saveLogsBatch(uid: string, logs: Record<string, SessionLog
   const logEntries = Object.entries(logs);
   await commitBatchOperations(logEntries, (batch, [id, val]) => {
     const { id: _, ...firebaseLog } = val as any;
-    batch.set(doc(colRef, id), firebaseLog);
+    batch.set(doc(colRef, id), stripUndefinedPlain(firebaseLog) as Record<string, unknown>);
   });
 }
 
@@ -170,7 +225,7 @@ export async function getLogs(uid: string): Promise<Record<string, SessionLog>> 
   const colRef = collection(db, 'users', uid, 'logs');
   const snap = await getDocs(colRef);
   const result: Record<string, SessionLog> = {};
-  snap.docs.forEach(d => {
+  snap.docs.forEach((d) => {
     result[d.id] = sanitizeSessionLog({ ...d.data(), id: d.id });
   });
   return result;
@@ -182,9 +237,13 @@ export function subscribeLogs(
   onError?: (error: any) => void
 ): () => void {
   const colRef = collection(db, 'users', uid, 'logs');
-  return onSnapshot(colRef, (snapshot) => {
-    onNext(snapshot.docChanges());
-  }, onError);
+  return onSnapshot(
+    colRef,
+    (snapshot) => {
+      onNext(snapshot.docChanges());
+    },
+    onError
+  );
 }
 
 // ==========================================
@@ -200,7 +259,7 @@ export type AppStateFirestorePatch =
 
 export async function saveAppState(uid: string, appState: AppStateFirestorePatch, merge = true): Promise<void> {
   const ref = doc(db, 'users', uid);
-  await setDoc(ref, appState as any, { merge });
+  await setDoc(ref, stripUndefinedPlain(appState) as any, { merge });
 }
 
 export async function deleteBodyWeightFields(
@@ -209,7 +268,7 @@ export async function deleteBodyWeightFields(
   updatedAt: number,
   deletedTimestamps?: Record<string, number>
 ): Promise<void> {
-  const validDates = Array.from(new Set(dates.filter(d => typeof d === 'string' && d.trim().length > 0)));
+  const validDates = Array.from(new Set(dates.filter((d) => typeof d === 'string' && d.trim().length > 0)));
   if (validDates.length === 0) return;
   const ref = doc(db, 'users', uid);
   const weightDeletions: Record<string, ReturnType<typeof deleteField>> = {};
@@ -225,7 +284,7 @@ export async function deleteBodyWeightFields(
     {
       weightLog: weightDeletions,
       deletedWeightDates: deletionMarkers,
-      updatedAt
+      updatedAt,
     } as any,
     { merge: true }
   );
@@ -244,9 +303,13 @@ export function subscribeAppState(
   onError?: (error: any) => void
 ): () => void {
   const ref = doc(db, 'users', uid);
-  return onSnapshot(ref, (snap) => {
-    if (snap.exists()) {
-      onNext(sanitizeAppState(snap.data()), snap.metadata.hasPendingWrites);
-    }
-  }, onError);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (snap.exists()) {
+        onNext(sanitizeAppState(snap.data()), snap.metadata.hasPendingWrites);
+      }
+    },
+    onError
+  );
 }

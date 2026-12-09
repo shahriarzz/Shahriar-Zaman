@@ -1,4 +1,5 @@
 import React from 'react';
+import { addDays, format } from 'date-fns';
 import { useFitness } from '../context/FitnessContext';
 import { useActiveSessionMeta } from '../context/ActiveSessionContext';
 import { useFitnessDerivedData } from './useFitnessDerivedData';
@@ -10,12 +11,16 @@ import {
   getCompletedSets,
   calculateSetsVolume,
   BODY_WEIGHT_LIMITS,
-  CYCLE_LENGTH
 } from '../utils/fitnessCalculations';
-import { INITIAL_WORKOUTS } from '../types/initialData';
-import { Workout } from '../types/fitness';
+import { Routine, TrainingProgram, UnitSystem } from '../types/fitness';
 import { getRelativeTimeString } from '../utils/dashboardSelectors';
 import { SparklineData } from '../utils/fitnessDerivedSelectors';
+import { NextScheduledSession, ScheduledDayState } from '../utils/programSchedule';
+import {
+  convertWeightForDisplay,
+  convertWeightInputToKg,
+  roundWeightForDisplay,
+} from '../utils/unitConversion';
 import {
   StreakInsight,
   TrainingFrequencyInsight,
@@ -29,9 +34,12 @@ export interface DashboardStats {
 }
 
 export interface UnfinishedSessionInfo {
+  routineId: string;
   workoutId: string;
-  workout: Workout;
+  routine: Routine;
+  workout: Routine;
   relativeTime: string;
+  isArchivedOrDeleted?: boolean;
 }
 
 export interface RecentVolumeInfo {
@@ -78,38 +86,47 @@ export interface WeightSummary {
 
 export interface DashboardData {
   heroDateStr: string;
+  unitSystem: UnitSystem;
+  activeProgram: TrainingProgram | null;
+  hasActiveProgram: boolean;
+  todayDayState: ScheduledDayState | null;
+  todayRoutine: Routine | undefined;
+  nextScheduledSession: NextScheduledSession | null;
   stats: DashboardStats;
   trainingStreak: StreakInsight;
   trainingFrequency: TrainingFrequencyInsight;
   strengthTrend: StrengthTrendInsight;
   adherence: AdherenceInsight;
   unfinishedSession: UnfinishedSessionInfo | null;
-  todayWorkout: Workout | undefined;
+  todayWorkout: Routine | undefined;
   isTodayCompleted: boolean;
   todayCompletedSummary: CompletedWorkoutSummary | null;
   previousProtocolSummary?: PreviousProtocolSummary | null;
-  nextScheduledWorkout: Workout | null;
+  nextScheduledWorkout: Routine | null;
   currentCycleDay: number;
   hasWorkouts: boolean;
-  workouts: Workout[];
+  routines: Routine[];
+  workouts: Routine[];
   weightSummary: WeightSummary;
   recentMilestones: DashboardMilestones;
   clearActiveSession: () => void;
   resetToCycleDay1: () => void;
-  reloadInitialWorkouts: () => void;
+  resetDefaultProgramsAndRoutines: () => Promise<void>;
+  reloadInitialWorkouts: () => Promise<void>;
 }
 
 /**
- * Strictly parses and validates a raw body weight input.
- * Normalizes single comma to decimal point.
- * Allowed range: 20 to 300 kg (BODY_WEIGHT_LIMITS).
- * Rounds accepted values to 1 decimal place.
- * Rejects empty, non-numeric, or non-finite inputs.
+ * Strictly parses and validates a raw body weight input in the caller's unit system.
+ * Returns canonical weight in kg rounded to 1 decimal place (within BODY_WEIGHT_LIMITS kg).
  */
-export function parseStrictBodyWeight(raw: string): { value: number | null; error: string | null } {
+export function parseStrictBodyWeight(
+  raw: string,
+  unitSystem: UnitSystem = 'metric'
+): { value: number | null; error: string | null } {
+  const unitLabel = unitSystem === 'imperial' ? 'lbs' : 'kg';
   let trimmed = raw.trim();
   if (!trimmed) {
-    return { value: null, error: 'Enter a weight in kg.' };
+    return { value: null, error: `Enter a weight in ${unitLabel}.` };
   }
   const commaCount = (trimmed.match(/,/g) || []).length;
   const periodCount = (trimmed.match(/\./g) || []).length;
@@ -126,20 +143,28 @@ export function parseStrictBodyWeight(raw: string): { value: number | null; erro
   if (isNaN(val) || !Number.isFinite(val)) {
     return { value: null, error: 'Enter a valid finite weight.' };
   }
-  if (val < BODY_WEIGHT_LIMITS.min || val > BODY_WEIGHT_LIMITS.max) {
-    return { value: null, error: `Weight must be between ${BODY_WEIGHT_LIMITS.min} kg and ${BODY_WEIGHT_LIMITS.max} kg.` };
+  const kgVal = convertWeightInputToKg(val, unitSystem);
+  if (kgVal < BODY_WEIGHT_LIMITS.min || kgVal > BODY_WEIGHT_LIMITS.max) {
+    const minDisplay = Math.round(convertWeightForDisplay(BODY_WEIGHT_LIMITS.min, unitSystem) * 10) / 10;
+    const maxDisplay = Math.round(convertWeightForDisplay(BODY_WEIGHT_LIMITS.max, unitSystem) * 10) / 10;
+    return {
+      value: null,
+      error: `Weight must be between ${minDisplay} ${unitLabel} and ${maxDisplay} ${unitLabel}.`,
+    };
   }
-  const rounded = Math.round(val * 10) / 10;
-  return { value: rounded, error: null };
+  const roundedKg = Math.round(kgVal * 10) / 10;
+  return { value: roundedKg, error: null };
 }
 
 export function useDashboardData(): DashboardData {
   const {
-    workouts,
-    updateCycleStart,
+    routines,
+    activeProgram,
+    appState,
+    updateProgramSchedule,
+    resetDefaultProgramsAndRoutines,
     logBodyWeight,
     deleteBodyWeight,
-    setWorkouts
   } = useFitness();
 
   const { activeSession, clearActiveSession } = useActiveSessionMeta();
@@ -151,7 +176,10 @@ export function useDashboardData(): DashboardData {
     lifetimeStats,
     weightSummary: derivedWeightSummary,
     nextCycleDay: currentCycleDay,
-    coreWorkoutByCycleDayMap,
+    todayDayState,
+    todayRoutine,
+    nextScheduledSession,
+    programScheduleResolver,
     trainingStreak,
     trainingFrequency,
     strengthTrend,
@@ -160,23 +188,24 @@ export function useDashboardData(): DashboardData {
     getVolumeForRange
   } = useFitnessDerivedData();
 
-  // 1. Hero Date String (reactive to calendar rollover and focus updates)
+  const unitSystem = appState.preferences.unitSystem;
+
+  // 1. Hero Date String
   const heroDateStr = React.useMemo(() => {
     return currentDate.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
   }, [currentDate]);
 
-  // 2. Cycle & Today's Workout from canonical validated core map
-  const todayWorkout = React.useMemo(() => {
-    return coreWorkoutByCycleDayMap.get(currentCycleDay);
-  }, [coreWorkoutByCycleDayMap, currentCycleDay]);
+  // 2. Today's Routine (only when active program schedules today)
+  const todayWorkout = todayRoutine;
 
-  // Derive completed status for today's scheduled workout from canonical logs
   const todayCompletedInfo = React.useMemo<{ isCompleted: boolean; summary: CompletedWorkoutSummary | null }>(() => {
-    if (!todayWorkout || todayWorkout.type === 'rest') {
+    if (!todayWorkout || todayWorkout.type === 'rest' || todayDayState?.isScheduledRest) {
       return { isCompleted: false, summary: null };
     }
     const todayLogs = index.logsByDate.get(todayStr) || [];
-    const matchingTodayLogs = todayLogs.filter(l => isCompletedSession(l) && l.workoutId === todayWorkout.id);
+    const matchingTodayLogs = todayLogs.filter(
+      l => isCompletedSession(l) && (l.routineId || (l as { workoutId?: string }).workoutId) === todayWorkout.id
+    );
     const completedLog = matchingTodayLogs[matchingTodayLogs.length - 1];
     if (!completedLog) {
       return { isCompleted: false, summary: null };
@@ -193,16 +222,16 @@ export function useDashboardData(): DashboardData {
         totalVolume
       }
     };
-  }, [todayWorkout, index.logsByDate, todayStr]);
+  }, [todayWorkout, todayDayState?.isScheduledRest, index.logsByDate, todayStr]);
 
-  // Last completed instance of the same scheduled workout (strictly workoutId match, excludes incomplete, today, and future logs)
+  // Last completed instance of the same scheduled routine
   const previousProtocolSummary = React.useMemo<PreviousProtocolSummary | null>(() => {
     if (!todayWorkout || todayWorkout.type === 'rest') {
       return null;
     }
-    const sameWorkoutLogs = index.logsByWorkout[todayWorkout.id] || [];
-    let latestLog: (typeof sameWorkoutLogs)[number] | null = null;
-    for (const log of sameWorkoutLogs) {
+    const sameRoutineLogs = index.logsByRoutine[todayWorkout.id] || [];
+    let latestLog: (typeof sameRoutineLogs)[number] | null = null;
+    for (const log of sameRoutineLogs) {
       if (!isCompletedSession(log)) continue;
       if (log.date >= todayStr) continue;
       if (
@@ -224,22 +253,26 @@ export function useDashboardData(): DashboardData {
       totalVolume: calculateSetsVolume(completedSets),
       durationMinutes: latestLog.durationMinutes || 0
     };
-  }, [todayWorkout, index.logsByWorkout, todayStr]);
+  }, [todayWorkout, index.logsByRoutine, todayStr]);
 
-  // Derive next scheduled core workout in the 8-day cycle
-  const nextScheduledWorkout = React.useMemo<Workout | null>(() => {
-    const nextDay = (currentCycleDay % CYCLE_LENGTH) + 1;
-    return coreWorkoutByCycleDayMap.get(nextDay) || null;
-  }, [coreWorkoutByCycleDayMap, currentCycleDay]);
+  // Tomorrow's scheduled routine when active program exists
+  const nextScheduledWorkout = React.useMemo<Routine | null>(() => {
+    if (!activeProgram) return null;
+    const tomorrowStr = format(addDays(currentDate, 1), 'yyyy-MM-dd');
+    const tomorrowState = programScheduleResolver.getDayState(tomorrowStr);
+    if (tomorrowState?.expectedRoutine) {
+      return tomorrowState.expectedRoutine;
+    }
+    const nextNonToday = programScheduleResolver.getNextScheduledSession(tomorrowStr);
+    return nextNonToday?.routine ?? null;
+  }, [activeProgram, currentDate, programScheduleResolver]);
 
   // 3. Stats & Metrics from canonical derived pipeline
-  const totalWeight = lifetimeStats.totalVolume;
-
   const stats: DashboardStats = {
-    totalWeight
+    totalWeight: lifetimeStats.totalVolume
   };
 
-  // 4. Recent Milestones (canonical PR events with resolved logId and rolling 7-day training volume)
+  // 4. Recent Milestones
   const recentMilestones = React.useMemo<DashboardMilestones>(() => {
     const range = getRollingDateRange(currentDate, 7);
     const volume = getVolumeForRange(range.start, range.end);
@@ -252,7 +285,6 @@ export function useDashboardData(): DashboardData {
       dateRangeLabel: `Last 7 Days (${startFormatted} – ${endFormatted})`
     };
 
-    // Sort PR events newest-first by date before taking the latest four for 2x2 grid
     const sortedPREvents = [...prEvents].sort((a, b) => b.date.localeCompare(a.date));
     const recentPREvents: DashboardPREvent[] = sortedPREvents.slice(0, 4).map(pr => {
       const exerciseSessions = index.exerciseIndex.get(pr.exerciseDefinitionId)?.sessions || [];
@@ -279,28 +311,48 @@ export function useDashboardData(): DashboardData {
     };
   }, [currentDate, getVolumeForRange, prEvents, index.exerciseIndex]);
 
-  // 5. Unfinished Session
+  // 5. Unfinished Session (supports archived/deleted routine fallback from activeSession.routineSnapshot)
   const unfinishedSession = React.useMemo<UnfinishedSessionInfo | null>(() => {
     if (!activeSession) return null;
-    const unfinishedWo = (workouts || []).find(w => w.id === activeSession.workoutId);
-    if (!unfinishedWo) return null;
+    const found = (routines || []).find(r => r.id === activeSession.routineId);
+    const resolvedRoutine: Routine | null = found
+      ? found
+      : activeSession.routineSnapshot
+        ? {
+            id: activeSession.routineId,
+            name: activeSession.routineSnapshot.name,
+            ...(activeSession.routineSnapshot.badge ? { badge: activeSession.routineSnapshot.badge } : {}),
+            type: activeSession.routineSnapshot.type,
+            status: 'archived',
+            exerciseAssignments: [],
+            cardio: null,
+            createdAt: activeSession.startTime,
+            updatedAt: activeSession.startTime,
+          }
+        : null;
+
+    if (!resolvedRoutine) return null;
 
     return {
-      workoutId: activeSession.workoutId,
-      workout: unfinishedWo,
-      relativeTime: getRelativeTimeString(activeSession.startTime)
+      routineId: activeSession.routineId,
+      workoutId: activeSession.routineId,
+      routine: resolvedRoutine,
+      workout: resolvedRoutine,
+      relativeTime: getRelativeTimeString(activeSession.startTime),
+      isArchivedOrDeleted: !found || found.status === 'archived'
     };
-  }, [activeSession, workouts]);
+  }, [activeSession, routines]);
 
-  // 6. Body Weight Biometrics from canonical pipeline
-  const handleLogWeight = React.useCallback(async (val: number): Promise<void> => {
-    if (typeof val !== 'number' || isNaN(val) || !isFinite(val)) {
+  // 6. Body Weight Biometrics from canonical pipeline (stored canonically in kg)
+  const handleLogWeight = React.useCallback(async (valInKgOrCurrentUnit: number): Promise<void> => {
+    if (typeof valInKgOrCurrentUnit !== 'number' || isNaN(valInKgOrCurrentUnit) || !isFinite(valInKgOrCurrentUnit)) {
       throw new Error('Enter a valid numeric weight.');
     }
-    if (val < BODY_WEIGHT_LIMITS.min || val > BODY_WEIGHT_LIMITS.max) {
+    // Inputs to handleLogWeight are canonical kg when coming from parseStrictBodyWeight
+    if (valInKgOrCurrentUnit < BODY_WEIGHT_LIMITS.min || valInKgOrCurrentUnit > BODY_WEIGHT_LIMITS.max) {
       throw new Error(`Weight must be between ${BODY_WEIGHT_LIMITS.min} kg and ${BODY_WEIGHT_LIMITS.max} kg.`);
     }
-    const rounded = Math.round(val * 10) / 10;
+    const rounded = Math.round(valInKgOrCurrentUnit * 10) / 10;
     await logBodyWeight(dk(), rounded);
   }, [logBodyWeight]);
 
@@ -320,15 +372,27 @@ export function useDashboardData(): DashboardData {
 
   // 7. Action Handlers
   const resetToCycleDay1 = React.useCallback(() => {
-    updateCycleStart(dk());
-  }, [updateCycleStart]);
+    if (activeProgram && activeProgram.schedule.mode === 'rotation') {
+      void updateProgramSchedule(activeProgram.id, {
+        ...activeProgram.schedule,
+        anchorDate: todayStr
+      });
+    }
+  }, [activeProgram, updateProgramSchedule, todayStr]);
 
-  const reloadInitialWorkouts = React.useCallback(() => {
-    setWorkouts(INITIAL_WORKOUTS);
-  }, [setWorkouts]);
+  const activeRoutines = React.useMemo(
+    () => (routines || []).filter(r => r.status !== 'archived'),
+    [routines]
+  );
 
   return {
     heroDateStr,
+    unitSystem,
+    activeProgram,
+    hasActiveProgram: Boolean(activeProgram),
+    todayDayState,
+    todayRoutine,
+    nextScheduledSession,
     stats,
     trainingStreak,
     trainingFrequency,
@@ -341,12 +405,17 @@ export function useDashboardData(): DashboardData {
     previousProtocolSummary,
     nextScheduledWorkout,
     currentCycleDay,
-    hasWorkouts: (workouts || []).length > 0,
-    workouts: workouts || [],
+    hasWorkouts: activeRoutines.length > 0,
+    routines: activeRoutines,
+    workouts: activeRoutines,
     weightSummary,
     recentMilestones,
     clearActiveSession,
     resetToCycleDay1,
-    reloadInitialWorkouts
+    resetDefaultProgramsAndRoutines,
+    reloadInitialWorkouts: resetDefaultProgramsAndRoutines
   };
 }
+
+export { roundWeightForDisplay };
+

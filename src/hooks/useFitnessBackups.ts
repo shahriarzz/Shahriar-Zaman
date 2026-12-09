@@ -1,41 +1,57 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, useReducer } from 'react';
 import { User } from 'firebase/auth';
-import { Workout, SessionLog, AppState, ExerciseDefinition, FitnessDatabase, CURRENT_SCHEMA_VERSION } from '../types/fitness';
-import { validateAndSanitizeFitnessData, readCanonicalSnapshotEnvelope } from '../utils/fitnessMigration';
+import {
+  AppState,
+  CURRENT_SCHEMA_VERSION,
+  ExerciseDefinition,
+  FitnessDatabase,
+  LegacyWorkout,
+  Routine,
+  SessionLog,
+  TrainingProgram,
+  UnitSystem,
+} from '../types/fitness';
+import {
+  ImportValidationSummary,
+  readCanonicalSnapshotEnvelope,
+  validateAndSanitizeFitnessData,
+} from '../utils/fitnessMigration';
 import {
   clearDeletedIdsTracker,
   reconcileTombstonesWithRestoredSnapshot,
-  syncCloudDataWithRestored
+  syncCloudDataWithRestored,
 } from '../utils/fitnessSyncHelpers';
+import { convertDistanceForDisplay, convertWeightForDisplay, roundWeightForDisplay } from '../utils/unitConversion';
 import { saveAppState } from '../services/fitnessFirestore';
-import { FitnessDatabaseSnapshot, CommitFitnessSnapshotOptions } from './useFitnessData';
+import { CommitFitnessSnapshotOptions, FitnessDatabaseSnapshot } from './useFitnessData';
 import { safeRemoveItem, safeSetItem } from '../lib/safeStorage';
 import {
+  BackupEvent,
+  BackupPhase,
   backupTransition,
   initialBackupPhase,
-  BackupPhase,
-  BackupEvent,
-  isBackupOperationAdmissible
+  isBackupOperationAdmissible,
 } from '../state/persistence/backupMachine';
-
 import {
-  saveBackupToDb,
-  getAllBackupsFromDb,
-  pruneBackupsInDb,
   clearBackupCheckpointsFromDb,
-  migrateLegacyLocalStorageBackups,
-  savePendingCloudReconciliationToDb,
-  getPendingCloudReconciliationFromDb,
-  clearPendingCloudReconciliationFromDb,
   computeSnapshotFingerprint,
-  PendingCloudReconciliation
+  getAllBackupsFromDb,
+  getPendingCloudReconciliationFromDb,
+  migrateLegacyLocalStorageBackups,
+  PendingCloudReconciliation,
+  pruneBackupsInDb,
+  saveBackupToDb,
+  savePendingCloudReconciliationToDb,
+  clearPendingCloudReconciliationFromDb,
 } from '../utils/fitnessBackupDb';
 
 export type AutoBackupChangeType = 'auto-session' | 'auto-edit' | 'manual';
 
 export interface AutoBackupEntry {
   timestamp: string;
-  workouts: Workout[];
+  programs?: TrainingProgram[];
+  routines?: Routine[];
+  workouts?: LegacyWorkout[];
   logs: Record<string, SessionLog>;
   appState: AppState;
   exerciseDefinitions?: ExerciseDefinition[];
@@ -49,9 +65,10 @@ export interface AutoBackupResult {
 }
 
 export type PushAutoBackup = (
-  w: Workout[],
-  l: Record<string, SessionLog>,
-  s: AppState,
+  programs: TrainingProgram[],
+  routines: Routine[],
+  logs: Record<string, SessionLog>,
+  appState: AppState,
   changeType: AutoBackupChangeType,
   desc: string,
   defs?: ExerciseDefinition[]
@@ -63,12 +80,21 @@ export interface RestoreOperationResult {
   success: boolean;
   message: string;
   restoreStatus: RestoreStatus;
+  warnings?: string[];
+  summary?: ImportValidationSummary;
+}
+
+export interface BackupImportPreviewResult {
+  success: boolean;
+  message?: string;
+  summary?: ImportValidationSummary;
 }
 
 interface UseFitnessBackupsProps {
   user: User | null;
   exerciseDefsRef: React.MutableRefObject<ExerciseDefinition[]>;
-  workoutsRef: React.MutableRefObject<Workout[]>;
+  programsRef: React.MutableRefObject<TrainingProgram[]>;
+  routinesRef: React.MutableRefObject<Routine[]>;
   logsRef: React.MutableRefObject<Record<string, SessionLog>>;
   appStateRef: React.MutableRefObject<AppState>;
   commitFitnessSnapshot: (
@@ -77,13 +103,22 @@ interface UseFitnessBackupsProps {
   ) => { success: boolean; snapshot: FitnessDatabaseSnapshot };
 }
 
+function escapeCsvCell(value: unknown): string {
+  const str = value === null || value === undefined ? '' : String(value);
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
 export function useFitnessBackups({
   user,
   exerciseDefsRef,
-  workoutsRef,
+  programsRef,
+  routinesRef,
   logsRef,
   appStateRef,
-  commitFitnessSnapshot
+  commitFitnessSnapshot,
 }: UseFitnessBackupsProps) {
   const backupsCacheRef = useRef<AutoBackupEntry[]>([]);
   const [backupPhase, dispatchBackup] = useReducer(backupTransition, initialBackupPhase);
@@ -99,11 +134,8 @@ export function useFitnessBackups({
   const userUidRef = useRef<string | null>(user?.uid ?? null);
   userUidRef.current = user?.uid ?? null;
 
-  // Coalesce concurrent authoritative account-boundary resets onto the same cleanup promise
   const activeForceClearPromiseRef = useRef<Promise<AutoBackupResult> | null>(null);
 
-  // Single authoritative transition helper: evaluates pure backupTransition against synchronous ref,
-  // updates the ref immediately, and dispatches to React reducer only on actual transition.
   const transitionBackupPhase = useCallback((event: BackupEvent): BackupPhase => {
     const prev = backupPhaseRef.current;
     const next = backupTransition(prev, event);
@@ -114,7 +146,6 @@ export function useFitnessBackups({
     return next;
   }, []);
 
-  // Serialized operation queue to prevent overlapping backup mutations
   const operationLockRef = useRef<Promise<any>>(Promise.resolve());
   const runSerializedBackupOp = useCallback(<T>(op: () => Promise<T>): Promise<T> => {
     const next = operationLockRef.current.then(op, op);
@@ -122,9 +153,7 @@ export function useFitnessBackups({
     return next;
   }, []);
 
-  // Track pending cloud reconciliation for restore/import (backed durably in IndexedDB)
   const pendingCloudRestoreRef = useRef<PendingCloudReconciliation | null>(null);
-  // Track in-memory fallback ONLY when durable IndexedDB persistence of pending record failed
   const unsavedPendingCloudRestoreRef = useRef<PendingCloudReconciliation | null>(null);
 
   const ensureHydrated = useCallback((): Promise<void> => {
@@ -142,7 +171,6 @@ export function useFitnessBackups({
           transitionBackupPhase({ type: 'INIT_STARTED' });
         }
 
-        // 1. Asynchronously migrate legacy localStorage if present
         const migrationPromise = migrateLegacyLocalStorageBackups();
         inFlightMigrationRef.current = migrationPromise;
         const migrated = await migrationPromise;
@@ -154,14 +182,13 @@ export function useFitnessBackups({
 
         let authoritativeItems: AutoBackupEntry[] = migrated;
         if (migrated.length === 0) {
-          // 2. Load authoritative list from IndexedDB
           authoritativeItems = await getAllBackupsFromDb();
           if (!mountedRef.current || resetEpochRef.current !== currentEpoch) {
             return;
           }
         }
 
-        const existingTimestamps = new Set(authoritativeItems.map(b => b.timestamp));
+        const existingTimestamps = new Set(authoritativeItems.map((b) => b.timestamp));
         const merged = [...authoritativeItems];
         for (const cached of backupsCacheRef.current) {
           if (!existingTimestamps.has(cached.timestamp)) {
@@ -174,7 +201,7 @@ export function useFitnessBackups({
         transitionBackupPhase({ type: 'INIT_SUCCEEDED', count: backupsCacheRef.current.length });
       } catch (err: any) {
         inFlightMigrationRef.current = null;
-        console.warn("Error during backup hydration from IndexedDB:", err);
+        console.warn('Error during backup hydration from IndexedDB:', err);
         if (mountedRef.current && resetEpochRef.current === currentEpoch) {
           hasHydratedRef.current = false;
           initializationPromiseRef.current = null;
@@ -183,7 +210,7 @@ export function useFitnessBackups({
       } finally {
         inFlightMigrationRef.current = null;
         if (mountedRef.current && resetEpochRef.current === currentEpoch) {
-          setBackupsVersion(v => v + 1);
+          setBackupsVersion((v) => v + 1);
         }
       }
     })();
@@ -192,7 +219,6 @@ export function useFitnessBackups({
     return promise;
   }, [transitionBackupPhase]);
 
-  // Controlled one-time asynchronous initialization and legacy migration effect
   useEffect(() => {
     mountedRef.current = true;
     ensureHydrated();
@@ -201,7 +227,6 @@ export function useFitnessBackups({
     };
   }, [ensureHydrated]);
 
-  // Hydrate per-UID pending cloud reconciliation record on account resolution/change
   useEffect(() => {
     const uid = user?.uid ?? null;
     unsavedPendingCloudRestoreRef.current = null;
@@ -220,9 +245,7 @@ export function useFitnessBackups({
         pendingCloudRestoreRef.current = validRecord;
         setPendingCloudSync(validRecord);
       })
-      .catch(() => {
-        // Retry path queries DB directly without treating read error as empty queue
-      });
+      .catch(() => {});
 
     return () => {
       active = false;
@@ -241,122 +264,115 @@ export function useFitnessBackups({
     return new Date(Math.max(nowMs, latestMs + 1)).toISOString();
   }, []);
 
-  const performSaveBackup = useCallback(async (
-    w: Workout[],
-    l: Record<string, SessionLog>,
-    s: AppState,
-    changeType: AutoBackupChangeType,
-    desc: string,
-    defs?: ExerciseDefinition[],
-    isInternalCheckpoint: boolean = false,
-    expectedEpoch?: number
-  ): Promise<AutoBackupResult> => {
-    try {
-      // Hydration barrier: ensure authoritative IndexedDB list is loaded before calculating retained set & pruning
-      if (!hasHydratedRef.current) {
-        await ensureHydrated();
-        if (expectedEpoch !== undefined && resetEpochRef.current !== expectedEpoch) {
-          if (!isInternalCheckpoint && backupPhaseRef.current.status === 'creating') {
-            transitionBackupPhase({ type: 'BACKUP_FAILED', error: 'Backup cancelled due to account reset.' });
-          }
-          return { success: false, message: 'Backup cancelled due to account reset.' };
-        }
+  const performSaveBackup = useCallback(
+    async (
+      programs: TrainingProgram[],
+      routines: Routine[],
+      logs: Record<string, SessionLog>,
+      appState: AppState,
+      changeType: AutoBackupChangeType,
+      desc: string,
+      defs?: ExerciseDefinition[],
+      isInternalCheckpoint: boolean = false,
+      expectedEpoch?: number
+    ): Promise<AutoBackupResult> => {
+      try {
         if (!hasHydratedRef.current) {
-          // Last-chance direct read from IndexedDB; do NOT treat empty cache as proof IndexedDB is empty
-          const directItems = await getAllBackupsFromDb();
+          await ensureHydrated();
           if (expectedEpoch !== undefined && resetEpochRef.current !== expectedEpoch) {
             if (!isInternalCheckpoint && backupPhaseRef.current.status === 'creating') {
               transitionBackupPhase({ type: 'BACKUP_FAILED', error: 'Backup cancelled due to account reset.' });
             }
             return { success: false, message: 'Backup cancelled due to account reset.' };
           }
-          directItems.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-          backupsCacheRef.current = directItems.slice(0, 8);
-          hasHydratedRef.current = true;
+          if (!hasHydratedRef.current) {
+            const directItems = await getAllBackupsFromDb();
+            if (expectedEpoch !== undefined && resetEpochRef.current !== expectedEpoch) {
+              if (!isInternalCheckpoint && backupPhaseRef.current.status === 'creating') {
+                transitionBackupPhase({ type: 'BACKUP_FAILED', error: 'Backup cancelled due to account reset.' });
+              }
+              return { success: false, message: 'Backup cancelled due to account reset.' };
+            }
+            directItems.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+            backupsCacheRef.current = directItems.slice(0, 8);
+            hasHydratedRef.current = true;
+          }
         }
-      }
 
-      const entry: AutoBackupEntry = {
-        timestamp: createMonotonicTimestamp(backupsCacheRef.current),
-        workouts: w,
-        logs: l,
-        appState: s,
-        exerciseDefinitions: defs || exerciseDefsRef.current,
-        changeType,
-        desc
-      };
+        const entry: AutoBackupEntry = {
+          timestamp: createMonotonicTimestamp(backupsCacheRef.current),
+          programs,
+          routines,
+          logs,
+          appState,
+          exerciseDefinitions: defs || exerciseDefsRef.current,
+          changeType,
+          desc,
+        };
 
-      const combined = [entry, ...backupsCacheRef.current.filter(b => b.timestamp !== entry.timestamp)];
-      combined.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-      const updated = combined.slice(0, 8);
+        const combined = [entry, ...backupsCacheRef.current.filter((b) => b.timestamp !== entry.timestamp)];
+        combined.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+        const updated = combined.slice(0, 8);
 
-      // Persist full snapshot to IndexedDB and await genuine transaction completion
-      await saveBackupToDb(entry);
-      // Await pruning and propagate errors instead of swallowing
-      await pruneBackupsInDb(updated.map(u => u.timestamp));
+        await saveBackupToDb(entry);
+        await pruneBackupsInDb(updated.map((u) => u.timestamp));
 
-      if (expectedEpoch !== undefined && resetEpochRef.current !== expectedEpoch) {
-        if (!isInternalCheckpoint && backupPhaseRef.current.status === 'creating') {
-          transitionBackupPhase({ type: 'BACKUP_FAILED', error: 'Backup invalidated by account reset.' });
+        if (expectedEpoch !== undefined && resetEpochRef.current !== expectedEpoch) {
+          if (!isInternalCheckpoint && backupPhaseRef.current.status === 'creating') {
+            transitionBackupPhase({ type: 'BACKUP_FAILED', error: 'Backup invalidated by account reset.' });
+          }
+          return { success: false, message: 'Backup invalidated by account reset.' };
         }
-        return { success: false, message: 'Backup invalidated by account reset.' };
-      }
 
-      // Update in-memory cache ONLY after both durable transaction and pruning succeed
-      backupsCacheRef.current = updated;
+        backupsCacheRef.current = updated;
 
-      // Keep lightweight metadata in localStorage
-      const meta = updated.map(u => ({ timestamp: u.timestamp, desc: u.desc, changeType: u.changeType }));
-      safeSetItem('gl_auto_backups_meta', JSON.stringify(meta));
+        const meta = updated.map((u) => ({ timestamp: u.timestamp, desc: u.desc, changeType: u.changeType }));
+        safeSetItem('gl_auto_backups_meta', JSON.stringify(meta));
 
-      if (!isInternalCheckpoint) {
-        transitionBackupPhase({ type: 'BACKUP_SUCCEEDED', newCount: updated.length });
+        if (!isInternalCheckpoint) {
+          transitionBackupPhase({ type: 'BACKUP_SUCCEEDED', newCount: updated.length });
+        }
+        setBackupsVersion((v) => v + 1);
+        return { success: true };
+      } catch (e: any) {
+        console.error('Failed to persist checkpoint auto backup:', e);
+        const errorMsg = e?.message || String(e);
+        if (!isInternalCheckpoint) {
+          transitionBackupPhase({ type: 'BACKUP_FAILED', error: errorMsg });
+        }
+        return { success: false, message: errorMsg };
       }
-      setBackupsVersion(v => v + 1);
-      return { success: true };
-    } catch (e: any) {
-      console.error("Failed to persist checkpoint auto backup:", e);
-      const errorMsg = e?.message || String(e);
-      if (!isInternalCheckpoint) {
-        transitionBackupPhase({ type: 'BACKUP_FAILED', error: errorMsg });
-      }
-      return { success: false, message: errorMsg };
-    }
-  }, [exerciseDefsRef, ensureHydrated, createMonotonicTimestamp, transitionBackupPhase]);
+    },
+    [exerciseDefsRef, ensureHydrated, createMonotonicTimestamp, transitionBackupPhase]
+  );
 
-  const pushAutoBackup: PushAutoBackup = useCallback((
-    w,
-    l,
-    s,
-    changeType,
-    desc,
-    defs
-  ) => {
-    const opEpoch = resetEpochRef.current;
-    return runSerializedBackupOp(async () => {
-      if (!hasHydratedRef.current) {
-        await ensureHydrated();
-      }
-      if (resetEpochRef.current !== opEpoch) {
-        return { success: false, message: 'Backup cancelled due to account reset.' };
-      }
-      if (!isBackupOperationAdmissible(backupPhaseRef.current, 'create')) {
-        return { success: false, message: 'Backup creation is not allowed in current state.' };
-      }
-      const nextPhase = transitionBackupPhase({ type: 'BACKUP_STARTED', desc });
-      if (nextPhase.status !== 'creating') {
-        return { success: false, message: 'Backup creation transition rejected.' };
-      }
-      return performSaveBackup(w, l, s, changeType, desc, defs, false, opEpoch);
-    });
-  }, [ensureHydrated, performSaveBackup, runSerializedBackupOp, transitionBackupPhase]);
+  const pushAutoBackup: PushAutoBackup = useCallback(
+    (programs, routines, logs, appState, changeType, desc, defs) => {
+      const opEpoch = resetEpochRef.current;
+      return runSerializedBackupOp(async () => {
+        if (!hasHydratedRef.current) {
+          await ensureHydrated();
+        }
+        if (resetEpochRef.current !== opEpoch) {
+          return { success: false, message: 'Backup cancelled due to account reset.' };
+        }
+        if (!isBackupOperationAdmissible(backupPhaseRef.current, 'create')) {
+          return { success: false, message: 'Backup creation is not allowed in current state.' };
+        }
+        const nextPhase = transitionBackupPhase({ type: 'BACKUP_STARTED', desc });
+        if (nextPhase.status !== 'creating') {
+          return { success: false, message: 'Backup creation transition rejected.' };
+        }
+        return performSaveBackup(programs, routines, logs, appState, changeType, desc, defs, false, opEpoch);
+      });
+    },
+    [ensureHydrated, performSaveBackup, runSerializedBackupOp, transitionBackupPhase]
+  );
 
   const getAutoBackups = useCallback((): AutoBackupEntry[] => {
     return backupsCacheRef.current;
   }, [backupsVersion]);
 
-  // Normal UI clear path: clears checkpoint backups only, leaves pending cloud reconciliation untouched,
-  // and returns an explicit result instead of reporting false success.
   const clearAutoBackups = useCallback((): Promise<AutoBackupResult> => {
     return runSerializedBackupOp(async () => {
       if (!isBackupOperationAdmissible(backupPhaseRef.current, 'clear')) {
@@ -370,8 +386,6 @@ export function useFitnessBackups({
       const previousCache = [...backupsCacheRef.current];
       try {
         await clearBackupCheckpointsFromDb();
-
-        // Update cache and legacy storage ONLY after durable IndexedDB clearing succeeds
         backupsCacheRef.current = [];
         hasHydratedRef.current = true;
         initializationPromiseRef.current = Promise.resolve();
@@ -379,23 +393,19 @@ export function useFitnessBackups({
         safeRemoveItem('gl_auto_backups_meta');
 
         transitionBackupPhase({ type: 'CLEAR_SUCCEEDED' });
-        setBackupsVersion(v => v + 1);
+        setBackupsVersion((v) => v + 1);
         return { success: true };
       } catch (err: any) {
-        console.warn("Failed clearing backups from IndexedDB:", err);
+        console.warn('Failed clearing backups from IndexedDB:', err);
         const errorMsg = err?.message || String(err);
         backupsCacheRef.current = previousCache;
         transitionBackupPhase({ type: 'CLEAR_FAILED', error: errorMsg });
-        setBackupsVersion(v => v + 1);
+        setBackupsVersion((v) => v + 1);
         return { success: false, message: errorMsg };
       }
     });
   }, [runSerializedBackupOp, transitionBackupPhase]);
 
-  // Authoritative account-boundary clear path: always enqueues a forced clear, waits for active mutations
-  // and in-flight legacy migrations, invalidates pending hydration via resetEpochRef, clears auto_backups ONLY
-  // (preserving UID-partitioned pending_cloud_sync records across account switches), clears in-memory pending
-  // refs so the next user starts clean, retains previous state on failure, and exposes explicit failure.
   const clearAutoBackupsForAccountReset = useCallback((): Promise<AutoBackupResult> => {
     if (activeForceClearPromiseRef.current) {
       return activeForceClearPromiseRef.current;
@@ -407,15 +417,12 @@ export function useFitnessBackups({
       if (inFlightMigrationRef.current) {
         try {
           await inFlightMigrationRef.current;
-        } catch {
-          // Ignore migration failure; authoritative clear below wipes IndexedDB checkpoints
-        }
+        } catch {}
       }
 
       const nextPhase = transitionBackupPhase({ type: 'FORCE_CLEAR_STARTED' });
       if (nextPhase.status !== 'clearing') {
-        const msg = 'Authoritative backup clear could not enter clearing phase.';
-        return { success: false, message: msg };
+        return { success: false, message: 'Authoritative backup clear could not enter clearing phase.' };
       }
 
       const previousCache = [...backupsCacheRef.current];
@@ -423,7 +430,6 @@ export function useFitnessBackups({
       const previousUnsavedPending = unsavedPendingCloudRestoreRef.current;
       try {
         await clearBackupCheckpointsFromDb();
-
         backupsCacheRef.current = [];
         pendingCloudRestoreRef.current = null;
         unsavedPendingCloudRestoreRef.current = null;
@@ -434,10 +440,10 @@ export function useFitnessBackups({
         safeRemoveItem('gl_auto_backups_meta');
 
         transitionBackupPhase({ type: 'CLEAR_SUCCEEDED' });
-        setBackupsVersion(v => v + 1);
+        setBackupsVersion((v) => v + 1);
         return { success: true };
       } catch (err: any) {
-        console.error("Authoritative account-boundary backup clear failed:", err);
+        console.error('Authoritative account-boundary backup clear failed:', err);
         const errorMsg = err?.message || String(err);
         backupsCacheRef.current = previousCache;
         pendingCloudRestoreRef.current = previousPending;
@@ -446,7 +452,7 @@ export function useFitnessBackups({
         hasHydratedRef.current = false;
         initializationPromiseRef.current = null;
         transitionBackupPhase({ type: 'CLEAR_FAILED', error: errorMsg });
-        setBackupsVersion(v => v + 1);
+        setBackupsVersion((v) => v + 1);
         return { success: false, message: errorMsg };
       } finally {
         activeForceClearPromiseRef.current = null;
@@ -457,379 +463,410 @@ export function useFitnessBackups({
     return clearPromise;
   }, [runSerializedBackupOp, transitionBackupPhase]);
 
-  const executeWriteAheadCloudReconciliation = useCallback(async (
-    opUid: string,
-    opEpoch: number,
-    kind: 'restore' | 'import',
-    restoredSnapshot: FitnessDatabaseSnapshot,
-    sourceTimestamp: string,
-    sourceId: string,
-    successMessage: string
-  ): Promise<RestoreOperationResult> => {
-    const failPhase = (error: string) => {
-      if (kind === 'import') {
-        transitionBackupPhase({ type: 'IMPORT_FAILED', error });
-      } else {
-        transitionBackupPhase({ type: 'RESTORE_FAILED', error });
-      }
-    };
-    const succeedPhase = () => {
-      if (kind === 'import') {
-        transitionBackupPhase({ type: 'IMPORT_SUCCEEDED', count: backupsCacheRef.current.length });
-      } else {
-        transitionBackupPhase({ type: 'RESTORE_SUCCEEDED', count: backupsCacheRef.current.length });
-      }
-    };
-    const actionLabel = kind === 'import' ? 'Imported backup locally' : 'Restored locally';
-    const operationId = `reconcile-${kind}-${opUid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-
-    const canonicalBaselineEnv = readCanonicalSnapshotEnvelope();
-    const baselineSnapshot: FitnessDatabaseSnapshot =
-      canonicalBaselineEnv.status === 'ok'
-        ? {
-            exerciseDefinitions: canonicalBaselineEnv.snapshot.exerciseDefinitions,
-            workouts: canonicalBaselineEnv.snapshot.workouts,
-            logs: canonicalBaselineEnv.snapshot.logs,
-            appState: canonicalBaselineEnv.snapshot.appState
-          }
-        : {
-            exerciseDefinitions: exerciseDefsRef.current,
-            workouts: workoutsRef.current,
-            logs: logsRef.current,
-            appState: appStateRef.current
-          };
-    const baselineFingerprint = computeSnapshotFingerprint(baselineSnapshot);
-
-    // 1. Create pending reconciliation record with status: 'pending' and durable identity/baseline
-    const pendingRecord: PendingCloudReconciliation = {
-      uid: opUid,
-      kind,
-      operationId,
-      baselineFingerprint,
-      snapshot: restoredSnapshot,
-      sourceTimestamp,
-      sourceId,
-      createdAt: Date.now(),
-      status: 'pending'
-    };
-
-    // 2. Persist pending record to IndexedDB BEFORE local commit or cloud writes
-    let durablePendingPersisted = false;
-    let pendingPersistErrorMsg: string | null = null;
-    try {
-      await savePendingCloudReconciliationToDb(pendingRecord);
-      durablePendingPersisted = true;
-    } catch (persistErr: any) {
-      pendingPersistErrorMsg = persistErr?.message || String(persistErr);
-    }
-
-    // 3. Commit restored snapshot locally (keeping pre-operation checkpoint in IndexedDB)
-    try {
-      const commitRes = commitFitnessSnapshot(restoredSnapshot, {
-        reconciliationOperationId: operationId,
-        resetOrigin: false
-      });
-      if (!commitRes || commitRes.success !== true) {
-        throw new Error('Local snapshot commit returned unsuccessful result.');
-      }
-    } catch (localCommitErr: any) {
-      const commitMsg = localCommitErr?.message || String(localCommitErr);
-      let cleanupNote = '';
-      if (durablePendingPersisted) {
-        try {
-          await clearPendingCloudReconciliationFromDb(opUid);
-          pendingCloudRestoreRef.current = null;
-          setPendingCloudSync(null);
-        } catch (cleanupErr: any) {
-          cleanupNote = ` Pending reconciliation cleanup also failed: ${cleanupErr?.message || String(cleanupErr)}.`;
-          pendingCloudRestoreRef.current = pendingRecord;
-          setPendingCloudSync(pendingRecord);
+  const executeWriteAheadCloudReconciliation = useCallback(
+    async (
+      opUid: string,
+      opEpoch: number,
+      kind: 'restore' | 'import',
+      restoredSnapshot: FitnessDatabaseSnapshot,
+      sourceTimestamp: string,
+      sourceId: string,
+      successMessage: string,
+      warnings?: string[],
+      summary?: ImportValidationSummary
+    ): Promise<RestoreOperationResult> => {
+      const failPhase = (error: string) => {
+        if (kind === 'import') {
+          transitionBackupPhase({ type: 'IMPORT_FAILED', error });
+        } else {
+          transitionBackupPhase({ type: 'RESTORE_FAILED', error });
         }
-      }
-      const errMsg = `Failed to commit ${kind === 'import' ? 'imported' : 'restored'} data locally: ${commitMsg}.${cleanupNote}`;
-      failPhase(errMsg);
-      return { success: false, message: errMsg, restoreStatus: 'restore_failed' };
-    }
-
-    // If pending-record write-ahead persistence failed, DO NOT start cloud writes,
-    // DO NOT report fully_synced or durable cloud_sync_pending; expose recovery retry action cleanly.
-    if (!durablePendingPersisted) {
-      reconcileTombstonesWithRestoredSnapshot(restoredSnapshot, opUid);
-      const recoveryFallback: PendingCloudReconciliation = {
-        ...pendingRecord,
-        status: 'failed',
-        lastError: `Durable cloud recovery metadata could not be saved: ${pendingPersistErrorMsg}. Retry cloud sync once IndexedDB is available.`
       };
-      if (mountedRef.current && resetEpochRef.current === opEpoch && userUidRef.current === opUid) {
-        unsavedPendingCloudRestoreRef.current = recoveryFallback;
-        pendingCloudRestoreRef.current = null;
-        setPendingCloudSync(recoveryFallback);
-      }
-      const distinctMsg = `${actionLabel}, but durable cloud recovery metadata could not be saved (${pendingPersistErrorMsg}). Cloud writes were not started; retry reconciliation after storage becomes available.`;
-      if (mountedRef.current) {
-        failPhase(distinctMsg);
-      }
-      return {
-        success: false,
-        restoreStatus: 'restore_failed',
-        message: distinctMsg
+      const succeedPhase = () => {
+        if (kind === 'import') {
+          transitionBackupPhase({ type: 'IMPORT_SUCCEEDED', count: backupsCacheRef.current.length });
+        } else {
+          transitionBackupPhase({ type: 'RESTORE_SUCCEEDED', count: backupsCacheRef.current.length });
+        }
       };
-    }
+      const actionLabel = kind === 'import' ? 'Imported backup locally' : 'Restored locally';
+      const operationId = `reconcile-${kind}-${opUid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
-    // Pending record is now durably stored in IndexedDB before starting cloud writes
-    if (mountedRef.current && resetEpochRef.current === opEpoch && userUidRef.current === opUid) {
-      unsavedPendingCloudRestoreRef.current = null;
-      pendingCloudRestoreRef.current = pendingRecord;
-      setPendingCloudSync(pendingRecord);
-    }
+      const canonicalBaselineEnv = readCanonicalSnapshotEnvelope();
+      const baselineSnapshot: FitnessDatabaseSnapshot =
+        canonicalBaselineEnv.status === 'ok' &&
+        canonicalBaselineEnv.snapshot.programs &&
+        canonicalBaselineEnv.snapshot.routines
+          ? {
+              exerciseDefinitions: canonicalBaselineEnv.snapshot.exerciseDefinitions,
+              programs: canonicalBaselineEnv.snapshot.programs,
+              routines: canonicalBaselineEnv.snapshot.routines,
+              logs: canonicalBaselineEnv.snapshot.logs,
+              appState: canonicalBaselineEnv.snapshot.appState,
+            }
+          : {
+              exerciseDefinitions: exerciseDefsRef.current,
+              programs: programsRef.current,
+              routines: routinesRef.current,
+              logs: logsRef.current,
+              appState: appStateRef.current,
+            };
+      const baselineFingerprint = computeSnapshotFingerprint(baselineSnapshot);
 
-    // 4. Execute cloud writes (full appState replacement so rolled-back weightLog keys are removed)
-    try {
-      await saveAppState(opUid, restoredSnapshot.appState, false);
-      await syncCloudDataWithRestored(
-        opUid,
-        restoredSnapshot.exerciseDefinitions,
-        restoredSnapshot.workouts,
-        restoredSnapshot.logs
-      );
-    } catch (cloudError: any) {
-      console.error(`Cloud synchronization failed during ${kind}:`, cloudError);
-      const cloudMsg = cloudError?.message || String(cloudError);
-      let finalMsg = `${actionLabel}, but cloud synchronization failed: ${cloudMsg}. Local and cloud states currently differ.`;
+      const pendingRecord: PendingCloudReconciliation = {
+        uid: opUid,
+        kind,
+        operationId,
+        baselineFingerprint,
+        snapshot: restoredSnapshot,
+        sourceTimestamp,
+        sourceId,
+        createdAt: Date.now(),
+        status: 'pending',
+      };
 
-      if (mountedRef.current && resetEpochRef.current === opEpoch && userUidRef.current === opUid) {
-        const failedPending: PendingCloudReconciliation = {
+      let durablePendingPersisted = false;
+      let pendingPersistErrorMsg: string | null = null;
+      try {
+        await savePendingCloudReconciliationToDb(pendingRecord);
+        durablePendingPersisted = true;
+      } catch (persistErr: any) {
+        pendingPersistErrorMsg = persistErr?.message || String(persistErr);
+      }
+
+      try {
+        const commitRes = commitFitnessSnapshot(restoredSnapshot, {
+          reconciliationOperationId: operationId,
+          resetOrigin: false,
+        });
+        if (!commitRes || commitRes.success !== true) {
+          throw new Error('Local snapshot commit returned unsuccessful result.');
+        }
+      } catch (localCommitErr: any) {
+        const commitMsg = localCommitErr?.message || String(localCommitErr);
+        let cleanupNote = '';
+        if (durablePendingPersisted) {
+          try {
+            await clearPendingCloudReconciliationFromDb(opUid);
+            pendingCloudRestoreRef.current = null;
+            setPendingCloudSync(null);
+          } catch (cleanupErr: any) {
+            cleanupNote = ` Pending reconciliation cleanup also failed: ${cleanupErr?.message || String(cleanupErr)}.`;
+            pendingCloudRestoreRef.current = pendingRecord;
+            setPendingCloudSync(pendingRecord);
+          }
+        }
+        const errMsg = `Failed to commit ${kind === 'import' ? 'imported' : 'restored'} data locally: ${commitMsg}.${cleanupNote}`;
+        failPhase(errMsg);
+        return { success: false, message: errMsg, restoreStatus: 'restore_failed' };
+      }
+
+      if (!durablePendingPersisted) {
+        reconcileTombstonesWithRestoredSnapshot(restoredSnapshot, opUid);
+        const recoveryFallback: PendingCloudReconciliation = {
           ...pendingRecord,
           status: 'failed',
-          lastError: cloudMsg
+          lastError: `Durable cloud recovery metadata could not be saved: ${pendingPersistErrorMsg}. Retry cloud sync once IndexedDB is available.`,
         };
-        try {
-          await savePendingCloudReconciliationToDb(failedPending);
-          if (mountedRef.current && resetEpochRef.current === opEpoch && userUidRef.current === opUid) {
-            pendingCloudRestoreRef.current = failedPending;
-            setPendingCloudSync(failedPending);
-          }
-        } catch (persistPendingErr: any) {
-          const storageMsg = persistPendingErr?.message || String(persistPendingErr);
-          if (mountedRef.current && resetEpochRef.current === opEpoch && userUidRef.current === opUid) {
-            // Preserve last known durable pending record (status: 'pending') in ref, surface storage error separately
-            pendingCloudRestoreRef.current = pendingRecord;
-            setPendingCloudSync({
-              ...pendingRecord,
-              lastError: `Cloud error: ${cloudMsg}. Storage update error: ${storageMsg}`
-            });
-          }
-          finalMsg = `${actionLabel}, but cloud synchronization failed: ${cloudMsg}. Additionally, saving failure metadata to IndexedDB failed: ${storageMsg}.`;
+        if (mountedRef.current && resetEpochRef.current === opEpoch && userUidRef.current === opUid) {
+          unsavedPendingCloudRestoreRef.current = recoveryFallback;
+          pendingCloudRestoreRef.current = null;
+          setPendingCloudSync(recoveryFallback);
         }
+        const distinctMsg = `${actionLabel}, but durable cloud recovery metadata could not be saved (${pendingPersistErrorMsg}). Cloud writes were not started; retry reconciliation after storage becomes available.`;
         if (mountedRef.current) {
-          failPhase(finalMsg);
+          failPhase(distinctMsg);
         }
-      }
-
-      return {
-        success: false,
-        restoreStatus: 'cloud_sync_pending',
-        message: finalMsg
-      };
-    }
-
-    // Re-check lifecycle, account & epoch after async cloud writes
-    if (!mountedRef.current || resetEpochRef.current !== opEpoch || userUidRef.current !== opUid) {
-      const supersededMsg = `${kind === 'import' ? 'Import' : 'Restore'} completed locally before account change or unmount.`;
-      if (mountedRef.current) {
-        failPhase(supersededMsg);
-      }
-      return {
-        success: false,
-        message: supersededMsg,
-        restoreStatus: 'restore_failed'
-      };
-    }
-
-    // 5. Durably remove the pending record ONLY after cloud writes succeed; never swallow clear errors
-    try {
-      await clearPendingCloudReconciliationFromDb(opUid);
-    } catch (clearErr: any) {
-      const clearMsg = clearErr?.message || String(clearErr);
-      const retainedMsg = `Cloud synchronization completed, but removing pending reconciliation metadata from IndexedDB failed: ${clearMsg}. Retry reconciliation once storage is writable to finalize cleanup.`;
-      const retainedPending: PendingCloudReconciliation = {
-        ...pendingRecord,
-        lastError: retainedMsg
-      };
-      pendingCloudRestoreRef.current = pendingRecord;
-      setPendingCloudSync(retainedPending);
-      failPhase(retainedMsg);
-      return {
-        success: false,
-        restoreStatus: 'cloud_sync_pending',
-        message: retainedMsg
-      };
-    }
-
-    pendingCloudRestoreRef.current = null;
-    unsavedPendingCloudRestoreRef.current = null;
-    setPendingCloudSync(null);
-
-    // Clear old UID tombstones ONLY after durable deletion of pending record succeeds
-    const clearUidRes = clearDeletedIdsTracker(opUid);
-    const clearAnonRes = clearDeletedIdsTracker();
-    if (!clearUidRes.success) {
-      reconcileTombstonesWithRestoredSnapshot(restoredSnapshot, opUid);
-    }
-    if (!clearAnonRes.success) {
-      reconcileTombstonesWithRestoredSnapshot(restoredSnapshot, null);
-    }
-
-    succeedPhase();
-    return {
-      success: true,
-      restoreStatus: 'fully_synced',
-      message: successMessage
-    };
-  }, [exerciseDefsRef, workoutsRef, logsRef, appStateRef, commitFitnessSnapshot, transitionBackupPhase]);
-
-  const restoreAutoBackup = useCallback((timestamp: string): Promise<RestoreOperationResult> => {
-    const opEpoch = resetEpochRef.current;
-    const opUid = user?.uid ?? null;
-
-    return runSerializedBackupOp(async () => {
-      try {
-        if (resetEpochRef.current !== opEpoch) {
-          return {
-            success: false,
-            message: 'Restore cancelled due to account reset.',
-            restoreStatus: 'restore_failed'
-          };
-        }
-        if (!hasHydratedRef.current || backupPhaseRef.current.status === 'loading' || backupPhaseRef.current.status === 'migrating') {
-          return {
-            success: false,
-            message: 'Backup history is still loading. Please wait a moment and try again.',
-            restoreStatus: 'restore_failed'
-          };
-        }
-        if (!isBackupOperationAdmissible(backupPhaseRef.current, 'restore')) {
-          return {
-            success: false,
-            message: 'Restore operation is not allowed in current state.',
-            restoreStatus: 'restore_failed'
-          };
-        }
-
-        const startedPhase = transitionBackupPhase({ type: 'RESTORE_STARTED', timestamp });
-        if (startedPhase.status !== 'restoring') {
-          return {
-            success: false,
-            message: 'Restore transition rejected.',
-            restoreStatus: 'restore_failed'
-          };
-        }
-
-        const backups = backupsCacheRef.current;
-        const match = backups.find(b => b.timestamp === timestamp);
-        if (!match) {
-          const notFoundMsg = 'Could not find backup checkpoint matching timestamp';
-          transitionBackupPhase({ type: 'RESTORE_FAILED', error: notFoundMsg });
-          return { success: false, message: notFoundMsg, restoreStatus: 'restore_failed' };
-        }
-
-        // Canonical validation & sanitization pipeline
-        const validation = validateAndSanitizeFitnessData({
-          schemaVersion: CURRENT_SCHEMA_VERSION,
-          exerciseDefinitions: match.exerciseDefinitions,
-          workouts: match.workouts,
-          logs: match.logs,
-          appState: match.appState
-        });
-
-        if (!validation.success || !validation.data) {
-          const valMsg = validation.message || 'Failed to validate checkpoint structure.';
-          transitionBackupPhase({ type: 'RESTORE_FAILED', error: valMsg });
-          return {
-            success: false,
-            message: valMsg,
-            restoreStatus: 'restore_failed'
-          };
-        }
-
-        // 1. Create and verify durable pre-restore recovery checkpoint BEFORE modifying existing data
-        const preRestoreSave = await performSaveBackup(
-          workoutsRef.current,
-          logsRef.current,
-          appStateRef.current,
-          'manual',
-          'Pre-Restore Savepoint',
-          exerciseDefsRef.current,
-          true,
-          opEpoch
-        );
-
-        if (!preRestoreSave.success) {
-          const abortMsg = `Pre-restore safety checkpoint failed: ${preRestoreSave.message || 'Storage write failed'}. Restore aborted to protect existing data.`;
-          transitionBackupPhase({ type: 'RESTORE_FAILED', error: abortMsg });
-          return {
-            success: false,
-            message: abortMsg,
-            restoreStatus: 'restore_failed'
-          };
-        }
-
-        const { exerciseDefinitions: restoredDefs, workouts: restoredWorkouts, logs: restoredLogs, appState: restoredAppState } = validation.data;
-        const restoredSnapshot: FitnessDatabaseSnapshot = {
-          exerciseDefinitions: restoredDefs,
-          workouts: restoredWorkouts,
-          logs: restoredLogs,
-          appState: restoredAppState
+        return {
+          success: false,
+          restoreStatus: 'restore_failed',
+          message: distinctMsg,
         };
+      }
 
-        const successMessage = `Successfully restored database checkpoint: "${match.desc}"`;
+      if (mountedRef.current && resetEpochRef.current === opEpoch && userUidRef.current === opUid) {
+        unsavedPendingCloudRestoreRef.current = null;
+        pendingCloudRestoreRef.current = pendingRecord;
+        setPendingCloudSync(pendingRecord);
+      }
 
-        if (opUid) {
-          return await executeWriteAheadCloudReconciliation(
-            opUid,
-            opEpoch,
-            'restore',
-            restoredSnapshot,
-            timestamp,
-            timestamp,
-            successMessage
-          );
+      try {
+        await saveAppState(opUid, restoredSnapshot.appState, false);
+        await syncCloudDataWithRestored(
+          opUid,
+          restoredSnapshot.exerciseDefinitions,
+          restoredSnapshot.programs,
+          restoredSnapshot.routines,
+          restoredSnapshot.logs
+        );
+      } catch (cloudError: any) {
+        console.error(`Cloud synchronization failed during ${kind}:`, cloudError);
+        const cloudMsg = cloudError?.message || String(cloudError);
+        let finalMsg = `${actionLabel}, but cloud synchronization failed: ${cloudMsg}. Local and cloud states currently differ.`;
+
+        if (mountedRef.current && resetEpochRef.current === opEpoch && userUidRef.current === opUid) {
+          const failedPending: PendingCloudReconciliation = {
+            ...pendingRecord,
+            status: 'failed',
+            lastError: cloudMsg,
+          };
+          try {
+            await savePendingCloudReconciliationToDb(failedPending);
+            if (mountedRef.current && resetEpochRef.current === opEpoch && userUidRef.current === opUid) {
+              pendingCloudRestoreRef.current = failedPending;
+              setPendingCloudSync(failedPending);
+            }
+          } catch (persistPendingErr: any) {
+            const storageMsg = persistPendingErr?.message || String(persistPendingErr);
+            if (mountedRef.current && resetEpochRef.current === opEpoch && userUidRef.current === opUid) {
+              pendingCloudRestoreRef.current = pendingRecord;
+              setPendingCloudSync({
+                ...pendingRecord,
+                lastError: `Cloud error: ${cloudMsg}. Storage update error: ${storageMsg}`,
+              });
+            }
+            finalMsg = `${actionLabel}, but cloud synchronization failed: ${cloudMsg}. Additionally, saving failure metadata to IndexedDB failed: ${storageMsg}.`;
+          }
+          if (mountedRef.current) {
+            failPhase(finalMsg);
+          }
         }
 
-        // Unauthenticated restore: commit locally and clear anonymous tombstones only
+        return {
+          success: false,
+          restoreStatus: 'cloud_sync_pending',
+          message: finalMsg,
+          warnings,
+          summary,
+        };
+      }
+
+      if (!mountedRef.current || resetEpochRef.current !== opEpoch || userUidRef.current !== opUid) {
+        const supersededMsg = `${kind === 'import' ? 'Import' : 'Restore'} completed locally before account change or unmount.`;
+        if (mountedRef.current) {
+          failPhase(supersededMsg);
+        }
+        return {
+          success: false,
+          message: supersededMsg,
+          restoreStatus: 'restore_failed',
+        };
+      }
+
+      try {
+        await clearPendingCloudReconciliationFromDb(opUid);
+      } catch (clearErr: any) {
+        const clearMsg = clearErr?.message || String(clearErr);
+        const retainedMsg = `Cloud synchronization completed, but removing pending reconciliation metadata from IndexedDB failed: ${clearMsg}. Retry reconciliation once storage is writable to finalize cleanup.`;
+        pendingCloudRestoreRef.current = pendingRecord;
+        setPendingCloudSync({
+          ...pendingRecord,
+          lastError: retainedMsg,
+        });
+        failPhase(retainedMsg);
+        return {
+          success: false,
+          restoreStatus: 'cloud_sync_pending',
+          message: retainedMsg,
+        };
+      }
+
+      pendingCloudRestoreRef.current = null;
+      unsavedPendingCloudRestoreRef.current = null;
+      setPendingCloudSync(null);
+
+      const clearUidRes = clearDeletedIdsTracker(opUid);
+      const clearAnonRes = clearDeletedIdsTracker();
+      if (!clearUidRes.success) {
+        reconcileTombstonesWithRestoredSnapshot(restoredSnapshot, opUid);
+      }
+      if (!clearAnonRes.success) {
+        reconcileTombstonesWithRestoredSnapshot(restoredSnapshot, null);
+      }
+
+      succeedPhase();
+      return {
+        success: true,
+        restoreStatus: 'fully_synced',
+        message: successMessage,
+        warnings,
+        summary,
+      };
+    },
+    [exerciseDefsRef, programsRef, routinesRef, logsRef, appStateRef, commitFitnessSnapshot, transitionBackupPhase]
+  );
+
+  const restoreAutoBackup = useCallback(
+    (timestamp: string): Promise<RestoreOperationResult> => {
+      const opEpoch = resetEpochRef.current;
+      const opUid = user?.uid ?? null;
+
+      return runSerializedBackupOp(async () => {
         try {
-          const commitRes = commitFitnessSnapshot(restoredSnapshot);
-          if (!commitRes || commitRes.success !== true) {
-            throw new Error('Local snapshot commit returned unsuccessful result.');
+          if (resetEpochRef.current !== opEpoch) {
+            return {
+              success: false,
+              message: 'Restore cancelled due to account reset.',
+              restoreStatus: 'restore_failed',
+            };
           }
-        } catch (localCommitErr: any) {
-          const errMsg = `Failed to commit restored data locally: ${localCommitErr?.message || String(localCommitErr)}`;
+          if (!hasHydratedRef.current || backupPhaseRef.current.status === 'loading' || backupPhaseRef.current.status === 'migrating') {
+            return {
+              success: false,
+              message: 'Backup history is still loading. Please wait a moment and try again.',
+              restoreStatus: 'restore_failed',
+            };
+          }
+          if (!isBackupOperationAdmissible(backupPhaseRef.current, 'restore')) {
+            return {
+              success: false,
+              message: 'Restore operation is not allowed in current state.',
+              restoreStatus: 'restore_failed',
+            };
+          }
+
+          const startedPhase = transitionBackupPhase({ type: 'RESTORE_STARTED', timestamp });
+          if (startedPhase.status !== 'restoring') {
+            return {
+              success: false,
+              message: 'Restore transition rejected.',
+              restoreStatus: 'restore_failed',
+            };
+          }
+
+          const backups = backupsCacheRef.current;
+          const match = backups.find((b) => b.timestamp === timestamp);
+          if (!match) {
+            const notFoundMsg = 'Could not find backup checkpoint matching timestamp';
+            transitionBackupPhase({ type: 'RESTORE_FAILED', error: notFoundMsg });
+            return { success: false, message: notFoundMsg, restoreStatus: 'restore_failed' };
+          }
+
+          const isV3Checkpoint = Array.isArray(match.programs) && Array.isArray(match.routines);
+          const validationPayload = isV3Checkpoint
+            ? {
+                schemaVersion: CURRENT_SCHEMA_VERSION,
+                exerciseDefinitions: match.exerciseDefinitions,
+                programs: match.programs,
+                routines: match.routines,
+                logs: match.logs,
+                appState: match.appState,
+              }
+            : {
+                schemaVersion: 2,
+                exerciseDefinitions: match.exerciseDefinitions,
+                workouts: match.workouts ?? [],
+                logs: match.logs,
+                appState: match.appState,
+              };
+
+          const validation = validateAndSanitizeFitnessData(validationPayload);
+          if (!validation.success || !validation.data) {
+            const valMsg = validation.message || 'Failed to validate checkpoint structure.';
+            transitionBackupPhase({ type: 'RESTORE_FAILED', error: valMsg });
+            return {
+              success: false,
+              message: valMsg,
+              restoreStatus: 'restore_failed',
+            };
+          }
+
+          const preRestoreSave = await performSaveBackup(
+            programsRef.current,
+            routinesRef.current,
+            logsRef.current,
+            appStateRef.current,
+            'manual',
+            'Pre-Restore Savepoint',
+            exerciseDefsRef.current,
+            true,
+            opEpoch
+          );
+
+          if (!preRestoreSave.success) {
+            const abortMsg = `Pre-restore safety checkpoint failed: ${preRestoreSave.message || 'Storage write failed'}. Restore aborted to protect existing data.`;
+            transitionBackupPhase({ type: 'RESTORE_FAILED', error: abortMsg });
+            return {
+              success: false,
+              message: abortMsg,
+              restoreStatus: 'restore_failed',
+            };
+          }
+
+          const restoredSnapshot: FitnessDatabaseSnapshot = {
+            exerciseDefinitions: validation.data.exerciseDefinitions,
+            programs: validation.data.programs,
+            routines: validation.data.routines,
+            logs: validation.data.logs,
+            appState: validation.data.appState,
+          };
+
+          const successMessage = `Successfully restored database checkpoint: "${match.desc}"`;
+
+          if (opUid) {
+            return await executeWriteAheadCloudReconciliation(
+              opUid,
+              opEpoch,
+              'restore',
+              restoredSnapshot,
+              timestamp,
+              timestamp,
+              successMessage,
+              validation.data.migrationWarnings,
+              validation.summary
+            );
+          }
+
+          try {
+            const commitRes = commitFitnessSnapshot(restoredSnapshot);
+            if (!commitRes || commitRes.success !== true) {
+              throw new Error('Local snapshot commit returned unsuccessful result.');
+            }
+          } catch (localCommitErr: any) {
+            const errMsg = `Failed to commit restored data locally: ${localCommitErr?.message || String(localCommitErr)}`;
+            transitionBackupPhase({ type: 'RESTORE_FAILED', error: errMsg });
+            return { success: false, message: errMsg, restoreStatus: 'restore_failed' };
+          }
+          const clearRes = clearDeletedIdsTracker();
+          if (!clearRes.success) {
+            reconcileTombstonesWithRestoredSnapshot(restoredSnapshot, null);
+          }
+          transitionBackupPhase({ type: 'RESTORE_SUCCEEDED', count: backupsCacheRef.current.length });
+          return {
+            success: true,
+            restoreStatus: 'restored_locally',
+            message: successMessage,
+            warnings: validation.data.migrationWarnings,
+            summary: validation.summary,
+          };
+        } catch (e: any) {
+          console.error('Failed to restore checkpoint', e);
+          const errMsg = `Failed to restore checkpoint: ${e?.message || String(e)}`;
           transitionBackupPhase({ type: 'RESTORE_FAILED', error: errMsg });
           return { success: false, message: errMsg, restoreStatus: 'restore_failed' };
         }
-        const clearRes = clearDeletedIdsTracker();
-        if (!clearRes.success) {
-          reconcileTombstonesWithRestoredSnapshot(restoredSnapshot, null);
-        }
-        transitionBackupPhase({ type: 'RESTORE_SUCCEEDED', count: backupsCacheRef.current.length });
-        return {
-          success: true,
-          restoreStatus: 'restored_locally',
-          message: successMessage
-        };
-      } catch (e: any) {
-        console.error("Failed to restore checkpoint", e);
-        const errMsg = `Failed to restore checkpoint: ${e?.message || String(e)}`;
-        transitionBackupPhase({ type: 'RESTORE_FAILED', error: errMsg });
-        return { success: false, message: errMsg, restoreStatus: 'restore_failed' };
-      }
-    });
-  }, [user, performSaveBackup, workoutsRef, logsRef, appStateRef, exerciseDefsRef, commitFitnessSnapshot, executeWriteAheadCloudReconciliation, runSerializedBackupOp, transitionBackupPhase]);
+      });
+    },
+    [
+      user,
+      performSaveBackup,
+      programsRef,
+      routinesRef,
+      logsRef,
+      appStateRef,
+      exerciseDefsRef,
+      commitFitnessSnapshot,
+      executeWriteAheadCloudReconciliation,
+      runSerializedBackupOp,
+      transitionBackupPhase,
+    ]
+  );
 
   const createManualBackup = useCallback(async (): Promise<{ success: boolean; message: string }> => {
     try {
       const res = await pushAutoBackup(
-        workoutsRef.current,
+        programsRef.current,
+        routinesRef.current,
         logsRef.current,
         appStateRef.current,
         'manual',
@@ -843,151 +880,296 @@ export function useFitnessBackups({
     } catch (e: any) {
       return { success: false, message: `Savepoint failed: ${e?.message || String(e)}` };
     }
-  }, [pushAutoBackup, workoutsRef, logsRef, appStateRef, exerciseDefsRef]);
+  }, [pushAutoBackup, programsRef, routinesRef, logsRef, appStateRef, exerciseDefsRef]);
 
   const exportBackup = useCallback((): string => {
     const backupObj: FitnessDatabase = {
       schemaVersion: CURRENT_SCHEMA_VERSION,
       exportDate: new Date().toISOString(),
       exerciseDefinitions: exerciseDefsRef.current,
-      workouts: workoutsRef.current,
+      programs: programsRef.current,
+      routines: routinesRef.current,
       logs: logsRef.current,
-      appState: appStateRef.current
+      appState: appStateRef.current,
     };
     return JSON.stringify(backupObj, null, 2);
-  }, [exerciseDefsRef, workoutsRef, logsRef, appStateRef]);
+  }, [exerciseDefsRef, programsRef, routinesRef, logsRef, appStateRef]);
 
-  const importBackup = useCallback((backupJson: string): Promise<RestoreOperationResult> => {
-    const opEpoch = resetEpochRef.current;
-    const opUid = user?.uid ?? null;
+  const exportHistoryCsv = useCallback((): string => {
+    const prefs = appStateRef.current.preferences;
+    const unitSystem = prefs?.unitSystem ?? 'metric';
+    const distanceUnit = prefs?.distanceUnit ?? (unitSystem === 'imperial' ? 'mi' : 'km');
+    const weightUnitLabel = unitSystem === 'imperial' ? 'lb' : 'kg';
+    const programNameMap = new Map<string, string>(
+      programsRef.current.map((p): [string, string] => [p.id, p.name])
+    );
 
-    return runSerializedBackupOp(async () => {
-      try {
-        // Hydration barrier: import waits for hydration before creating its pre-import checkpoint
-        if (!hasHydratedRef.current) {
-          await ensureHydrated();
-        }
-        if (resetEpochRef.current !== opEpoch) {
-          return {
-            success: false,
-            message: 'Import cancelled due to account reset.',
-            restoreStatus: 'restore_failed'
-          };
-        }
-        if (!isBackupOperationAdmissible(backupPhaseRef.current, 'import')) {
-          return {
-            success: false,
-            message: 'Import operation is not allowed in current state.',
-            restoreStatus: 'restore_failed'
-          };
-        }
+    const headers = [
+      'sessionDate',
+      'sessionId',
+      'programId',
+      'programName',
+      'routineId',
+      'routineName',
+      'plannedExerciseName',
+      'performedExerciseName',
+      'exerciseDefinitionId',
+      'routineExerciseId',
+      'setNumber',
+      'setType',
+      'weight',
+      'weightUnit',
+      'reps',
+      'durationSeconds',
+      'distance',
+      'distanceUnit',
+      'rpe',
+      'rir',
+      'completed',
+    ];
 
-        const startedPhase = transitionBackupPhase({ type: 'IMPORT_STARTED' });
-        if (startedPhase.status !== 'importing') {
-          return {
-            success: false,
-            message: 'Import transition rejected.',
-            restoreStatus: 'restore_failed'
-          };
-        }
+    const sortedLogs = (Object.entries(logsRef.current) as [string, SessionLog][]).sort(([, a], [, b]) => {
+      if (a.date !== b.date) return a.date.localeCompare(b.date);
+      return a.id.localeCompare(b.id);
+    });
 
-        let parsed: any;
-        try {
-          parsed = JSON.parse(backupJson);
-        } catch {
-          const parseErr = 'Invalid JSON format. Could not parse file.';
-          transitionBackupPhase({ type: 'IMPORT_FAILED', error: parseErr });
-          return { success: false, message: parseErr, restoreStatus: 'restore_failed' };
-        }
+    const rows: string[] = [headers.join(',')];
 
-        const validation = validateAndSanitizeFitnessData(parsed);
-        if (!validation.success || !validation.data) {
-          const valErr = validation.message || 'Failed to validate backup structure.';
-          transitionBackupPhase({ type: 'IMPORT_FAILED', error: valErr });
-          return {
-            success: false,
-            message: valErr,
-            restoreStatus: 'restore_failed'
-          };
-        }
+    const defNameMap = new Map(exerciseDefsRef.current.map((d) => [d.id, d.name]));
 
-        const { exerciseDefinitions: restoredDefs, workouts: restoredWorkouts, logs: restoredLogs, appState: restoredAppState } = validation.data;
+    for (const [sessionId, log] of sortedLogs) {
+      const programName = log.programId ? programNameMap.get(log.programId) ?? '' : '';
+      const routineName = log.routineSnapshot?.name || 'Routine';
+      const snapshots = log.exerciseSnapshots || {};
+      const setsMap = log.sets || {};
 
-        // Strict safety checkpoint: await persistence of pre-import savepoint BEFORE touching application data
-        const preImportSave = await performSaveBackup(
-          workoutsRef.current,
-          logsRef.current,
-          appStateRef.current,
-          'manual',
-          'Pre-Import Savepoint',
-          exerciseDefsRef.current,
-          true,
-          opEpoch
-        );
+      for (const [routineExerciseId, setList] of Object.entries(setsMap)) {
+        if (!Array.isArray(setList)) continue;
+        const snap = snapshots[routineExerciseId];
+        const performedName = snap?.name || 'Exercise';
+        const plannedName =
+          snap?.isSubstitution && snap.plannedExerciseDefinitionId
+            ? (defNameMap.get(snap.plannedExerciseDefinitionId) || snap.plannedExerciseDefinitionId)
+            : performedName;
+        const performedDefId = snap?.exerciseDefinitionId || '';
 
-        if (!preImportSave.success) {
-          const abortMsg = `Pre-import safety checkpoint failed: ${preImportSave.message || 'Storage write failed'}. Import aborted to prevent data loss.`;
-          transitionBackupPhase({ type: 'IMPORT_FAILED', error: abortMsg });
-          return {
-            success: false,
-            message: abortMsg,
-            restoreStatus: 'restore_failed'
-          };
-        }
+        setList.forEach((setItem, idx) => {
+          const parsedWeightKg = setItem.weight !== '' ? Number(setItem.weight) : NaN;
+          const displayWeight =
+            Number.isFinite(parsedWeightKg) && setItem.weight.trim() !== ''
+              ? roundWeightForDisplay(convertWeightForDisplay(parsedWeightKg, unitSystem), 2)
+              : '';
+          const displayDistance =
+            typeof setItem.distanceMeters === 'number' && Number.isFinite(setItem.distanceMeters)
+              ? Math.round(convertDistanceForDisplay(setItem.distanceMeters, distanceUnit) * 1000) / 1000
+              : '';
 
-        const restoredSnapshot: FitnessDatabaseSnapshot = {
-          exerciseDefinitions: restoredDefs,
-          workouts: restoredWorkouts,
-          logs: restoredLogs,
-          appState: restoredAppState
-        };
-
-        const successMessage = 'Backup imported successfully. Data restored.';
-
-        if (opUid) {
-          const nowTs = Date.now();
-          const sourceTimestamp = new Date(nowTs).toISOString();
-          return await executeWriteAheadCloudReconciliation(
-            opUid,
-            opEpoch,
-            'import',
-            restoredSnapshot,
-            sourceTimestamp,
-            `import:${nowTs}`,
-            successMessage
+          rows.push(
+            [
+              log.date,
+              sessionId,
+              log.programId ?? '',
+              programName,
+              log.routineId,
+              routineName,
+              plannedName,
+              performedName,
+              performedDefId,
+              routineExerciseId,
+              idx + 1,
+              setItem.setType ?? 'working',
+              displayWeight,
+              weightUnitLabel,
+              setItem.reps ?? '',
+              setItem.durationSeconds ?? '',
+              displayDistance,
+              distanceUnit,
+              setItem.rpe ?? '',
+              setItem.rir ?? '',
+              setItem.done ? 'true' : 'false',
+            ]
+              .map(escapeCsvCell)
+              .join(',')
           );
-        }
+        });
+      }
+    }
 
+    return rows.join('\n');
+  }, [programsRef, logsRef, appStateRef]);
+
+  const validateBackupImport = useCallback(
+    (backupJson: string, options?: { importUnitSystem?: UnitSystem }): BackupImportPreviewResult => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(backupJson);
+      } catch {
+        return { success: false, message: 'Invalid JSON format. Could not parse file.' };
+      }
+
+      const validation = validateAndSanitizeFitnessData(parsed, options);
+      if (!validation.success) {
+        return {
+          success: false,
+          message: validation.message || 'Failed to validate backup structure.',
+        };
+      }
+      return {
+        success: true,
+        summary: validation.summary,
+      };
+    },
+    []
+  );
+
+  const importBackup = useCallback(
+    (backupJson: string, options?: { importUnitSystem?: UnitSystem }): Promise<RestoreOperationResult> => {
+      const opEpoch = resetEpochRef.current;
+      const opUid = user?.uid ?? null;
+
+      return runSerializedBackupOp(async () => {
         try {
-          const commitRes = commitFitnessSnapshot(restoredSnapshot);
-          if (!commitRes || commitRes.success !== true) {
-            throw new Error('Local snapshot commit returned unsuccessful result.');
+          if (!hasHydratedRef.current) {
+            await ensureHydrated();
           }
-        } catch (localCommitErr: any) {
-          const errMsg = `Failed to commit imported data locally: ${localCommitErr?.message || String(localCommitErr)}`;
+          if (resetEpochRef.current !== opEpoch) {
+            return {
+              success: false,
+              message: 'Import cancelled due to account reset.',
+              restoreStatus: 'restore_failed',
+            };
+          }
+          if (!isBackupOperationAdmissible(backupPhaseRef.current, 'import')) {
+            return {
+              success: false,
+              message: 'Import operation is not allowed in current state.',
+              restoreStatus: 'restore_failed',
+            };
+          }
+
+          const startedPhase = transitionBackupPhase({ type: 'IMPORT_STARTED' });
+          if (startedPhase.status !== 'importing') {
+            return {
+              success: false,
+              message: 'Import transition rejected.',
+              restoreStatus: 'restore_failed',
+            };
+          }
+
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(backupJson);
+          } catch {
+            const parseErr = 'Invalid JSON format. Could not parse file.';
+            transitionBackupPhase({ type: 'IMPORT_FAILED', error: parseErr });
+            return { success: false, message: parseErr, restoreStatus: 'restore_failed' };
+          }
+
+          const validation = validateAndSanitizeFitnessData(parsed, options);
+          if (!validation.success || !validation.data) {
+            const valErr = validation.message || 'Failed to validate backup structure.';
+            transitionBackupPhase({ type: 'IMPORT_FAILED', error: valErr });
+            return {
+              success: false,
+              message: valErr,
+              restoreStatus: 'restore_failed',
+            };
+          }
+
+          const preImportSave = await performSaveBackup(
+            programsRef.current,
+            routinesRef.current,
+            logsRef.current,
+            appStateRef.current,
+            'manual',
+            'Pre-Import Savepoint',
+            exerciseDefsRef.current,
+            true,
+            opEpoch
+          );
+
+          if (!preImportSave.success) {
+            const abortMsg = `Pre-import safety checkpoint failed: ${preImportSave.message || 'Storage write failed'}. Import aborted to prevent data loss.`;
+            transitionBackupPhase({ type: 'IMPORT_FAILED', error: abortMsg });
+            return {
+              success: false,
+              message: abortMsg,
+              restoreStatus: 'restore_failed',
+            };
+          }
+
+          const restoredSnapshot: FitnessDatabaseSnapshot = {
+            exerciseDefinitions: validation.data.exerciseDefinitions,
+            programs: validation.data.programs,
+            routines: validation.data.routines,
+            logs: validation.data.logs,
+            appState: validation.data.appState,
+          };
+
+          const successMessage = 'Backup imported successfully. Data restored.';
+
+          if (opUid) {
+            const nowTs = Date.now();
+            const sourceTimestamp = new Date(nowTs).toISOString();
+            return await executeWriteAheadCloudReconciliation(
+              opUid,
+              opEpoch,
+              'import',
+              restoredSnapshot,
+              sourceTimestamp,
+              `import:${nowTs}`,
+              successMessage,
+              validation.data.migrationWarnings,
+              validation.summary
+            );
+          }
+
+          try {
+            const commitRes = commitFitnessSnapshot(restoredSnapshot);
+            if (!commitRes || commitRes.success !== true) {
+              throw new Error('Local snapshot commit returned unsuccessful result.');
+            }
+          } catch (localCommitErr: any) {
+            const errMsg = `Failed to commit imported data locally: ${localCommitErr?.message || String(localCommitErr)}`;
+            transitionBackupPhase({ type: 'IMPORT_FAILED', error: errMsg });
+            return { success: false, message: errMsg, restoreStatus: 'restore_failed' };
+          }
+          const clearRes = clearDeletedIdsTracker();
+          if (!clearRes.success) {
+            reconcileTombstonesWithRestoredSnapshot(restoredSnapshot, null);
+          }
+          transitionBackupPhase({ type: 'IMPORT_SUCCEEDED', count: backupsCacheRef.current.length });
+          return {
+            success: true,
+            restoreStatus: 'restored_locally',
+            message: successMessage,
+            warnings: validation.data.migrationWarnings,
+            summary: validation.summary,
+          };
+        } catch (e: any) {
+          console.error('Import backup error', e);
+          const errMsg = `Failed to import backup: ${e?.message || String(e)}`;
           transitionBackupPhase({ type: 'IMPORT_FAILED', error: errMsg });
           return { success: false, message: errMsg, restoreStatus: 'restore_failed' };
         }
-        const clearRes = clearDeletedIdsTracker();
-        if (!clearRes.success) {
-          reconcileTombstonesWithRestoredSnapshot(restoredSnapshot, null);
-        }
-        transitionBackupPhase({ type: 'IMPORT_SUCCEEDED', count: backupsCacheRef.current.length });
-        return {
-          success: true,
-          restoreStatus: 'restored_locally',
-          message: successMessage
-        };
-      } catch (e: any) {
-        console.error("Import backup error", e);
-        const errMsg = `Failed to import backup: ${e?.message || String(e)}`;
-        transitionBackupPhase({ type: 'IMPORT_FAILED', error: errMsg });
-        return { success: false, message: errMsg, restoreStatus: 'restore_failed' };
-      }
-    });
-  }, [user, ensureHydrated, performSaveBackup, exerciseDefsRef, workoutsRef, logsRef, appStateRef, commitFitnessSnapshot, executeWriteAheadCloudReconciliation, runSerializedBackupOp, transitionBackupPhase]);
+      });
+    },
+    [
+      user,
+      ensureHydrated,
+      performSaveBackup,
+      exerciseDefsRef,
+      programsRef,
+      routinesRef,
+      logsRef,
+      appStateRef,
+      commitFitnessSnapshot,
+      executeWriteAheadCloudReconciliation,
+      runSerializedBackupOp,
+      transitionBackupPhase,
+    ]
+  );
 
-  // Real serialized retry and reconciliation path for cloud-pending restore/import
   const retryPendingCloudSync = useCallback((): Promise<RestoreOperationResult> => {
     const activeUid = user?.uid ?? null;
     const opEpoch = resetEpochRef.current;
@@ -997,21 +1179,19 @@ export function useFitnessBackups({
         return {
           success: false,
           message: 'Cannot reconcile cloud restore: no authenticated account is active.',
-          restoreStatus: 'cloud_sync_pending'
+          restoreStatus: 'cloud_sync_pending',
         };
       }
 
-      // Always verify authoritative IndexedDB pending record state; NEVER interpret DB read failure as empty queue
       let dbPending: PendingCloudReconciliation | null;
       try {
         dbPending = await getPendingCloudReconciliationFromDb(activeUid);
       } catch (readErr: any) {
         const readMsg = `Storage read error while checking pending cloud reconciliation: ${readErr?.message || String(readErr)}`;
-        // Preserve any previously loaded pending record and tombstones untouched
         return {
           success: false,
           message: readMsg,
-          restoreStatus: 'cloud_sync_pending'
+          restoreStatus: 'cloud_sync_pending',
         };
       }
 
@@ -1019,7 +1199,7 @@ export function useFitnessBackups({
         return {
           success: false,
           message: 'Cannot reconcile cloud restore: stored pending record belongs to a different account.',
-          restoreStatus: 'cloud_sync_pending'
+          restoreStatus: 'cloud_sync_pending',
         };
       }
 
@@ -1040,7 +1220,7 @@ export function useFitnessBackups({
         return {
           success: true,
           message: 'No pending cloud restore reconciliation required.',
-          restoreStatus: 'fully_synced'
+          restoreStatus: 'fully_synced',
         };
       }
 
@@ -1048,7 +1228,7 @@ export function useFitnessBackups({
         return {
           success: false,
           message: 'Cannot reconcile cloud restore: active user does not match original account.',
-          restoreStatus: 'cloud_sync_pending'
+          restoreStatus: 'cloud_sync_pending',
         };
       }
 
@@ -1057,13 +1237,14 @@ export function useFitnessBackups({
         return {
           success: false,
           message: 'Backup manager is busy; please retry cloud reconciliation in a moment.',
-          restoreStatus: 'cloud_sync_pending'
+          restoreStatus: 'cloud_sync_pending',
         };
       }
 
-      const started = pending.kind === 'import'
-        ? transitionBackupPhase({ type: 'IMPORT_STARTED' })
-        : transitionBackupPhase({ type: 'RESTORE_STARTED', timestamp: pending.sourceTimestamp });
+      const started =
+        pending.kind === 'import'
+          ? transitionBackupPhase({ type: 'IMPORT_STARTED' })
+          : transitionBackupPhase({ type: 'RESTORE_STARTED', timestamp: pending.sourceTimestamp });
 
       if (
         (pending.kind === 'import' && started.status !== 'importing') ||
@@ -1072,7 +1253,7 @@ export function useFitnessBackups({
         return {
           success: false,
           message: 'Cloud reconciliation transition rejected.',
-          restoreStatus: 'cloud_sync_pending'
+          restoreStatus: 'cloud_sync_pending',
         };
       }
 
@@ -1084,7 +1265,6 @@ export function useFitnessBackups({
         }
       };
 
-      // Idempotent local-recovery step before starting cloud writes
       const canonicalEnv = readCanonicalSnapshotEnvelope();
       const pendingOpId = pending.operationId;
       let needsLocalCommit = false;
@@ -1097,7 +1277,7 @@ export function useFitnessBackups({
         const conflictRecord: PendingCloudReconciliation = {
           ...pending,
           status: 'failed',
-          lastError: corruptMsg
+          lastError: corruptMsg,
         };
         try {
           await savePendingCloudReconciliationToDb(conflictRecord);
@@ -1111,7 +1291,7 @@ export function useFitnessBackups({
         return {
           success: false,
           message: corruptMsg,
-          restoreStatus: 'cloud_sync_pending'
+          restoreStatus: 'cloud_sync_pending',
         };
       }
 
@@ -1122,19 +1302,22 @@ export function useFitnessBackups({
           } else {
             const currentFingerprint = computeSnapshotFingerprint({
               exerciseDefinitions: canonicalEnv.snapshot.exerciseDefinitions,
-              workouts: canonicalEnv.snapshot.workouts,
+              programs: canonicalEnv.snapshot.programs ?? [],
+              routines: canonicalEnv.snapshot.routines ?? [],
               logs: canonicalEnv.snapshot.logs,
-              appState: canonicalEnv.snapshot.appState
+              appState: canonicalEnv.snapshot.appState,
             });
-            const matchesBaseline = Boolean(pending.baselineFingerprint) && currentFingerprint === pending.baselineFingerprint;
+            const matchesBaseline =
+              Boolean(pending.baselineFingerprint) && currentFingerprint === pending.baselineFingerprint;
             if (canonicalEnv.resetOrigin || matchesBaseline) {
               needsLocalCommit = true;
             } else {
-              const conflictMsg = 'Local data changed after restore/import started. Newer local changes were preserved; resolve conflict before retrying cloud reconciliation.';
+              const conflictMsg =
+                'Local data changed after restore/import started. Newer local changes were preserved; resolve conflict before retrying cloud reconciliation.';
               const conflictRecord: PendingCloudReconciliation = {
                 ...pending,
                 status: 'failed',
-                lastError: conflictMsg
+                lastError: conflictMsg,
               };
               try {
                 await savePendingCloudReconciliationToDb(conflictRecord);
@@ -1148,17 +1331,17 @@ export function useFitnessBackups({
               return {
                 success: false,
                 message: conflictMsg,
-                restoreStatus: 'cloud_sync_pending'
+                restoreStatus: 'cloud_sync_pending',
               };
             }
           }
         } else {
-          // Canonical envelope missing (e.g. unit test with mocked commitFitnessSnapshot or clean storage)
           const inMemFingerprint = computeSnapshotFingerprint({
             exerciseDefinitions: exerciseDefsRef.current,
-            workouts: workoutsRef.current,
+            programs: programsRef.current,
+            routines: routinesRef.current,
             logs: logsRef.current,
-            appState: appStateRef.current
+            appState: appStateRef.current,
           });
           const pendingFingerprint = computeSnapshotFingerprint(pending.snapshot);
           if (inMemFingerprint === pendingFingerprint) {
@@ -1166,11 +1349,12 @@ export function useFitnessBackups({
           } else if (!pending.baselineFingerprint || inMemFingerprint === pending.baselineFingerprint) {
             needsLocalCommit = true;
           } else {
-            const conflictMsg = 'Local data changed after restore/import started. Newer local changes were preserved; resolve conflict before retrying cloud reconciliation.';
+            const conflictMsg =
+              'Local data changed after restore/import started. Newer local changes were preserved; resolve conflict before retrying cloud reconciliation.';
             const conflictRecord: PendingCloudReconciliation = {
               ...pending,
               status: 'failed',
-              lastError: conflictMsg
+              lastError: conflictMsg,
             };
             try {
               await savePendingCloudReconciliationToDb(conflictRecord);
@@ -1184,12 +1368,11 @@ export function useFitnessBackups({
             return {
               success: false,
               message: conflictMsg,
-              restoreStatus: 'cloud_sync_pending'
+              restoreStatus: 'cloud_sync_pending',
             };
           }
         }
       } else if (canonicalEnv.status === 'ok' && canonicalEnv.resetOrigin) {
-        // Legacy pending record without operationId after an account switch reset (A -> B -> A)
         needsLocalCommit = true;
       }
 
@@ -1197,7 +1380,7 @@ export function useFitnessBackups({
         try {
           const commitRes = commitFitnessSnapshot(pending.snapshot, {
             reconciliationOperationId: pendingOpId ?? `reconcile-${pending.kind}-${activeUid}-${pending.createdAt}`,
-            resetOrigin: false
+            resetOrigin: false,
           });
           if (!commitRes || commitRes.success !== true) {
             throw new Error('Local snapshot commit returned unsuccessful result.');
@@ -1207,7 +1390,7 @@ export function useFitnessBackups({
           const failedRecord: PendingCloudReconciliation = {
             ...pending,
             status: 'failed',
-            lastError: localErrMsg
+            lastError: localErrMsg,
           };
           try {
             await savePendingCloudReconciliationToDb(failedRecord);
@@ -1221,7 +1404,7 @@ export function useFitnessBackups({
           return {
             success: false,
             message: localErrMsg,
-            restoreStatus: 'cloud_sync_pending'
+            restoreStatus: 'cloud_sync_pending',
           };
         }
       }
@@ -1235,19 +1418,18 @@ export function useFitnessBackups({
         setPendingCloudSync(retryingRecord);
       } catch (saveRetryErr: any) {
         const storageMsg = `Storage write error updating pending reconciliation status: ${saveRetryErr?.message || String(saveRetryErr)}`;
-        // Keep last known durable pending record intact
         if (durableBaseline) {
           pendingCloudRestoreRef.current = durableBaseline;
           setPendingCloudSync({
             ...durableBaseline,
-            lastError: storageMsg
+            lastError: storageMsg,
           });
         }
         failRetryPhase(storageMsg);
         return {
           success: false,
           message: storageMsg,
-          restoreStatus: 'cloud_sync_pending'
+          restoreStatus: 'cloud_sync_pending',
         };
       }
 
@@ -1256,11 +1438,12 @@ export function useFitnessBackups({
         await syncCloudDataWithRestored(
           activeUid,
           pending.snapshot.exerciseDefinitions,
-          pending.snapshot.workouts,
+          pending.snapshot.programs,
+          pending.snapshot.routines,
           pending.snapshot.logs
         );
       } catch (err: any) {
-        console.error("Retry cloud sync failed:", err);
+        console.error('Retry cloud sync failed:', err);
         const cloudErrMsg = `Retry failed: ${err?.message || String(err)}`;
         let combinedMsg = cloudErrMsg;
 
@@ -1268,7 +1451,7 @@ export function useFitnessBackups({
           const failedRecord: PendingCloudReconciliation = {
             ...pending,
             status: 'failed',
-            lastError: cloudErrMsg
+            lastError: cloudErrMsg,
           };
           try {
             await savePendingCloudReconciliationToDb(failedRecord);
@@ -1279,11 +1462,10 @@ export function useFitnessBackups({
           } catch (persistErr: any) {
             const storageErrMsg = persistErr?.message || String(persistErr);
             if (mountedRef.current && resetEpochRef.current === opEpoch && userUidRef.current === activeUid) {
-              // Keep last known durable retryingRecord intact and report storage error separately
               pendingCloudRestoreRef.current = retryingRecord;
               setPendingCloudSync({
                 ...retryingRecord,
-                lastError: `${cloudErrMsg}; storage status update error: ${storageErrMsg}`
+                lastError: `${cloudErrMsg}; storage status update error: ${storageErrMsg}`,
               });
             }
             combinedMsg = `${cloudErrMsg} (Additionally, failed to persist retry error state to IndexedDB: ${storageErrMsg})`;
@@ -1295,11 +1477,10 @@ export function useFitnessBackups({
         return {
           success: false,
           message: combinedMsg,
-          restoreStatus: 'cloud_sync_pending'
+          restoreStatus: 'cloud_sync_pending',
         };
       }
 
-      // Re-check lifecycle, account & epoch after async cloud writes
       if (!mountedRef.current || resetEpochRef.current !== opEpoch || userUidRef.current !== activeUid) {
         const msg = 'Cloud reconciliation superseded by account change or unmount.';
         if (mountedRef.current) {
@@ -1308,26 +1489,24 @@ export function useFitnessBackups({
         return {
           success: false,
           message: msg,
-          restoreStatus: 'restore_failed'
+          restoreStatus: 'restore_failed',
         };
       }
 
-      // Durably delete pending record ONLY after cloud reconciliation succeeds
       try {
         await clearPendingCloudReconciliationFromDb(activeUid);
       } catch (clearErr: any) {
         const storageDeleteMsg = `Cloud reconciliation writes succeeded, but removing the pending record from IndexedDB failed: ${clearErr?.message || String(clearErr)}. Retry once storage is writable to finish cleanup.`;
-        // Do NOT clear in-memory pending state or UID tombstones when delete fails
         pendingCloudRestoreRef.current = retryingRecord;
         setPendingCloudSync({
           ...retryingRecord,
-          lastError: storageDeleteMsg
+          lastError: storageDeleteMsg,
         });
         failRetryPhase(storageDeleteMsg);
         return {
           success: false,
           message: storageDeleteMsg,
-          restoreStatus: 'cloud_sync_pending'
+          restoreStatus: 'cloud_sync_pending',
         };
       }
 
@@ -1335,7 +1514,6 @@ export function useFitnessBackups({
       unsavedPendingCloudRestoreRef.current = null;
       setPendingCloudSync(null);
 
-      // Clear corresponding UID tombstone tracker ONLY after durable pending record deletion succeeds
       const clearUidRes = clearDeletedIdsTracker(activeUid);
       const clearAnonRes = clearDeletedIdsTracker();
       if (!clearUidRes.success) {
@@ -1354,10 +1532,10 @@ export function useFitnessBackups({
       return {
         success: true,
         message: 'Cloud reconciliation completed successfully.',
-        restoreStatus: 'fully_synced'
+        restoreStatus: 'fully_synced',
       };
     });
-  }, [user, exerciseDefsRef, workoutsRef, logsRef, appStateRef, commitFitnessSnapshot, runSerializedBackupOp, transitionBackupPhase]);
+  }, [user, exerciseDefsRef, programsRef, routinesRef, logsRef, appStateRef, commitFitnessSnapshot, runSerializedBackupOp, transitionBackupPhase]);
 
   const hasPendingReconciliationForUid = useCallback((uid: string): boolean => {
     return (
@@ -1368,36 +1546,43 @@ export function useFitnessBackups({
 
   const isBackupsLoading = backupPhase.status === 'loading' || backupPhase.status === 'migrating';
 
-  return useMemo(() => ({
-    pushAutoBackup,
-    getAutoBackups,
-    clearAutoBackups,
-    clearAutoBackupsForAccountReset,
-    restoreAutoBackup,
-    createManualBackup,
-    exportBackup,
-    importBackup,
-    retryPendingCloudSync,
-    hasPendingReconciliationForUid,
-    isBackupsLoading,
-    backupPhase,
-    backupPhaseRef,
-    pendingCloudSync,
-    hasPendingCloudSync: pendingCloudSync !== null,
-    pendingCloudSyncError: pendingCloudSync?.lastError ?? null
-  }), [
-    pushAutoBackup,
-    getAutoBackups,
-    clearAutoBackups,
-    clearAutoBackupsForAccountReset,
-    restoreAutoBackup,
-    createManualBackup,
-    exportBackup,
-    importBackup,
-    retryPendingCloudSync,
-    hasPendingReconciliationForUid,
-    isBackupsLoading,
-    backupPhase,
-    pendingCloudSync
-  ]);
+  return useMemo(
+    () => ({
+      pushAutoBackup,
+      getAutoBackups,
+      clearAutoBackups,
+      clearAutoBackupsForAccountReset,
+      restoreAutoBackup,
+      createManualBackup,
+      exportBackup,
+      exportHistoryCsv,
+      validateBackupImport,
+      importBackup,
+      retryPendingCloudSync,
+      hasPendingReconciliationForUid,
+      isBackupsLoading,
+      backupPhase,
+      backupPhaseRef,
+      pendingCloudSync,
+      hasPendingCloudSync: pendingCloudSync !== null,
+      pendingCloudSyncError: pendingCloudSync?.lastError ?? null,
+    }),
+    [
+      pushAutoBackup,
+      getAutoBackups,
+      clearAutoBackups,
+      clearAutoBackupsForAccountReset,
+      restoreAutoBackup,
+      createManualBackup,
+      exportBackup,
+      exportHistoryCsv,
+      validateBackupImport,
+      importBackup,
+      retryPendingCloudSync,
+      hasPendingReconciliationForUid,
+      isBackupsLoading,
+      backupPhase,
+      pendingCloudSync,
+    ]
+  );
 }

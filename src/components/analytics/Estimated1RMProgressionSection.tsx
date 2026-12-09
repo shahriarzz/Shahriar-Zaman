@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -9,7 +9,9 @@ import {
   Tooltip
 } from 'recharts';
 import { TrendingUp, ChevronDown, ChevronUp } from 'lucide-react';
+import { UnitSystem } from '../../types/fitness';
 import { ExerciseProgressionComparisonItem } from '../../utils/trainingIntelligence';
+import { convertWeightForDisplay, formatWeight, getWeightUnitLabel } from '../../utils/unitConversion';
 import { TimeRange } from '../../hooks/useAnalyticsData';
 import { haptics } from '../../utils/haptics';
 import { cn } from '../../lib/utils';
@@ -43,6 +45,7 @@ export interface E1RMTrendPoint {
 
 export interface Estimated1RMProgressionSectionProps {
   timeRange: TimeRange;
+  unitSystem?: UnitSystem;
   liftSelectorOptions: Array<{ id: string; name: string }>;
   active1RMExerciseId: string | null;
   active1RMExerciseName: string;
@@ -53,6 +56,7 @@ export interface Estimated1RMProgressionSectionProps {
 
 export const Estimated1RMProgressionSection: React.FC<Estimated1RMProgressionSectionProps> = ({
   timeRange,
+  unitSystem = 'metric' as UnitSystem,
   liftSelectorOptions,
   active1RMExerciseId,
   active1RMExerciseName,
@@ -62,6 +66,16 @@ export const Estimated1RMProgressionSection: React.FC<Estimated1RMProgressionSec
 }) => {
   const [showPriorComparisons, setShowPriorComparisons] = useState<boolean>(false);
   const [showAllPriorComparisons, setShowAllPriorComparisons] = useState<boolean>(false);
+  const unitLabel = getWeightUnitLabel(unitSystem);
+
+  const chartTrend = useMemo(
+    () =>
+      active1RMTrend.map((pt) => ({
+        ...pt,
+        displayE1RM: Math.round(convertWeightForDisplay(pt.epley1RM, unitSystem) * 10) / 10
+      })),
+    [active1RMTrend, unitSystem]
+  );
 
   const visibleComparisons = showAllPriorComparisons
     ? exerciseProgressions
@@ -103,14 +117,14 @@ export const Estimated1RMProgressionSection: React.FC<Estimated1RMProgressionSec
       }
     >
       <Stack spacing="lg">
-        {active1RMTrend.length > 0 ? (
+        {chartTrend.length > 0 ? (
           <div
             className="h-64 sm:h-72 w-full"
             role="img"
-            aria-label={`Estimated 1RM progression chart for ${active1RMExerciseName} across ${active1RMTrend.length} sessions`}
+            aria-label={`Estimated 1RM progression chart for ${active1RMExerciseName} across ${chartTrend.length} sessions`}
           >
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={active1RMTrend} margin={{ top: 12, right: 16, left: -4, bottom: 8 }}>
+              <AreaChart data={chartTrend} margin={{ top: 12, right: 16, left: -4, bottom: 8 }}>
                 <CartesianGrid {...CHART_GRID_PROPS} vertical={false} />
                 <XAxis
                   dataKey="displayDate"
@@ -122,7 +136,7 @@ export const Estimated1RMProgressionSection: React.FC<Estimated1RMProgressionSec
                 <YAxis
                   {...CHART_AXIS_PROPS}
                   width={48}
-                  tickFormatter={(v) => `${Math.round(v)}kg`}
+                  tickFormatter={(v) => `${Math.round(v)}${unitLabel}`}
                   domain={['dataMin - 5', 'dataMax + 5']}
                 />
                 <Tooltip
@@ -136,7 +150,7 @@ export const Estimated1RMProgressionSection: React.FC<Estimated1RMProgressionSec
                         <ChartTooltip>
                           <p className="text-zinc-400 font-bold">{data.date}</p>
                           <p className="text-indigo-400 font-black text-sm tabular-nums">
-                            Est. 1RM (e1RM): {data.epley1RM} kg
+                            Est. 1RM (e1RM): {data.displayE1RM} {unitLabel}
                           </p>
                           <p className={cn(TYPOGRAPHY.caption)}>Best Set: {data.setDetail}</p>
                         </ChartTooltip>
@@ -148,7 +162,7 @@ export const Estimated1RMProgressionSection: React.FC<Estimated1RMProgressionSec
                 <Area
                   isAnimationActive={false}
                   type="monotone"
-                  dataKey="epley1RM"
+                  dataKey="displayE1RM"
                   stroke={CHART_THEME.indigo}
                   strokeWidth={2.5}
                   fill={CHART_THEME.indigo}
@@ -207,7 +221,7 @@ export const Estimated1RMProgressionSection: React.FC<Estimated1RMProgressionSec
                       <div className="min-w-0">
                         <p className="text-xs font-bold text-zinc-200 truncate">{item.exerciseName}</p>
                         <p className={cn(TYPOGRAPHY.helperText, "tabular-nums")}>
-                          e1RM: {item.previousBestE1RM}kg → {item.currentBestE1RM}kg ({item.previousSamples}+{item.currentSamples} sessions)
+                          e1RM: {formatWeight(item.previousBestE1RM, unitSystem, { includeUnit: true })} → {formatWeight(item.currentBestE1RM, unitSystem, { includeUnit: true })} ({item.previousSamples}+{item.currentSamples} sessions)
                         </p>
                       </div>
                       <Badge

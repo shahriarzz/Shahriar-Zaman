@@ -76,7 +76,8 @@ export function computeSnapshotFingerprint(snapshot: FitnessDatabaseSnapshot): s
   writeCanonicalJson(
     {
       exerciseDefinitions: snapshot.exerciseDefinitions,
-      workouts: snapshot.workouts,
+      programs: snapshot.programs,
+      routines: snapshot.routines,
       logs: snapshot.logs,
       appState: snapshot.appState
     },

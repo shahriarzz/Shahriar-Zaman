@@ -1,15 +1,27 @@
 import {
+  EquipmentCategory,
   ExerciseDefinition,
+  ExerciseLaterality,
   ExerciseLoadMode,
+  ExerciseTrackingMode,
+  LegacyWorkoutExercise,
   MovementPattern,
+  MuscleGroup,
+  ResolvedRoutineExercise,
+  Routine,
+  RoutineExercise,
   SetLog,
-  Workout,
-  WorkoutExercise,
-  Exercise
 } from '../types/fitness';
 import { INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
 import { generateId } from './generateId';
-import { parseStrictWeight } from './fitnessCalculations';
+import {
+  normalizeLegacyEquipmentToCategories,
+  parseStrictWeight,
+  sanitizeExerciseDefinition,
+  sanitizeWorkoutSetCount,
+} from './fitnessCalculations';
+import { MUSCLE_GROUP_LABELS } from './muscleIntelligence';
+import { DEFAULT_REST_SECONDS, parseDurationToSeconds } from './unitConversion';
 
 const STANDARD_MUSCLE_CATEGORIES = [
   'Chest',
@@ -37,10 +49,70 @@ export const EXERCISE_LOAD_MODES: readonly ExerciseLoadMode[] = [
 ] as const;
 
 export const EXERCISE_LOAD_MODE_LABELS: Record<ExerciseLoadMode, string> = {
-  external: 'External Load (kg)',
+  external: 'External Load',
   bodyweight: 'Bodyweight Only',
   added_load: 'Bodyweight + Added Load',
   assistance: 'Assisted / Counterweight'
+};
+
+export const EXERCISE_TRACKING_MODES: readonly ExerciseTrackingMode[] = [
+  'weight_reps',
+  'reps_only',
+  'duration',
+  'distance',
+] as const;
+
+export const EXERCISE_TRACKING_MODE_LABELS: Record<ExerciseTrackingMode, string> = {
+  weight_reps: 'Weight & Reps',
+  reps_only: 'Reps Only',
+  duration: 'Duration (sec)',
+  distance: 'Distance',
+};
+
+export const EXERCISE_LATERALITY_OPTIONS: readonly ExerciseLaterality[] = [
+  'bilateral',
+  'unilateral',
+  'alternating',
+  'not_applicable',
+] as const;
+
+export const EXERCISE_LATERALITY_LABELS: Record<ExerciseLaterality, string> = {
+  bilateral: 'Bilateral',
+  unilateral: 'Unilateral',
+  alternating: 'Alternating',
+  not_applicable: 'Not Applicable',
+};
+
+export const EQUIPMENT_CATEGORIES: readonly EquipmentCategory[] = [
+  'barbell',
+  'dumbbell',
+  'cable',
+  'machine',
+  'kettlebell',
+  'bodyweight',
+  'band',
+  'smith_machine',
+  'trap_bar',
+  'ez_bar',
+  'plate',
+  'cardio_machine',
+  'other',
+] as const;
+
+export const EQUIPMENT_CATEGORY_LABELS: Record<EquipmentCategory, string> = {
+  barbell: 'Barbell',
+  dumbbell: 'Dumbbell',
+  cable: 'Cable',
+  machine: 'Machine',
+  kettlebell: 'Kettlebell',
+  bodyweight: 'Bodyweight',
+  band: 'Resistance Band',
+  smith_machine: 'Smith Machine',
+  trap_bar: 'Trap Bar',
+  ez_bar: 'EZ-Bar',
+  plate: 'Plate',
+  cardio_machine: 'Cardio Machine',
+  other: 'Other',
 };
 
 export const MOVEMENT_PATTERNS: readonly MovementPattern[] = [
@@ -74,6 +146,8 @@ export const MOVEMENT_PATTERN_LABELS: Record<MovementPatternCategory, string> = 
 
 const VALID_LOAD_MODE_SET = new Set<string>(EXERCISE_LOAD_MODES);
 const VALID_MOVEMENT_PATTERN_SET = new Set<string>(MOVEMENT_PATTERNS);
+const VALID_TRACKING_MODE_SET = new Set<string>(EXERCISE_TRACKING_MODES);
+const VALID_EQUIPMENT_SET = new Set<string>(EQUIPMENT_CATEGORIES);
 
 export function isValidExerciseLoadMode(val: unknown): val is ExerciseLoadMode {
   return typeof val === 'string' && VALID_LOAD_MODE_SET.has(val.trim());
@@ -81,6 +155,30 @@ export function isValidExerciseLoadMode(val: unknown): val is ExerciseLoadMode {
 
 export function isValidMovementPattern(val: unknown): val is MovementPattern {
   return typeof val === 'string' && VALID_MOVEMENT_PATTERN_SET.has(val.trim());
+}
+
+export function isValidTrackingMode(val: unknown): val is ExerciseTrackingMode {
+  return typeof val === 'string' && VALID_TRACKING_MODE_SET.has(val.trim());
+}
+
+export function isValidEquipmentCategory(val: unknown): val is EquipmentCategory {
+  return typeof val === 'string' && VALID_EQUIPMENT_SET.has(val.trim());
+}
+
+export function formatEquipmentSummary(
+  equipment: readonly EquipmentCategory[] | string | undefined | null,
+  customEquipment?: string
+): string {
+  if (typeof equipment === 'string') {
+    return equipment.trim();
+  }
+  const labels = (Array.isArray(equipment) ? equipment : [])
+    .filter((eq) => eq !== 'other' || !customEquipment)
+    .map((eq) => EQUIPMENT_CATEGORY_LABELS[eq] ?? eq);
+  if (customEquipment && customEquipment.trim()) {
+    labels.push(customEquipment.trim());
+  }
+  return labels.join(', ');
 }
 
 export type ExerciseLoadCapability = 'weighted' | 'bodyweight_assisted';
@@ -128,10 +226,10 @@ function hasCompletedPositiveWeight(
 /**
  * Canonical exercise load-mode classifier.
  * Honors explicit ExerciseDefinition.loadMode when set, and preserves conservative legacy fallback
- * when loadMode is undefined (never reclassifies unclassified weighted lifts as bodyweight).
+ * when loadMode is undefined.
  */
 export function classifyExerciseCapability(
-  meta: Pick<ResolvedExerciseMeta, 'name' | 'equipment' | 'tags'> & { loadMode?: ExerciseLoadMode },
+  meta: { name?: string; equipment?: EquipmentCategory[] | string; customEquipment?: string; tags?: string[]; loadMode?: ExerciseLoadMode },
   entry?: { sessions: ExerciseSessionLikeForCapability[] } | null,
   todayStr?: string
 ): ExerciseLoadClassification {
@@ -167,7 +265,6 @@ export function classifyExerciseCapability(
         isExplicitMode: true
       };
     }
-    // added_load: meaningful added load still requires completed non-future added weight > 0 when entry supplied
     return {
       loadMode: 'added_load',
       capability: 'bodyweight_assisted',
@@ -179,25 +276,25 @@ export function classifyExerciseCapability(
   }
 
   const name = meta.name || '';
-  const equipment = meta.equipment || '';
+  const equipmentStr = formatEquipmentSummary(meta.equipment, meta.customEquipment);
   const tags = meta.tags || [];
 
   const isAssisted =
     ASSISTED_RE.test(name) ||
-    ASSISTED_RE.test(equipment) ||
+    ASSISTED_RE.test(equipmentStr) ||
     tags.some((t) => ASSISTED_RE.test(t));
 
   let isBodyweight = false;
   if (isAssisted) {
     isBodyweight = false;
   } else if (
-    BODYWEIGHT_EQUIPMENT_RE.test(equipment) ||
+    BODYWEIGHT_EQUIPMENT_RE.test(equipmentStr) ||
     tags.some((t) => /^(bodyweight|calisthenics)$/i.test(t.trim()))
   ) {
     isBodyweight = true;
   } else if (
-    !EXTERNAL_LOAD_EQUIPMENT_RE.test(equipment) &&
-    !/\bmachine\b/i.test(equipment) &&
+    !EXTERNAL_LOAD_EQUIPMENT_RE.test(equipmentStr) &&
+    !/\bmachine\b/i.test(equipmentStr) &&
     !EXTERNAL_LOAD_EQUIPMENT_RE.test(name) &&
     !/\bmachine\b/i.test(name) &&
     BODYWEIGHT_NAME_RE.test(name)
@@ -230,7 +327,7 @@ export function classifyExerciseCapability(
 }
 
 export function resolveExerciseLoadMode(
-  def?: Pick<ExerciseDefinition, 'name' | 'equipment' | 'tags' | 'loadMode'> | null
+  def?: Pick<ExerciseDefinition, 'name' | 'equipment' | 'customEquipment' | 'tags' | 'loadMode'> | null
 ): ExerciseLoadMode {
   if (!def) return 'external';
   if (isValidExerciseLoadMode(def.loadMode)) {
@@ -238,22 +335,17 @@ export function resolveExerciseLoadMode(
   }
   const cls = classifyExerciseCapability({
     name: def.name || '',
-    equipment: def.equipment || '',
+    equipment: def.equipment,
+    customEquipment: def.customEquipment,
     tags: def.tags || [],
     loadMode: def.loadMode
   });
-  // Preserve weighted-pullup style added_load detection when explicit name starts with weighted + bodyweight name
   if (cls.isBodyweight && /\bweighted\b/i.test(def.name || '')) {
     return 'added_load';
   }
   return cls.loadMode;
 }
 
-/**
- * Resolves an exercise's primary movement pattern.
- * Only honors explicit `def.movementPattern` or exact canonical pattern strings in `def.tags`.
- * Unclassified exercises remain `'unclassified'`; never guesses from broad muscle names or loose substrings.
- */
 export function resolveMovementPattern(
   def?: (Pick<ExerciseDefinition, 'movementPattern' | 'tags'> & Partial<Pick<ExerciseDefinition, 'id' | 'name' | 'target'>>) | null
 ): MovementPatternCategory {
@@ -270,7 +362,7 @@ export function resolveMovementPattern(
     }
   }
   if (def.id && def.name && def.target) {
-    const defaulted = applyBuiltInExerciseDefaults(def as ExerciseDefinition).def;
+    const defaulted = applyBuiltInExerciseDefaults(sanitizeExerciseDefinition(def, def.id)).def;
     if (isValidMovementPattern(defaulted.movementPattern)) {
       return defaulted.movementPattern;
     }
@@ -278,11 +370,32 @@ export function resolveMovementPattern(
   return 'unclassified';
 }
 
-/**
- * Deliberate non-overlapping muscle category mapping based on target string.
- * Explicitly preserves Core for genuine core exercises and maps missing/unrecognized targets to 'Uncategorized'.
- */
-export function mapTargetToCategory(targetStr: string | null | undefined): MuscleCategory {
+const MUSCLE_TO_LEGACY_CATEGORY: Record<MuscleGroup, MuscleCategory> = {
+  chest: 'Chest',
+  front_delts: 'Shoulders',
+  side_delts: 'Shoulders',
+  rear_delts: 'Shoulders',
+  lats: 'Back',
+  upper_back: 'Back',
+  lower_back: 'Back',
+  biceps: 'Biceps',
+  triceps: 'Triceps',
+  forearms: 'Forearms',
+  quads: 'Legs',
+  hamstrings: 'Legs',
+  glutes: 'Legs',
+  calves: 'Legs',
+  core: 'Core',
+};
+
+export function mapTargetToCategory(
+  targetStr: string | null | undefined,
+  primaryMuscles?: readonly MuscleGroup[] | null
+): MuscleCategory {
+  if (Array.isArray(primaryMuscles) && primaryMuscles.length > 0) {
+    const cat = MUSCLE_TO_LEGACY_CATEGORY[primaryMuscles[0]];
+    if (cat) return cat;
+  }
   if (!targetStr || typeof targetStr !== 'string') return 'Uncategorized';
   const t = targetStr.trim().toLowerCase();
   if (!t || t === 'general' || t === 'unknown' || t === 'unlisted') return 'Uncategorized';
@@ -304,21 +417,26 @@ export function mapTargetToCategory(targetStr: string | null | undefined): Muscl
 export interface ResolvedExerciseMeta {
   id: string;
   name: string;
+  aliases: string[];
   target: string;
   category: MuscleCategory;
+  primaryMuscles: MuscleGroup[];
+  secondaryMuscles: MuscleGroup[];
   tags: string[];
-  equipment: string;
+  equipment: string; // Formatted summary string for backwards-friendly display
+  equipmentCategories: EquipmentCategory[];
+  customEquipment?: string;
   instructions: string;
   loadMode?: ExerciseLoadMode;
+  trackingMode: ExerciseTrackingMode;
+  laterality?: ExerciseLaterality;
   movementPattern?: MovementPattern;
   resolvedLoadMode: ExerciseLoadMode;
   resolvedMovementPattern: MovementPatternCategory;
+  archivedAt?: number;
   isUnknown?: boolean;
 }
 
-/**
- * Creates a Map from exerciseDefinition ID to ExerciseDefinition object
- */
 export function createExerciseDefinitionMap(defs: ExerciseDefinition[] | undefined | null): Map<string, ExerciseDefinition> {
   const map = new Map<string, ExerciseDefinition>();
   if (Array.isArray(defs)) {
@@ -334,11 +452,16 @@ export function createExerciseDefinitionMap(defs: ExerciseDefinition[] | undefin
 export const EMPTY_RESOLVED_EXERCISE: ResolvedExerciseMeta = {
   id: 'unknown',
   name: 'Unknown Exercise',
-  target: 'General',
+  aliases: [],
+  target: '',
   category: 'Uncategorized',
+  primaryMuscles: [],
+  secondaryMuscles: [],
   tags: [],
   equipment: '',
+  equipmentCategories: [],
   instructions: '',
+  trackingMode: 'weight_reps',
   resolvedLoadMode: 'external',
   resolvedMovementPattern: 'unclassified',
   isUnknown: true
@@ -365,9 +488,8 @@ function getBuiltInDefinitionsMap(
 }
 
 /**
- * Resolves safe built-in default metadata (movementPattern / loadMode) strictly from
- * INITIAL_EXERCISE_DEFINITIONS without overwriting custom, renamed, re-targeted, or
- * explicitly valid user-edited metadata.
+ * Safely fills missing structured metadata on built-in definitions strictly from
+ * INITIAL_EXERCISE_DEFINITIONS without overwriting renamed, re-targeted, or explicitly customized fields.
  */
 export function applyBuiltInExerciseDefaults(
   def: ExerciseDefinition,
@@ -382,10 +504,12 @@ export function applyBuiltInExerciseDefaults(
     return { def, changed: false };
   }
 
-  // Only inherit built-in metadata when both normalized name and target still match the built-in entry
+  const targetMatches =
+    !def.target ||
+    normalizeBuiltInMatchText(def.target) === normalizeBuiltInMatchText(builtIn.target);
   if (
     normalizeBuiltInMatchText(def.name) !== normalizeBuiltInMatchText(builtIn.name) ||
-    normalizeBuiltInMatchText(def.target) !== normalizeBuiltInMatchText(builtIn.target)
+    !targetMatches
   ) {
     return { def, changed: false };
   }
@@ -400,6 +524,37 @@ export function applyBuiltInExerciseDefaults(
 
   if (!isValidExerciseLoadMode(def.loadMode) && isValidExerciseLoadMode(builtIn.loadMode)) {
     nextDef = { ...nextDef, loadMode: builtIn.loadMode };
+    changed = true;
+  }
+
+  if ((!Array.isArray(def.primaryMuscles) || def.primaryMuscles.length === 0) && builtIn.primaryMuscles.length > 0) {
+    nextDef = {
+      ...nextDef,
+      primaryMuscles: [...builtIn.primaryMuscles],
+      secondaryMuscles: Array.isArray(def.secondaryMuscles) && def.secondaryMuscles.length > 0
+        ? def.secondaryMuscles
+        : [...builtIn.secondaryMuscles],
+    };
+    changed = true;
+  }
+
+  if ((!Array.isArray(def.equipment) || def.equipment.length === 0) && builtIn.equipment.length > 0) {
+    nextDef = { ...nextDef, equipment: [...builtIn.equipment] };
+    changed = true;
+  }
+
+  if (!isValidTrackingMode(def.trackingMode) && isValidTrackingMode(builtIn.trackingMode)) {
+    nextDef = { ...nextDef, trackingMode: builtIn.trackingMode };
+    changed = true;
+  }
+
+  if (!def.laterality && builtIn.laterality) {
+    nextDef = { ...nextDef, laterality: builtIn.laterality };
+    changed = true;
+  }
+
+  if ((!def.aliases || def.aliases.length === 0) && builtIn.aliases && builtIn.aliases.length > 0) {
+    nextDef = { ...nextDef, aliases: [...builtIn.aliases] };
     changed = true;
   }
 
@@ -430,11 +585,26 @@ export function backfillBuiltInExerciseDefinitions(
   };
 }
 
+export function formatMuscleSummary(
+  primaryMuscles?: readonly MuscleGroup[] | null,
+  secondaryMuscles?: readonly MuscleGroup[] | null,
+  fallbackTarget?: string
+): string {
+  const primary = (primaryMuscles || []).map((m) => MUSCLE_GROUP_LABELS[m] ?? m);
+  if (primary.length > 0) {
+    const secondary = (secondaryMuscles || []).map((m) => MUSCLE_GROUP_LABELS[m] ?? m);
+    if (secondary.length > 0) {
+      return `${primary.join(', ')} · ${secondary.join(', ')}`;
+    }
+    return primary.join(', ');
+  }
+  return fallbackTarget?.trim() || 'Unclassified';
+}
+
 /**
  * Canonical exercise identity resolver:
  * exerciseDefinitionId -> ExerciseDefinition -> ResolvedExerciseMeta
- * Never outputs raw IDs as names. When an exercise definition genuinely no longer
- * exists, returns a controlled fallback with "Unknown Exercise" (or "Unlisted Exercise").
+ * Never outputs raw IDs as names.
  */
 export function resolveExercise(
   exerciseDefinitionId: string | null | undefined,
@@ -445,26 +615,36 @@ export function resolveExercise(
   const rawDef = targetId ? map.get(targetId) : undefined;
 
   if (rawDef) {
-    const def = applyBuiltInExerciseDefaults(rawDef).def;
-    const validLoadMode = isValidExerciseLoadMode(def.loadMode) ? def.loadMode : undefined;
+    const sanitized = sanitizeExerciseDefinition(rawDef, rawDef.id);
+    const def = applyBuiltInExerciseDefaults(sanitized).def;
+    const validLoadMode = isValidExerciseLoadMode(def.loadMode) ? def.loadMode : 'external';
     const validPattern = isValidMovementPattern(def.movementPattern) ? def.movementPattern : undefined;
+    const { equipment: eqCats, customEquipment } = normalizeLegacyEquipmentToCategories(def.equipment, def.customEquipment);
+
     return {
       id: def.id,
       name: def.name || 'Unnamed Exercise',
-      target: def.target || 'General',
-      category: mapTargetToCategory(def.target || 'General'),
+      aliases: def.aliases || [],
+      target: def.target || formatMuscleSummary(def.primaryMuscles, def.secondaryMuscles, ''),
+      category: mapTargetToCategory(def.target, def.primaryMuscles),
+      primaryMuscles: def.primaryMuscles || [],
+      secondaryMuscles: def.secondaryMuscles || [],
       tags: def.tags || [],
-      equipment: def.equipment || '',
+      equipment: formatEquipmentSummary(eqCats, customEquipment),
+      equipmentCategories: eqCats,
+      ...(customEquipment ? { customEquipment } : {}),
       instructions: def.instructions || '',
-      ...(validLoadMode ? { loadMode: validLoadMode } : {}),
+      loadMode: validLoadMode,
+      trackingMode: isValidTrackingMode(def.trackingMode) ? def.trackingMode : 'weight_reps',
+      ...(def.laterality ? { laterality: def.laterality } : {}),
       ...(validPattern ? { movementPattern: validPattern } : {}),
       resolvedLoadMode: resolveExerciseLoadMode(def),
       resolvedMovementPattern: resolveMovementPattern(def),
+      ...(def.archivedAt !== undefined ? { archivedAt: def.archivedAt } : {}),
       isUnknown: false
     };
   }
 
-  // Explicit, controlled fallback for orphaned/deleted IDs
   return {
     ...EMPTY_RESOLVED_EXERCISE,
     id: targetId || 'unknown'
@@ -472,38 +652,204 @@ export function resolveExercise(
 }
 
 /**
- * Resolves a WorkoutExercise programming entry with its canonical ExerciseDefinition.
- * Runtime canonical identity is strictly exerciseDefinitionId.
+ * Resolves a RoutineExercise assignment with its canonical ExerciseDefinition (or a session substitution definition)
+ * into a display-only object without mutating or leaking metadata between global and assignment scopes.
  */
-export function resolveWorkoutExercise(
-  we: WorkoutExercise,
-  definitionsOrMap: ExerciseDefinition[] | Map<string, ExerciseDefinition> = []
-): Exercise {
+export function resolveRoutineExercise(
+  assignment: RoutineExercise,
+  definitionsOrMap: ExerciseDefinition[] | Map<string, ExerciseDefinition> = [],
+  performedExerciseDefinitionId?: string | null
+): ResolvedRoutineExercise {
   const defsMap = Array.isArray(definitionsOrMap)
     ? createExerciseDefinitionMap(definitionsOrMap)
     : definitionsOrMap;
 
-  const defId = we.exerciseDefinitionId;
-  const meta = resolveExercise(defId, defsMap);
+  const targetDefId = performedExerciseDefinitionId?.trim() || assignment.exerciseDefinitionId;
+  const meta = resolveExercise(targetDefId, defsMap);
+  const globalTags = [...(meta.tags || [])];
+  const assignmentTags = [...(assignment.tags || [])];
 
   return {
-    id: meta.id || generateId(),
+    id: assignment.id || `${assignment.exerciseDefinitionId}_${assignment.order ?? 0}`,
+    routineExerciseId: assignment.id || `${assignment.exerciseDefinitionId}_${assignment.order ?? 0}`,
     exerciseDefinitionId: meta.id,
-    name: meta.isUnknown && (we as any).name ? (we as any).name : meta.name,
+    order: typeof assignment.order === 'number' ? assignment.order : 0,
+    prescribedSets: sanitizeWorkoutSetCount(assignment.prescribedSets, 3),
+    prescribedReps: assignment.prescribedReps || '10–12',
+    restSeconds: parseDurationToSeconds(assignment.restSeconds) ?? DEFAULT_REST_SECONDS,
+    note: assignment.note || '',
+    assignmentTags,
+    ...(assignment.setPrescriptions ? { setPrescriptions: assignment.setPrescriptions } : {}),
+    ...(assignment.alternativeExerciseDefinitionIds
+      ? { alternativeExerciseDefinitionIds: assignment.alternativeExerciseDefinitionIds }
+      : {}),
+    ...(assignment.supersetGroupId ? { supersetGroupId: assignment.supersetGroupId } : {}),
+    name: meta.name,
+    aliases: meta.aliases,
     target: meta.target,
-    equipment: meta.equipment,
-    instructions: meta.instructions,
-    ...(meta.loadMode ? { loadMode: meta.loadMode } : {}),
+    primaryMuscles: meta.primaryMuscles,
+    secondaryMuscles: meta.secondaryMuscles,
+    equipment: meta.equipmentCategories,
+    ...(meta.customEquipment ? { customEquipment: meta.customEquipment } : {}),
     ...(meta.movementPattern ? { movementPattern: meta.movementPattern } : {}),
-    sets: typeof we.sets === 'number' && we.sets > 0 ? we.sets : 3,
-    reps: we.reps || '10–12',
-    rest: we.rest || '90s',
-    note: we.note || '',
-    tags: Array.from(new Set([...(meta.tags || []), ...(we.tags || [])]))
+    loadMode: meta.resolvedLoadMode,
+    trackingMode: meta.trackingMode,
+    ...(meta.laterality ? { laterality: meta.laterality } : {}),
+    instructions: meta.instructions,
+    globalTags,
+    ...(meta.archivedAt !== undefined ? { archivedAt: meta.archivedAt } : {}),
+    // Display-only merged tags; callers must never copy this back into persisted objects
+    tags: Array.from(new Set([...globalTags, ...assignmentTags])),
+    isUnknown: meta.isUnknown,
   };
 }
 
-// Compound lift priority ranker
+/**
+ * Legacy-friendly adapter alias returning display-only resolved exercise view.
+ * Guarantees assignment and global metadata stay isolated.
+ */
+export function resolveWorkoutExercise(
+  we: RoutineExercise | LegacyWorkoutExercise | { exerciseDefinitionId?: string; exerciseId?: string; id?: string; order?: number; prescribedSets?: number; prescribedReps?: string; sets?: number; reps?: string; rest?: string; restSeconds?: number; note?: string; tags?: string[] },
+  definitionsOrMap: ExerciseDefinition[] | Map<string, ExerciseDefinition> = []
+): ResolvedRoutineExercise {
+  const defId = we.exerciseDefinitionId || (we as LegacyWorkoutExercise).exerciseId || '';
+  const normalizedAssignment: RoutineExercise = {
+    id: (we as RoutineExercise).id || generateId(),
+    exerciseDefinitionId: defId,
+    order: typeof (we as RoutineExercise).order === 'number' ? (we as RoutineExercise).order : 0,
+    prescribedSets: sanitizeWorkoutSetCount((we as RoutineExercise).prescribedSets ?? (we as any).sets, 3),
+    prescribedReps: String((we as RoutineExercise).prescribedReps ?? (we as any).reps ?? '10–12'),
+    restSeconds: parseDurationToSeconds((we as RoutineExercise).restSeconds ?? (we as any).rest) ?? DEFAULT_REST_SECONDS,
+    note: we.note || '',
+    tags: Array.isArray(we.tags) ? we.tags : [],
+    ...((we as RoutineExercise).setPrescriptions ? { setPrescriptions: (we as RoutineExercise).setPrescriptions } : {}),
+    ...((we as RoutineExercise).alternativeExerciseDefinitionIds
+      ? { alternativeExerciseDefinitionIds: (we as RoutineExercise).alternativeExerciseDefinitionIds }
+      : {}),
+    ...((we as RoutineExercise).supersetGroupId ? { supersetGroupId: (we as RoutineExercise).supersetGroupId } : {}),
+  };
+  return resolveRoutineExercise(normalizedAssignment, definitionsOrMap);
+}
+
+/**
+ * Case-insensitive, trimmed exercise search across name, aliases, primary/secondary muscles,
+ * equipment (categories & custom text), movement pattern, and global user tags.
+ */
+export function matchesExerciseSearch(def: ExerciseDefinition, rawQuery: string): boolean {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return true;
+
+  if ((def.name || '').toLowerCase().includes(q)) return true;
+  if ((def.target || '').toLowerCase().includes(q)) return true;
+  if (Array.isArray(def.aliases) && def.aliases.some((a) => a.toLowerCase().includes(q))) return true;
+  if (Array.isArray(def.tags) && def.tags.some((t) => t.toLowerCase().includes(q))) return true;
+
+  const checkMuscles = (muscles?: readonly MuscleGroup[]) =>
+    Array.isArray(muscles) &&
+    muscles.some((m) => m.toLowerCase().includes(q) || (MUSCLE_GROUP_LABELS[m] || '').toLowerCase().includes(q));
+
+  if (checkMuscles(def.primaryMuscles) || checkMuscles(def.secondaryMuscles)) return true;
+
+  if (
+    Array.isArray(def.equipment) &&
+    def.equipment.some((eq) => eq.toLowerCase().includes(q) || (EQUIPMENT_CATEGORY_LABELS[eq] || '').toLowerCase().includes(q))
+  ) {
+    return true;
+  }
+  if ((def.customEquipment || '').toLowerCase().includes(q)) return true;
+
+  if (def.movementPattern) {
+    const mpLabel = MOVEMENT_PATTERN_LABELS[def.movementPattern] || '';
+    if (def.movementPattern.toLowerCase().includes(q) || mpLabel.toLowerCase().includes(q)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export interface ExerciseLibraryFilters {
+  query?: string;
+  muscle?: MuscleGroup | 'all';
+  equipment?: EquipmentCategory | 'all';
+  movementPattern?: MovementPattern | 'all';
+  loadMode?: ExerciseLoadMode | 'all';
+  trackingMode?: ExerciseTrackingMode | 'all';
+  archiveFilter?: 'active' | 'archived' | 'all';
+}
+
+export function filterExerciseDefinitions(
+  defs: readonly ExerciseDefinition[],
+  filters: ExerciseLibraryFilters = {}
+): ExerciseDefinition[] {
+  const archiveFilter = filters.archiveFilter ?? 'active';
+  return defs.filter((def) => {
+    const isArchived = def.archivedAt !== undefined && def.archivedAt > 0;
+    if (archiveFilter === 'active' && isArchived) return false;
+    if (archiveFilter === 'archived' && !isArchived) return false;
+
+    if (filters.query && !matchesExerciseSearch(def, filters.query)) return false;
+
+    if (filters.muscle && filters.muscle !== 'all') {
+      const hasMuscle =
+        (def.primaryMuscles || []).includes(filters.muscle) ||
+        (def.secondaryMuscles || []).includes(filters.muscle);
+      if (!hasMuscle) return false;
+    }
+
+    if (filters.equipment && filters.equipment !== 'all') {
+      if (!(def.equipment || []).includes(filters.equipment)) return false;
+    }
+
+    if (filters.movementPattern && filters.movementPattern !== 'all') {
+      if (resolveMovementPattern(def) !== filters.movementPattern) return false;
+    }
+
+    if (filters.loadMode && filters.loadMode !== 'all') {
+      if (resolveExerciseLoadMode(def) !== filters.loadMode) return false;
+    }
+
+    if (filters.trackingMode && filters.trackingMode !== 'all') {
+      if (def.trackingMode !== filters.trackingMode) return false;
+    }
+
+    return true;
+  });
+}
+
+export interface ExerciseUsageSummary {
+  count: number;
+  routines: { id: string; name: string; status: 'active' | 'archived'; placements: number }[];
+}
+
+export function getExerciseUsage(
+  exerciseDefinitionId: string,
+  routines: readonly Routine[]
+): ExerciseUsageSummary {
+  const usedIn: { id: string; name: string; status: 'active' | 'archived'; placements: number }[] = [];
+  let totalCount = 0;
+
+  for (const r of routines) {
+    const placements = (r.exerciseAssignments || []).filter(
+      (a) => a.exerciseDefinitionId === exerciseDefinitionId
+    ).length;
+    if (placements > 0) {
+      usedIn.push({
+        id: r.id,
+        name: r.name,
+        status: r.status,
+        placements,
+      });
+      totalCount += placements;
+    }
+  }
+
+  return {
+    count: totalCount,
+    routines: usedIn,
+  };
+}
+
 const COMPOUND_KEYWORDS = [
   'squat',
   'bench',
@@ -533,49 +879,61 @@ function getCompoundScore(name: string): number {
 }
 
 /**
- * Extracts priority and compound exercises based on global ExerciseDefinitions
+ * Extracts priority and compound exercises based on global ExerciseDefinitions and RoutineAssignments.
  */
 export function getPriorityExercises(
   defs: ExerciseDefinition[],
-  workouts: Workout[],
+  routines: Routine[],
   defsMap: Map<string, ExerciseDefinition>
 ): { id: string; name: string; target: string }[] {
   const priorityList: { id: string; name: string; target: string }[] = [];
   const seenIds = new Set<string>();
+  const activeDefs = defs.filter((d) => !d.archivedAt);
 
-  // 1. Gather all explicitly tagged priority exercise definitions
-  defs.forEach(def => {
+  // 1. Explicitly tagged global priority definitions
+  activeDefs.forEach(def => {
     if (def.tags?.includes('priority') && !seenIds.has(def.id)) {
       seenIds.add(def.id);
-      priorityList.push({ id: def.id, name: def.name, target: def.target });
+      priorityList.push({
+        id: def.id,
+        name: def.name,
+        target: def.target || formatMuscleSummary(def.primaryMuscles, def.secondaryMuscles, '')
+      });
     }
   });
 
-  // 2. Check workouts for exercises tagged with priority in programming
-  workouts.forEach(wo => {
-    (wo.exercises || []).forEach((ex: WorkoutExercise) => {
+  // 2. Routine assignments tagged with priority
+  routines.forEach(r => {
+    if (r.status === 'archived') return;
+    (r.exerciseAssignments || []).forEach((ex) => {
       if (ex.tags?.includes('priority') && ex.exerciseDefinitionId && !seenIds.has(ex.exerciseDefinitionId)) {
         const meta = resolveExercise(ex.exerciseDefinitionId, defsMap);
-        seenIds.add(meta.id);
-        priorityList.push({ id: meta.id, name: meta.name, target: meta.target });
+        if (!meta.archivedAt && !meta.isUnknown) {
+          seenIds.add(meta.id);
+          priorityList.push({ id: meta.id, name: meta.name, target: meta.target });
+        }
       }
     });
   });
 
-  // 3. If priority list is sparse (< 5), collect and rank compound lifts from exercise definitions
+  // 3. Compound lifts fallback
   if (priorityList.length < 5) {
     const candidates: { id: string; name: string; target: string; score: number }[] = [];
 
-    defs.forEach(def => {
+    activeDefs.forEach(def => {
       if (!seenIds.has(def.id)) {
         const score = getCompoundScore(def.name);
         if (score > 0) {
-          candidates.push({ id: def.id, name: def.name, target: def.target, score });
+          candidates.push({
+            id: def.id,
+            name: def.name,
+            target: def.target || formatMuscleSummary(def.primaryMuscles, def.secondaryMuscles, ''),
+            score
+          });
         }
       }
     });
 
-    // Sort by compound relevance score descending
     candidates.sort((a, b) => b.score - a.score);
 
     for (const cand of candidates) {
@@ -587,13 +945,17 @@ export function getPriorityExercises(
     }
   }
 
-  // 4. Fallback: if still under 5, add remaining exercise definitions
+  // 4. General fallback
   if (priorityList.length < 5) {
-    for (const def of defs) {
+    for (const def of activeDefs) {
       if (priorityList.length >= 6) break;
       if (!seenIds.has(def.id)) {
         seenIds.add(def.id);
-        priorityList.push({ id: def.id, name: def.name, target: def.target });
+        priorityList.push({
+          id: def.id,
+          name: def.name,
+          target: def.target || formatMuscleSummary(def.primaryMuscles, def.secondaryMuscles, '')
+        });
       }
     }
   }

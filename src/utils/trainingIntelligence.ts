@@ -10,7 +10,7 @@ import {
   isSameDay,
   eachDayOfInterval
 } from 'date-fns';
-import { Workout, SetLog } from '../types/fitness';
+import { LegacyWorkout, Routine, SetLog, TrainingProgram } from '../types/fitness';
 import type {
   FitnessIndex,
   ExerciseIndexEntry,
@@ -30,6 +30,10 @@ import {
   isValidCalendarDate,
   resolveLocalCalendarDate
 } from './fitnessCalculations';
+import {
+  buildProgramScheduleResolver,
+  ProgramScheduleResolver,
+} from './programSchedule';
 
 // ----------------------------------------------------------------------------
 // Types & Contracts
@@ -164,36 +168,50 @@ export interface PerformanceScoreInsight {
 
 export interface CalculateStreakOptions {
   index: FitnessIndex;
-  coreWorkoutByCycleDayMap: Map<number, Workout>;
+  coreWorkoutByCycleDayMap?: Map<number, Routine | LegacyWorkout>;
   cycleStart?: string | null;
   now?: Date | string;
-  scheduleResolver?: CycleScheduleResolver;
+  scheduleResolver?: ProgramScheduleResolver | CycleScheduleResolver;
+  activeProgram?: TrainingProgram | null;
+  routines?: Map<string, Routine> | readonly Routine[] | null;
+}
+
+function isProgramScheduleResolver(
+  resolver: ProgramScheduleResolver | CycleScheduleResolver | undefined
+): resolver is ProgramScheduleResolver {
+  return Boolean(resolver && 'program' in resolver && 'getNextScheduledSession' in resolver);
 }
 
 /**
  * Canonical Scheduled Protocol Streak:
  * Protocol-aware streak that respects completion-aware cycle progression and programmed recovery days.
  * An active scheduled protocol streak is NOT broken on rest days or by unperformed workouts on future/current days.
- *
- * Invariants:
- * - completed core workout on a scheduled core day -> continues streak
- * - skipped scheduled core workout (missed day carried forward) -> breaks streak
- * - incomplete scheduled workout -> breaks completion continuity (not completed)
- * - programmed rest day -> neutral
- * - unscheduled / pre-cycle day gap -> breaks streak (prior to cycleStart) or neutral
- * - bonus workout -> does not extend scheduled streak
- * - future scheduled workout -> cannot break current streak
- * - current-day workout not yet completed -> does not prematurely break streak
+ * Returns zero streak cleanly when no active program is selected.
  */
 function calculateScheduledProtocolStreak({
   index,
   coreWorkoutByCycleDayMap,
   cycleStart,
   now = new Date(),
-  scheduleResolver
+  scheduleResolver,
+  activeProgram,
+  routines,
 }: CalculateStreakOptions): StreakInsight {
   const completedLogs = index.sortedLogsAscending.filter(isCompletedSession);
   if (completedLogs.length === 0) {
+    return {
+      currentStreak: 0,
+      longestStreak: 0,
+      streakStartDate: null,
+      streakEndDate: null
+    };
+  }
+
+  // If explicitly using a TrainingProgram schedule and there is no active program, do not fabricate a schedule.
+  if (
+    activeProgram === null ||
+    (isProgramScheduleResolver(scheduleResolver) && scheduleResolver.program === null)
+  ) {
     return {
       currentStreak: 0,
       longestStreak: 0,
@@ -221,12 +239,25 @@ function calculateScheduledProtocolStreak({
   const intervalStart = validStart > validNow ? validNow : validStart;
   const days = eachDayOfInterval({ start: intervalStart, end: validNow });
 
-  const resolver = scheduleResolver ?? buildCycleScheduleResolver({
-    cycleStart: cycleStart ?? format(intervalStart, 'yyyy-MM-dd'),
-    referenceToday: validNow,
-    coreWorkoutByCycleDayMap,
-    logsByDate: index.logsByDate
-  });
+  const resolvedProgramResolver: ProgramScheduleResolver | null = isProgramScheduleResolver(scheduleResolver)
+    ? scheduleResolver
+    : activeProgram
+      ? buildProgramScheduleResolver({
+          program: activeProgram,
+          routines,
+          logsByDate: index.logsByDate,
+          referenceToday: validNow
+        })
+      : null;
+
+  const legacyResolver: CycleScheduleResolver | null = resolvedProgramResolver
+    ? null
+    : (scheduleResolver as CycleScheduleResolver | undefined) ?? buildCycleScheduleResolver({
+        cycleStart: cycleStart ?? format(intervalStart, 'yyyy-MM-dd'),
+        referenceToday: validNow,
+        coreWorkoutByCycleDayMap: coreWorkoutByCycleDayMap as Map<number, LegacyWorkout> | undefined,
+        logsByDate: index.logsByDate
+      });
 
   let currentStreak = 0;
   let longestStreak = 0;
@@ -237,12 +268,52 @@ function calculateScheduledProtocolStreak({
     const dateStr = format(dayDate, 'yyyy-MM-dd');
     const isToday = isSameDay(dayDate, validNow) || dateStr === todayStr;
     const isPast = dayDate < validNow && !isToday;
-
-    const isWithinActiveSchedule = !cycleStart || dateStr >= cycleStart;
     const dayLogs = index.logsByDate.get(dateStr) || [];
 
-    if (isWithinActiveSchedule) {
-      const dayState = resolver.getDayState(dateStr);
+    if (resolvedProgramResolver) {
+      const effectiveAnchor = resolvedProgramResolver.effectiveAnchorDate;
+      const isWithinActiveSchedule =
+        resolvedProgramResolver.mode === 'weekly'
+          ? true
+          : (!effectiveAnchor || dateStr >= effectiveAnchor);
+
+      if (isWithinActiveSchedule) {
+        const dayState = resolvedProgramResolver.getDayState(dateStr);
+        const isScheduledTraining = Boolean(dayState?.isExpectedTrainingDay);
+        const hasCompletedScheduled = isScheduledTraining && (dayState?.completedMatchingLogs.length ?? 0) > 0;
+
+        if (isScheduledTraining) {
+          if (hasCompletedScheduled) {
+            currentStreak++;
+            if (!tempStreakStart) tempStreakStart = dateStr;
+            tempStreakEnd = dateStr;
+            if (currentStreak > longestStreak) longestStreak = currentStreak;
+          } else if (isPast) {
+            currentStreak = 0;
+            tempStreakStart = null;
+            tempStreakEnd = null;
+          }
+        }
+      } else {
+        const hasCompleted = dayLogs.some(isCompletedSession);
+        if (hasCompleted) {
+          currentStreak++;
+          if (!tempStreakStart) tempStreakStart = dateStr;
+          tempStreakEnd = dateStr;
+          if (currentStreak > longestStreak) longestStreak = currentStreak;
+        } else {
+          currentStreak = 0;
+          tempStreakStart = null;
+          tempStreakEnd = null;
+        }
+      }
+      return;
+    }
+
+    const isWithinActiveSchedule = !cycleStart || dateStr >= cycleStart;
+
+    if (isWithinActiveSchedule && legacyResolver) {
+      const dayState = legacyResolver.getDayState(dateStr);
       const isScheduledCore = Boolean(dayState?.isExpectedCore);
       const hasCompletedCore = isScheduledCore && (dayState?.completedCoreLogs.length ?? 0) > 0;
 
@@ -256,23 +327,13 @@ function calculateScheduledProtocolStreak({
           if (currentStreak > longestStreak) {
             longestStreak = currentStreak;
           }
-        } else {
-          if (isPast) {
-            // Skipped scheduled workout breaks streak
-            currentStreak = 0;
-            tempStreakStart = null;
-            tempStreakEnd = null;
-          } else if (isToday) {
-            // Current-day workout not yet completed -> does not prematurely break streak
-          }
+        } else if (isPast) {
+          currentStreak = 0;
+          tempStreakStart = null;
+          tempStreakEnd = null;
         }
-      } else {
-        // Programmed rest day or unscheduled day is neutral.
-        // Bonus workouts on rest/unscheduled days do not extend scheduled streak.
       }
     } else {
-      // Historical boundary: Prior to active cycleStart, verifiable scheduled cycle is unavailable.
-      // Do not fabricate scheduled streak continuity across rest or gap days.
       const hasCompleted = dayLogs.some(isCompletedSession);
       if (hasCompleted) {
         currentStreak++;
@@ -284,7 +345,6 @@ function calculateScheduledProtocolStreak({
           longestStreak = currentStreak;
         }
       } else {
-        // Any gap day prior to cycleStart without an established schedule breaks continuity
         currentStreak = 0;
         tempStreakStart = null;
         tempStreakEnd = null;
@@ -361,12 +421,14 @@ export function calculateTrainingFrequency({
 
 export interface CalculateAdherenceOptions {
   index: FitnessIndex;
-  coreWorkoutByCycleDayMap: Map<number, Workout>;
+  coreWorkoutByCycleDayMap?: Map<number, Routine | LegacyWorkout>;
   cycleStart?: string | null;
   startDate?: Date | string;
   endDate?: Date | string;
   now?: Date | string;
-  scheduleResolver?: CycleScheduleResolver;
+  scheduleResolver?: ProgramScheduleResolver | CycleScheduleResolver;
+  activeProgram?: TrainingProgram | null;
+  routines?: Map<string, Routine> | readonly Routine[] | null;
 }
 
 /**
@@ -374,10 +436,10 @@ export interface CalculateAdherenceOptions {
  * completed scheduled workouts / (completed scheduled workouts + skipped scheduled workouts)
  *
  * Invariants:
- * - Rest days and bonus workouts are excluded from adherence formula.
+ * - Rest days, unassigned weekdays, and bonus workouts are excluded from adherence formula.
  * - Incomplete scheduled workouts count as not completed.
  * - Pending today's workout does not count as skipped.
- * - Carried-forward missed workouts increment missedPastCoreDays on each past unlogged day.
+ * - Absent or archived active program evaluates 0 scheduled workouts without fabricating misses.
  */
 export function calculateAdherence({
   index,
@@ -386,7 +448,9 @@ export function calculateAdherence({
   startDate,
   endDate,
   now = new Date(),
-  scheduleResolver
+  scheduleResolver,
+  activeProgram,
+  routines,
 }: CalculateAdherenceOptions): AdherenceInsight {
   const parsedNow = typeof now === 'string' ? parseISO(now) : now;
   const validNow = isValid(parsedNow) ? startOfDay(parsedNow) : startOfDay(new Date());
@@ -405,12 +469,50 @@ export function calculateAdherence({
   const intervalStart = validStart > validEnd ? validEnd : validStart;
   const days = eachDayOfInterval({ start: intervalStart, end: validEnd });
 
-  const resolver = scheduleResolver ?? buildCycleScheduleResolver({
-    cycleStart: cycleStart ?? format(intervalStart, 'yyyy-MM-dd'),
-    referenceToday: validNow,
-    coreWorkoutByCycleDayMap,
-    logsByDate: index.logsByDate
-  });
+  const hasExplicitEmptyProgram =
+    activeProgram === null ||
+    (isProgramScheduleResolver(scheduleResolver) && scheduleResolver.program === null);
+
+  if (hasExplicitEmptyProgram) {
+    let bonusCompletedSessions = 0;
+    days.forEach(dayDate => {
+      const dateStr = format(dayDate, 'yyyy-MM-dd');
+      const dayLogs = index.logsByDate.get(dateStr) || [];
+      bonusCompletedSessions += dayLogs.filter(isCompletedSession).length;
+    });
+    return {
+      rate: 0,
+      percent: 0,
+      completedScheduled: 0,
+      scheduledCoreWorkouts: 0,
+      evaluatedScheduledWorkouts: 0,
+      pendingScheduledWorkouts: 0,
+      missedPastCoreDays: 0,
+      scheduledRestDays: 0,
+      bonusCompletedSessions,
+      isTodayPending: false
+    };
+  }
+
+  const resolvedProgramResolver: ProgramScheduleResolver | null = isProgramScheduleResolver(scheduleResolver)
+    ? scheduleResolver
+    : activeProgram
+      ? buildProgramScheduleResolver({
+          program: activeProgram,
+          routines,
+          logsByDate: index.logsByDate,
+          referenceToday: validNow
+        })
+      : null;
+
+  const legacyResolver: CycleScheduleResolver | null = resolvedProgramResolver
+    ? null
+    : (scheduleResolver as CycleScheduleResolver | undefined) ?? buildCycleScheduleResolver({
+        cycleStart: cycleStart ?? format(intervalStart, 'yyyy-MM-dd'),
+        referenceToday: validNow,
+        coreWorkoutByCycleDayMap: coreWorkoutByCycleDayMap as Map<number, LegacyWorkout> | undefined,
+        logsByDate: index.logsByDate
+      });
 
   let completedScheduled = 0;
   let missedPastCoreDays = 0;
@@ -423,12 +525,52 @@ export function calculateAdherence({
     const isToday = isSameDay(dayDate, validNow) || dateStr === todayStr;
     const isPast = dayDate < validNow && !isToday;
 
-    const isWithinActiveSchedule = !cycleStart || dateStr >= cycleStart;
     const dayLogs = index.logsByDate.get(dateStr) || [];
     const completedLogs = dayLogs.filter(isCompletedSession);
 
-    if (isWithinActiveSchedule) {
-      const dayState = resolver.getDayState(dateStr);
+    if (resolvedProgramResolver) {
+      const effectiveAnchor = resolvedProgramResolver.effectiveAnchorDate;
+      const isWithinActiveSchedule =
+        resolvedProgramResolver.mode === 'weekly'
+          ? true
+          : (!effectiveAnchor || dateStr >= effectiveAnchor);
+
+      if (isWithinActiveSchedule) {
+        const dayState = resolvedProgramResolver.getDayState(dateStr);
+        const isScheduledTraining = Boolean(dayState?.isExpectedTrainingDay);
+        const isScheduledRest = Boolean(dayState?.isScheduledRest);
+        const completedMatchingLogs = dayState?.completedMatchingLogs || [];
+
+        if (isScheduledTraining) {
+          if (completedMatchingLogs.length > 0) {
+            completedScheduled++;
+            const primaryLogId = completedMatchingLogs[0]?.id;
+            const extraOnScheduledDay = completedLogs.filter(l => l.id !== primaryLogId);
+            bonusCompletedSessions += extraOnScheduledDay.length;
+          } else {
+            if (isPast) {
+              missedPastCoreDays++;
+            } else if (isToday) {
+              isTodayPending = true;
+            }
+            bonusCompletedSessions += completedLogs.length;
+          }
+        } else if (isScheduledRest) {
+          scheduledRestDays++;
+          bonusCompletedSessions += completedLogs.length;
+        } else {
+          bonusCompletedSessions += completedLogs.length;
+        }
+      } else {
+        bonusCompletedSessions += completedLogs.length;
+      }
+      return;
+    }
+
+    const isWithinActiveSchedule = !cycleStart || dateStr >= cycleStart;
+
+    if (isWithinActiveSchedule && legacyResolver) {
+      const dayState = legacyResolver.getDayState(dateStr);
       const isScheduledCore = Boolean(dayState?.isExpectedCore);
       const isScheduledRest = Boolean(dayState?.isScheduledRest);
       const completedCoreLogs = dayState?.completedCoreLogs || [];
@@ -436,7 +578,6 @@ export function calculateAdherence({
       if (isScheduledCore) {
         if (completedCoreLogs.length > 0) {
           completedScheduled++;
-          // Any non-core completed sessions or additional same-day completed sessions beyond the primary core workout count as bonus
           const primaryCoreLogId = completedCoreLogs[0]?.id;
           const extraOnScheduledDay = completedLogs.filter(l => l.id !== primaryCoreLogId);
           bonusCompletedSessions += extraOnScheduledDay.length;
@@ -446,7 +587,6 @@ export function calculateAdherence({
           } else if (isToday) {
             isTodayPending = true;
           }
-          // Bonus workouts on a scheduled training day never satisfy core adherence
           bonusCompletedSessions += completedLogs.length;
         }
       } else if (isScheduledRest) {
@@ -456,8 +596,6 @@ export function calculateAdherence({
         bonusCompletedSessions += completedLogs.length;
       }
     } else {
-      // Historical boundary: Prior to active cycleStart, preserve known completed sessions as bonus/unassigned
-      // without fabricating missed core workouts where schedule cannot be established.
       bonusCompletedSessions += completedLogs.length;
     }
   });
@@ -1022,14 +1160,27 @@ export function calculatePREvents(
 
   chronologicalLogs.forEach(log => {
     const monthKey = log.date.substring(0, 7);
-    Object.entries(log.sets).forEach(([exId, sets]) => {
-      const meta = index.exerciseMetaById.get(exId);
-      if (meta && meta.resolvedLoadMode !== 'external') return;
-      const normId = meta?.id || exId;
-      const exName = meta?.name || 'Exercise';
+    const setCounterByNormId = new Map<string, number>();
 
-      (sets as SetLog[]).forEach((set, sIdx) => {
-        if (!set.done) return;
+    Object.entries(log.sets || {}).forEach(([assignmentKey, sets]) => {
+      const snap = log.exerciseSnapshots?.[assignmentKey];
+      const performedDefId =
+        snap?.exerciseDefinitionId && snap.exerciseDefinitionId.trim()
+          ? snap.exerciseDefinitionId.trim()
+          : assignmentKey;
+      const meta = index.exerciseMetaById.get(performedDefId);
+      const effectiveLoadMode = snap?.loadMode ?? meta?.resolvedLoadMode ?? 'external';
+      if (effectiveLoadMode !== 'external') return;
+      const normId = meta?.id || performedDefId;
+      const exName =
+        snap?.name && snap.name !== 'Unknown Exercise' && !snap.metadataIncomplete
+          ? snap.name
+          : (meta?.name || 'Exercise');
+
+      (sets as SetLog[]).forEach((set) => {
+        const sIdx = setCounterByNormId.get(normId) || 0;
+        setCounterByNormId.set(normId, sIdx + 1);
+        if (!set.done || set.setType === 'warmup') return;
         const w = parseStrictWeight(set.weight, 0.0001, 5000);
         const r = parseStrictReps(set.reps, 1, 1000);
         if (w === null || r === null) return;

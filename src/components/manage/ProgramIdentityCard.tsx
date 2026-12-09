@@ -1,73 +1,112 @@
 import React, { useMemo } from 'react';
-import { ArrowRight, Layers } from 'lucide-react';
-import { Workout } from '../../types/fitness';
-import { buildValidatedCoreWorkoutMap } from '../../utils/fitnessDerivedSelectors';
-import { CYCLE_LENGTH } from '../../utils/fitnessCalculations';
-import { Card, Button, EmptyState, TYPOGRAPHY, CONTROL_HEIGHT } from '../ui';
+import { ArrowRight, Calendar, Layers, Repeat } from 'lucide-react';
+import { Routine, TrainingProgram } from '../../types/fitness';
+import { WEEKDAY_SHORT_NAMES } from '../../utils/programSchedule';
+import { Card, Button, Badge, EmptyState, TYPOGRAPHY, CONTROL_HEIGHT } from '../ui';
 import { cn } from '../../lib/utils';
 
 export interface ProgramIdentityCardProps {
-  workouts?: Workout[];
+  activeProgram: TrainingProgram | null;
+  routines: Routine[];
   onEditProgram: () => void;
 }
 
 export const ProgramIdentityCard: React.FC<ProgramIdentityCardProps> = ({
-  workouts = [],
-  onEditProgram
+  activeProgram,
+  routines,
+  onEditProgram,
 }) => {
-  const hasCandidateCoreWorkouts = useMemo(() => {
-    return (workouts || []).some(
-      w => w?.isCore === true && typeof w.cycleDay === 'number' && Number.isInteger(w.cycleDay) && w.cycleDay >= 1 && w.cycleDay <= CYCLE_LENGTH
-    );
-  }, [workouts]);
+  const activeRoutineCount = useMemo(
+    () => routines.filter((r) => r.status !== 'archived').length,
+    [routines]
+  );
 
-  // Authoritative cycle workouts definition (matching CycleEditor / ProgramEditor)
-  const cycleWorkouts = useMemo(() => {
-    if (!hasCandidateCoreWorkouts) return [];
-    const { coreWorkoutByCycleDayMap } = buildValidatedCoreWorkoutMap(workouts);
-    return Array.from(coreWorkoutByCycleDayMap.values())
-      .sort((a, b) => (a.cycleDay || 0) - (b.cycleDay || 0));
-  }, [workouts, hasCandidateCoreWorkouts]);
+  const summary = useMemo(() => {
+    if (!activeProgram) return null;
 
-  const totalDays = cycleWorkouts.length;
+    if (activeProgram.schedule.mode === 'rotation') {
+      const slots = activeProgram.schedule.slots || [];
+      const trainingSlots = slots.filter((s) => s.kind === 'routine' && s.routineId).length;
+      const restSlots = slots.length - trainingSlots;
+      const modeLabel = `${activeProgram.schedule.cycleLength}-Day Rotation`;
+      const progressionLabel =
+        activeProgram.schedule.progressionMode === 'strict_calendar'
+          ? 'Fixed Calendar'
+          : 'Carry Forward';
+      return {
+        modeBadge: modeLabel,
+        subLabel: progressionLabel,
+        composition: `${trainingSlots} ${trainingSlots === 1 ? 'training day' : 'training days'} · ${restSlots} rest`,
+      };
+    }
 
-  const activeCount = useMemo(() => {
-    return cycleWorkouts.filter(w => w.type !== 'rest').length;
-  }, [cycleWorkouts]);
+    const days = activeProgram.schedule.days || [];
+    const trainingDays = days.filter((d) => d.kind === 'routine' && d.routineId);
+    const restDays = days.filter((d) => d.kind === 'rest' || d.kind === 'recovery').length;
+    const activeWeekdays = trainingDays
+      .map((d) => WEEKDAY_SHORT_NAMES[d.weekday])
+      .join(', ');
+    return {
+      modeBadge: 'Weekly Schedule',
+      subLabel: activeWeekdays || 'No active weekdays',
+      composition: `${trainingDays.length} ${trainingDays.length === 1 ? 'training day' : 'training days'} · ${restDays} rest`,
+    };
+  }, [activeProgram]);
 
-  const restCount = useMemo(() => {
-    return cycleWorkouts.filter(w => w.type === 'rest').length;
-  }, [cycleWorkouts]);
-
-  // Handle empty / missing program data without fabricating values
-  if (totalDays === 0) {
+  if (!activeProgram || !summary) {
     return (
       <EmptyState
         icon={Layers}
         title="No Active Program"
-        description="Configure your workout cycle and progression schedule."
+        description={`No active schedule selected (${activeRoutineCount} ${activeRoutineCount === 1 ? 'routine' : 'routines'} in library). Choose or create a training program to schedule upcoming workouts.`}
         action={{
-          label: "Configure Program",
-          onClick: onEditProgram
+          label: 'Edit Program',
+          onClick: onEditProgram,
         }}
       />
     );
   }
 
-  const programName = `${totalDays}-Day Routine Cycle`;
-
   return (
     <Card variant="standard" padding="section">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="space-y-1.5 min-w-0">
-          <span className={cn(TYPOGRAPHY.eyebrow, "text-orange-500 block")}>
-            Active Program
-          </span>
-          <h2 className={cn(TYPOGRAPHY.titleSection, "text-white break-words")}>
-            {programName}
+        <div className="space-y-2 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className={cn(TYPOGRAPHY.eyebrow, 'text-orange-500')}>
+              Active Program
+            </span>
+            <Badge
+              label={summary.modeBadge}
+              color="orange"
+              variant="subtle"
+              size="sm"
+              dot={false}
+              icon={
+                activeProgram.schedule.mode === 'rotation' ? (
+                  <Repeat size={11} />
+                ) : (
+                  <Calendar size={11} />
+                )
+              }
+            />
+          </div>
+
+          <h2 className={cn(TYPOGRAPHY.titleSection, 'text-white break-words')}>
+            {activeProgram.name}
           </h2>
-          <p className={cn(TYPOGRAPHY.body, "text-zinc-400 text-sm tabular-nums")}>
-            Composition: <strong className="text-zinc-200">{activeCount} {activeCount === 1 ? 'workout' : 'workouts'}</strong> · <strong className="text-zinc-200">{restCount} rest {restCount === 1 ? 'day' : 'days'}</strong>
+
+          {activeProgram.description && (
+            <p className={cn(TYPOGRAPHY.bodySecondary, 'break-words')}>
+              {activeProgram.description}
+            </p>
+          )}
+
+          <p className={cn(TYPOGRAPHY.body, 'text-zinc-400 text-sm tabular-nums')}>
+            <strong className="text-zinc-200">{summary.composition}</strong> ·{' '}
+            <strong className="text-zinc-200">
+              {activeRoutineCount} {activeRoutineCount === 1 ? 'routine' : 'routines'}
+            </strong>{' '}
+            · {summary.subLabel}
           </p>
         </div>
 
@@ -77,7 +116,7 @@ export const ProgramIdentityCard: React.FC<ProgramIdentityCardProps> = ({
           onClick={onEditProgram}
           icon={<ArrowRight size={15} />}
           iconPosition="right"
-          className={cn("w-full md:w-auto", CONTROL_HEIGHT.touchTarget, "sm:min-h-[40px] sm:h-10 sm:min-w-0")}
+          className={cn('w-full md:w-auto shrink-0', CONTROL_HEIGHT.touchTarget, 'sm:min-h-[40px] sm:h-10 sm:min-w-0')}
         >
           Edit Program
         </Button>
@@ -85,4 +124,3 @@ export const ProgramIdentityCard: React.FC<ProgramIdentityCardProps> = ({
     </Card>
   );
 };
-

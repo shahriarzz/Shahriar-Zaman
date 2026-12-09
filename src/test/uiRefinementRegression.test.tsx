@@ -45,8 +45,18 @@ import { buildFitnessIndex } from '../utils/fitnessDerivedSelectors';
 import { selectMuscleBalanceForRange, selectMuscleWorkloadContext } from '../utils/muscleIntelligence';
 import { WeeklyTrainingTrends } from '../components/analytics/WeeklyTrainingTrends';
 import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
-import { INITIAL_WORKOUTS, INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
-import { Workout } from '../types/fitness';
+import { INITIAL_ROUTINES, INITIAL_EXERCISE_DEFINITIONS, createInitialProgram } from '../types/initialData';
+import { Routine } from '../types/fitness';
+import { buildProgramScheduleResolver } from '../utils/programSchedule';
+import {
+  createMockFitnessContext,
+  makeTestAppState,
+  makeTestExercise,
+  makeTestProgram,
+  makeTestRoutine,
+  makeTestRoutineExercise,
+  makeTestSessionLog,
+} from './testFixtures';
 
 vi.mock('../utils/haptics', () => ({
   haptics: {
@@ -85,58 +95,6 @@ vi.mock('recharts', async () => {
     ),
   };
 });
-
-function createMockFitnessContext(overrides: Partial<FitnessContextType> = {}): FitnessContextType {
-  return {
-    user: null,
-    loading: false,
-    syncStatus: 'idle',
-    syncError: null,
-    login: vi.fn(),
-    logout: vi.fn(),
-    retrySync: vi.fn(),
-    accountResetStatus: 'idle',
-    accountResetError: null,
-    retryAccountReset: vi.fn().mockResolvedValue({ success: true }),
-    exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-    workouts: INITIAL_WORKOUTS,
-    logs: {},
-    appState: { cycleStart: '2026-10-01' },
-    databaseLifecycleState: { phase: 'ready' },
-    retryStorageCommit: vi.fn().mockReturnValue({ success: true }),
-    addExerciseDefinition: vi.fn(),
-    updateExerciseDefinition: vi.fn(),
-    deleteExerciseDefinition: vi.fn(),
-    setWorkouts: vi.fn(),
-    assignExerciseToWorkout: vi.fn(),
-    removeExerciseFromWorkout: vi.fn(),
-    updateWorkoutExerciseProgramming: vi.fn(),
-    deleteWorkout: vi.fn(),
-    addLog: vi.fn().mockResolvedValue({ success: true, localPersisted: true, cloudPersisted: false, cloudAttempted: false }),
-    deleteLog: vi.fn(),
-    resetLogs: vi.fn(),
-    updateCycleStart: vi.fn().mockResolvedValue(undefined),
-    commitFitnessSnapshot: vi.fn(),
-    activeSession: null,
-    startActiveSession: vi.fn(),
-    updateActiveSessionSets: vi.fn(),
-    clearActiveSession: vi.fn(),
-    logBodyWeight: vi.fn(),
-    deleteBodyWeight: vi.fn(),
-    pushAutoBackup: vi.fn().mockResolvedValue({ success: true }),
-    getAutoBackups: vi.fn().mockReturnValue([]),
-    clearAutoBackups: vi.fn().mockResolvedValue({ success: true }),
-    restoreAutoBackup: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'restored_locally' }),
-    createManualBackup: vi.fn().mockResolvedValue({ success: true, message: '' }),
-    exportBackup: vi.fn().mockReturnValue('{}'),
-    importBackup: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'restored_locally' }),
-    retryPendingCloudSync: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'fully_synced' }),
-    isBackupsLoading: false,
-    hasPendingCloudSync: false,
-    pendingCloudSyncError: null,
-    ...overrides,
-  };
-}
 
 function createAnalyticsFixture(overrides: {
   active1RMTrend?: Array<{ date: string; displayDate: string; epley1RM: number; setDetail: string }>;
@@ -351,14 +309,14 @@ describe('Targeted UI Refinement Regression Suite', () => {
       const defsMap = createExerciseDefinitionMap(INITIAL_EXERCISE_DEFINITIONS);
       const idx = buildFitnessIndex(
         [
-          {
+          makeTestSessionLog({
             id: 'l1',
-            workoutId: 'push-a',
+            routineId: 'push-a',
             date: '2026-10-15',
             complete: true,
             durationMinutes: 40,
             sets: { e1: [{ id: 's1', weight: '100', reps: '5', done: true }] },
-          },
+          }),
         ],
         defsMap,
         '2026-10-16'
@@ -796,29 +754,30 @@ describe('Targeted UI Refinement Regression Suite', () => {
 
       const mockFitness = createMockFitnessContext({
         logs: {
-          l1: {
+          l1: makeTestSessionLog({
             id: 'l1',
-            workoutId: 'push-a',
+            routineId: 'push-a',
             date: '2026-10-10',
             complete: true,
             durationMinutes: 40,
             sets: { 'bench-press': [{ id: 's1', weight: '100', reps: '5', done: true }] },
-          },
-          l2: {
+          }),
+          l2: makeTestSessionLog({
             id: 'l2',
-            workoutId: 'push-a',
+            routineId: 'push-a',
             date: '2026-10-18',
             complete: true,
             durationMinutes: 45,
             sets: { 'bench-press': [{ id: 's2', weight: '105', reps: '5', done: true }] },
-          },
+          }),
         },
       });
       const idx = buildFitnessIndex(mockFitness.logs);
 
       vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue({
         sortedLogs: Object.values(mockFitness.logs).sort((a, b) => b.date.localeCompare(a.date)),
-        workoutMap: new Map(INITIAL_WORKOUTS.map((w) => [w.id, w])),
+        routineMap: new Map(INITIAL_ROUTINES.map((w): [string, Routine] => [w.id, w])),
+        workoutMap: new Map(INITIAL_ROUTINES.map((w): [string, Routine] => [w.id, w])),
         index: idx,
         prEvents: [],
         getStrengthTrendForRange: () => ({
@@ -880,15 +839,23 @@ describe('Targeted UI Refinement Regression Suite', () => {
 
       vi.spyOn(useDashboardDataModule, 'useDashboardData').mockReturnValue({
         heroDateStr: 'Monday, October 12',
+        unitSystem: 'metric',
+        activeProgram: makeTestProgram(),
+        hasActiveProgram: true,
+        todayDayState: null,
+        todayRoutine: INITIAL_ROUTINES[0],
+        nextScheduledSession: null,
         stats: { totalWeight: 10000 },
         trainingStreak: { currentStreak: 2, longestStreak: 4, streakStartDate: '2026-10-10', streakEndDate: '2026-10-12' },
         trainingFrequency: { sessionsPerWeek: 3.5, completedSessions: 10, previousSessions: 9, change: 0.5, sessionsChange: 1 },
         strengthTrend: { percentChange: null, currentValue: 0, previousValue: 0, comparableExercises: 0, confidence: 'low', exerciseBreakdown: [] },
         unfinishedSession: null,
-        todayWorkout: INITIAL_WORKOUTS[0],
+        todayWorkout: INITIAL_ROUTINES[0],
         currentCycleDay: 1,
         hasWorkouts: true,
-        workouts: INITIAL_WORKOUTS,
+        routines: INITIAL_ROUTINES,
+        workouts: INITIAL_ROUTINES,
+        resetDefaultProgramsAndRoutines: vi.fn(),
         weightSummary: {
           currentWeight: denseSorted[denseSorted.length - 1][1],
           weightEntries: denseSorted,
@@ -994,6 +961,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
     it('renders AnalyticsView Adherence Rate and Average Training Gap unavailable states cleanly when baseline data is missing', () => {
       const mockFitness = createMockFitnessContext();
       vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue({
+        activeProgram: createInitialProgram('2026-10-01'),
         trainingStreak: { currentStreak: 0, longestStreak: 0 },
         adherenceInsight: { percent: 100, completedScheduled: 0, evaluatedScheduledWorkouts: 0, pendingScheduledWorkouts: 1 },
         performanceScore: { score: null, status: 'Unavailable' },
@@ -1122,7 +1090,8 @@ describe('Targeted UI Refinement Regression Suite', () => {
       const mockFitnessEmpty = createMockFitnessContext({ logs: {} });
       vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue({
         sortedLogs: [],
-        workoutMap: new Map(INITIAL_WORKOUTS.map((w) => [w.id, w])),
+        routineMap: new Map(INITIAL_ROUTINES.map((w): [string, Routine] => [w.id, w])),
+        workoutMap: new Map(INITIAL_ROUTINES.map((w): [string, Routine] => [w.id, w])),
         index: buildFitnessIndex({}),
         prEvents: [],
         getStrengthTrendForRange: () => ({ percentChange: null, comparableExercises: 0, confidence: 'low', currentValue: 0, previousValue: 0, exerciseBreakdown: [] }),
@@ -1144,30 +1113,33 @@ describe('Targeted UI Refinement Regression Suite', () => {
 
       // 2. Populated multi-month logs (Sep 2026 & Oct 2026, passed unsorted by date)
       const multiMonthLogs = [
-        {
+        makeTestSessionLog({
           id: 'l-sep',
-          workoutId: 'push-a',
+          routineId: 'push-a',
+          routineSnapshot: { name: 'Push Day A', type: 'push' },
           date: '2026-09-12',
           complete: true,
           durationMinutes: 45,
           sets: { e1: [{ id: 's-sep', weight: '80', reps: '5', done: true }] },
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'l-oct-1',
-          workoutId: 'push-a',
+          routineId: 'push-a',
+          routineSnapshot: { name: 'Push Day A', type: 'push' },
           date: '2026-10-10',
           complete: true,
           durationMinutes: 40,
           sets: { e1: [{ id: 's-oct-1', weight: '100', reps: '5', done: true }] },
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'l-oct-2',
-          workoutId: 'pull-a',
+          routineId: 'pull-a',
+          routineSnapshot: { name: 'Pull Day A', type: 'pull' },
           date: '2026-10-14',
           complete: true,
           durationMinutes: 50,
           sets: { e7: [{ id: 's-oct-2', weight: '90', reps: '10', done: true }] },
-        },
+        }),
       ];
       const mockFitnessWithLogs = createMockFitnessContext({
         logs: Object.fromEntries(multiMonthLogs.map((l) => [l.id, l])),
@@ -1182,7 +1154,8 @@ describe('Targeted UI Refinement Regression Suite', () => {
 
       vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue({
         sortedLogs: multiMonthLogs,
-        workoutMap: new Map(INITIAL_WORKOUTS.map((w) => [w.id, w])),
+        routineMap: new Map(INITIAL_ROUTINES.map((w): [string, Routine] => [w.id, w])),
+        workoutMap: new Map(INITIAL_ROUTINES.map((w): [string, Routine] => [w.id, w])),
         index: idx,
         prEvents: prEventsFixture,
         getStrengthTrendForRange: () => ({ percentChange: 12.5, comparableExercises: 1, confidence: 'low', currentValue: 116.7, previousValue: 93.3, exerciseBreakdown: [] }),
@@ -1291,16 +1264,85 @@ describe('Targeted UI Refinement Regression Suite', () => {
     });
 
     it('renders complete non-color status glyphs across past/today/future cells and separates Status vs Routines legends', () => {
-      const calWorkouts: Workout[] = [
-        { id: 'wo-push', name: 'Push A', badge: 'PUSH A', type: 'push', isCore: true, cycleDay: 1, exercises: [] },
-        { id: 'wo-rest', name: 'Rest Day', badge: 'REST', type: 'rest', isCore: true, cycleDay: 2, exercises: [] },
+      const calWorkouts: Routine[] = [
+        makeTestRoutine({ id: 'wo-push', name: 'Push A', badge: 'PUSH A', type: 'push' }),
+        makeTestRoutine({ id: 'wo-rest', name: 'Rest Day', badge: 'REST', type: 'rest' }),
       ];
-      const calWorkoutMap = new Map(calWorkouts.map((w) => [w.id, w]));
-      const calCoreMap = new Map(calWorkouts.map((w) => [w.cycleDay, w]));
-      const calLogsMap = new Map<string, any[]>([
-        ['2026-10-10', [{ id: 'l1', workoutId: 'wo-push', date: '2026-10-10', complete: true, sets: {}, durationMinutes: 40 }]],
-        ['2026-10-11', [{ id: 'l2', workoutId: 'wo-push', date: '2026-10-11', complete: false, sets: {}, durationMinutes: 15 }]],
+      const calWorkoutMap = new Map<string, Routine>(calWorkouts.map((w): [string, Routine] => [w.id, w]));
+      const calCoreMap = new Map<number, Routine>([
+        [1, calWorkouts[0]],
+        [2, calWorkouts[1]],
       ]);
+      const calLogsMap = new Map<string, any[]>([
+        ['2026-10-10', [makeTestSessionLog({ id: 'l1', routineId: 'wo-push', routineSnapshot: { name: 'Push A', type: 'push' }, date: '2026-10-10', complete: true, durationMinutes: 40 })]],
+        ['2026-10-11', [makeTestSessionLog({ id: 'l2', routineId: 'wo-push', routineSnapshot: { name: 'Push A', type: 'push' }, date: '2026-10-11', complete: false, durationMinutes: 15 })]],
+      ]);
+      const calProgram = makeTestProgram({
+        id: 'prog-cal',
+        routineIds: ['wo-push', 'wo-rest'],
+        schedule: {
+          mode: 'rotation',
+          anchorDate: '2026-10-01',
+          cycleLength: 2,
+          slots: [
+            { position: 1, kind: 'routine', routineId: 'wo-push' },
+            { position: 2, kind: 'recovery', routineId: 'wo-rest', label: 'Rest Day' },
+          ],
+          progressionMode: 'strict_calendar',
+        },
+      });
+      const baseResolver = buildProgramScheduleResolver({
+        program: calProgram,
+        routines: calWorkoutMap,
+        logsByDate: calLogsMap,
+        referenceToday: new Date('2026-10-15T12:00:00Z'),
+      });
+      const resolver = {
+        ...baseResolver,
+        getDayState: (dateOrStr: Date | string) => {
+          const dateStr = typeof dateOrStr === 'string' ? dateOrStr : `${dateOrStr.getFullYear()}-${String(dateOrStr.getMonth() + 1).padStart(2, '0')}-${String(dateOrStr.getDate()).padStart(2, '0')}`;
+          const dayNum = Number(dateStr.split('-')[2]);
+          if (dayNum === 13 || dayNum === 16) {
+            return {
+              dateStr,
+              kind: 'recovery' as const,
+              isScheduledRest: true,
+              isScheduledTraining: false,
+              isCompleted: false,
+              isSkipped: false,
+              isPartial: false,
+              isPending: false,
+              expectedRoutine: calWorkouts[1],
+              slot: { position: 2, kind: 'recovery' as const, routineId: 'wo-rest', label: 'Rest Day' },
+            };
+          }
+          if (dayNum === 18) {
+            return {
+              dateStr,
+              kind: 'unassigned' as const,
+              isScheduledRest: false,
+              isScheduledTraining: false,
+              isCompleted: false,
+              isSkipped: false,
+              isPartial: false,
+              isPending: false,
+              expectedRoutine: undefined,
+            };
+          }
+          return {
+            dateStr,
+            kind: 'routine' as const,
+            isScheduledRest: false,
+            isScheduledTraining: true,
+            isCompleted: false,
+            isSkipped: dayNum < 15 && dayNum !== 10 && dayNum !== 11,
+            isPartial: dayNum === 11,
+            isPending: dayNum >= 15,
+            expectedRoutine: calWorkouts[0],
+            slot: { position: 1, kind: 'routine' as const, routineId: 'wo-push' },
+          };
+        },
+      };
 
       vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue({
         currentDate: new Date('2026-10-15T12:00:00Z'),
@@ -1311,13 +1353,15 @@ describe('Targeted UI Refinement Regression Suite', () => {
           completedSetsByDate: {},
           plannedSetsByDate: {},
         } as any,
+        activeProgram: calProgram,
+        programScheduleResolver: resolver,
+        routineMap: calWorkoutMap,
         workoutMap: calWorkoutMap,
         coreWorkoutByCycleDayMap: calCoreMap,
         getCycleDayForDate: (d: Date) => {
           const dayNum = d.getDate();
-          // 12: past missed push; 13: past rest; 15: today scheduled push; 16: future rest; 17: future scheduled push
           if (dayNum === 13 || dayNum === 16) return 2;
-          if (dayNum === 18) return 99; // off-protocol day
+          if (dayNum === 18) return 99;
           return 1;
         },
         resolveExerciseMeta: () => ({ name: 'Bench Press', target: 'Chest' }),
@@ -1325,7 +1369,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
 
       act(() => {
         root.render(
-          <FitnessContext.Provider value={{ workouts: calWorkouts } as any}>
+          <FitnessContext.Provider value={createMockFitnessContext({ routines: calWorkouts, activeProgram: calProgram, programs: [calProgram] })}>
             <Calendar />
           </FitnessContext.Provider>
         );
@@ -1371,32 +1415,43 @@ describe('Targeted UI Refinement Regression Suite', () => {
     });
 
     it('shows scope banners, Unsaved Changes badge, inline validation, and single bottom Cancel/Save Changes actions in ExerciseEditor', () => {
+      const def = makeTestExercise({
+        id: 'bench-press',
+        name: 'Barbell Bench Press',
+        target: 'Chest',
+      });
+      const assignment = makeTestRoutineExercise({
+        id: 'assign-bench',
+        exerciseDefinitionId: 'bench-press',
+        prescribedSets: 3,
+        prescribedReps: '8',
+      });
+      const routine = makeTestRoutine({
+        id: 'push-a',
+        name: 'Push Protocol Alpha',
+        badge: 'PUSH A',
+        type: 'push',
+        exerciseAssignments: [assignment],
+      });
+
       act(() => {
         root.render(
-          <ExerciseEditor
-            exercise={{
-              id: 'bench-press',
-              exerciseDefinitionId: 'bench-press',
-              name: 'Barbell Bench Press',
-              target: 'Chest',
-              sets: 3,
-              reps: '8',
-            }}
-            workout={{
-              id: 'push-a',
-              name: 'Push Protocol Alpha',
-              badge: 'PUSH A',
-              cycleDay: 1,
-              type: 'push',
-              exercises: [],
-            } as any}
-            onSave={vi.fn()}
-            onCancel={vi.fn()}
-          />
+          <ConfirmProvider>
+            <ExerciseEditor
+              definition={def}
+              assignment={assignment}
+              routine={routine}
+              allDefinitions={[def]}
+              routines={[routine]}
+              onSaveDefinition={vi.fn()}
+              onSaveAssignment={vi.fn()}
+              onCancel={vi.fn()}
+            />
+          </ConfirmProvider>
         );
       });
 
-      expect(container.textContent).toContain('Workout-Specific Prescription');
+      expect(container.textContent).toContain('Routine-Specific Prescription · Push Protocol Alpha');
       expect(container.textContent).not.toContain('Unsaved Changes');
 
       // Single Cancel and single primary Save Changes action (no duplicate top actions or "Save Exercise")
@@ -1410,13 +1465,23 @@ describe('Targeted UI Refinement Regression Suite', () => {
       expect(saveButtonsProg).toHaveLength(1);
       expect(container.textContent).not.toContain('Save Exercise');
 
-      const defTabBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('Exercise Definition')
-      ) as HTMLButtonElement;
+      // Render in Global Library mode (no routine) so name input is editable and inline validation triggers cleanly
       act(() => {
-        defTabBtn.click();
+        root.render(
+          <ConfirmProvider>
+            <ExerciseEditor
+              definition={def}
+              assignment={null}
+              routine={null}
+              allDefinitions={[def]}
+              routines={[routine]}
+              onSaveDefinition={vi.fn()}
+              onCancel={vi.fn()}
+            />
+          </ConfirmProvider>
+        );
       });
-      expect(container.textContent).toContain('Viewing Global Definition inside Push Protocol Alpha');
+      expect(container.textContent).toContain('Global Exercise Definition');
       expect(
         Array.from(container.querySelectorAll('button')).filter((b) => b.textContent?.trim() === 'Save Changes')
       ).toHaveLength(1);
@@ -1473,7 +1538,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
         root.render(
           <FitnessContext.Provider value={mockFitness}>
             <ConfirmProvider>
-              <SessionView workoutId={INITIAL_WORKOUTS[0].id} onExit={vi.fn()} />
+              <SessionView routineId={INITIAL_ROUTINES[0].id} onExit={vi.fn()} />
             </ConfirmProvider>
           </FitnessContext.Provider>
         );
@@ -1516,17 +1581,15 @@ describe('Targeted UI Refinement Regression Suite', () => {
       mockReducedMotion = false;
       window.localStorage.clear();
 
-      const customWorkout: Workout = {
+      const customWorkout: Routine = makeTestRoutine({
         id: 'wo-finish-test',
         name: 'Push Short Protocol',
         badge: 'DAY 1 · PUSH',
         type: 'push',
-        cycleDay: 1,
-        isCore: true,
-        exercises: [
-          { exerciseDefinitionId: 'e1', sets: 2, reps: '8', note: '' },
+        exerciseAssignments: [
+          makeTestRoutineExercise({ id: 'e1', exerciseDefinitionId: 'e1', prescribedSets: 2, prescribedReps: '8', note: '' }),
         ],
-      };
+      });
 
       // Pure helper invariant checks: missing/shorter-than-programmed AND uncompleted manual extra sets must NOT count as complete
       expect(areAllProgrammedSetsDone(customWorkout, {})).toBe(false);
@@ -1585,13 +1648,20 @@ describe('Targeted UI Refinement Regression Suite', () => {
         })
       ).toBe(true);
       expect(
-        areAllProgrammedSetsDone({ ...customWorkout, exercises: [{ exerciseDefinitionId: 'e1', sets: 0, reps: '8' }] }, {})
+        areAllProgrammedSetsDone(
+          makeTestRoutine({
+            ...customWorkout,
+            exerciseAssignments: [makeTestRoutineExercise({ id: 'e1', exerciseDefinitionId: 'e1', prescribedSets: 0, prescribedReps: '8' })],
+          }),
+          {}
+        )
       ).toBe(false);
 
       const defsMap = createExerciseDefinitionMap(INITIAL_EXERCISE_DEFINITIONS);
       vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue({
         index: buildFitnessIndex([], defsMap),
         getLatestForExercise: () => null,
+        getLatestForAssignment: () => null,
         getWeightPRForExercise: () => null,
         getE1RMPRForExercise: () => null,
         getHistoryForExercise: () => [],
@@ -1599,7 +1669,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
 
       const addLog = vi.fn().mockResolvedValue({ success: true, localPersisted: true });
       const baseFitness = createMockFitnessContext({
-        workouts: [customWorkout],
+        routines: [customWorkout],
         addLog,
       });
 
@@ -1609,7 +1679,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
             <FitnessContext.Provider value={fitnessOverride}>
               <ActiveSessionProvider>
                 <ConfirmProvider>
-                  <SessionView workoutId="wo-finish-test" onExit={vi.fn()} />
+                  <SessionView routineId="wo-finish-test" onExit={vi.fn()} />
                 </ConfirmProvider>
               </ActiveSessionProvider>
             </FitnessContext.Provider>

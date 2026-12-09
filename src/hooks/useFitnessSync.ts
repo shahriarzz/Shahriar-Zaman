@@ -1,15 +1,17 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, useReducer } from 'react';
 import { auth, signInWithGoogle, onAuthStateChanged, getRedirectResult, User, deleteField } from '../lib/firebase';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrorHandler';
-import { ExerciseDefinition, Workout, SessionLog, AppState } from '../types/fitness';
+import { AppState, ExerciseDefinition, Routine, SessionLog, TrainingProgram } from '../types/fitness';
 import { authTransition, initialAuthState } from '../state/sync/authMachine';
 import { syncTransition, initialSyncPhase, selectSyncStatus, selectSyncError } from '../state/sync/syncMachine';
 import { FitnessDatabaseSnapshot, CommitFitnessSnapshotOptions } from './useFitnessData';
 import {
   sanitizeExerciseDefinition,
-  sanitizeWorkout,
-  sanitizeSessionLog
+  sanitizeRoutine,
+  sanitizeSessionLog,
+  sanitizeTrainingProgram,
 } from '../utils/fitnessCalculations';
+import { migrateV2ToV3 } from '../utils/fitnessMigration';
 import {
   readDeletedIdsTracker,
   flushPendingInMemoryTombstones,
@@ -21,38 +23,44 @@ import {
   filterTombstonesExcludingSnapshot,
   resolveLocalCloudRecord,
   mergeDefinitions,
-  mergeWorkouts,
+  mergePrograms,
+  mergeRoutines,
   mergeLogs,
-  mergeAppState
+  mergeAppState,
 } from '../utils/fitnessSyncHelpers';
-import {
-  getPendingCloudReconciliationFromDb,
-  PendingCloudReconciliation
-} from '../utils/fitnessBackupDb';
+import { getPendingCloudReconciliationFromDb, PendingCloudReconciliation } from '../utils/fitnessBackupDb';
 import {
   getExerciseDefinitions,
-  getWorkouts,
+  getPrograms,
+  getRoutines,
+  getLegacyWorkouts,
   getLogs,
   getAppState,
   saveExerciseDefinitionsBatch,
-  saveWorkoutsBatch,
+  saveProgramsBatch,
+  saveRoutinesBatch,
   saveLogsBatch,
   saveAppState,
   deleteBodyWeightFields,
   deleteExerciseDefinition,
-  deleteWorkout,
+  deleteProgram,
+  deleteRoutine,
+  deleteLegacyWorkout,
+  deleteLegacyWorkoutsBatch,
   deleteLog,
   subscribeExerciseDefinitions,
-  subscribeWorkouts,
+  subscribePrograms,
+  subscribeRoutines,
   subscribeLogs,
-  subscribeAppState
+  subscribeAppState,
 } from '../services/fitnessFirestore';
 
 export type AccountResetStatus = 'idle' | 'resetting' | 'failed';
 
 interface UseFitnessSyncProps {
   exerciseDefsRef: React.MutableRefObject<ExerciseDefinition[]>;
-  workoutsRef: React.MutableRefObject<Workout[]>;
+  programsRef: React.MutableRefObject<TrainingProgram[]>;
+  routinesRef: React.MutableRefObject<Routine[]>;
   logsRef: React.MutableRefObject<Record<string, SessionLog>>;
   appStateRef: React.MutableRefObject<AppState>;
   commitFitnessSnapshot: (
@@ -66,13 +74,14 @@ interface UseFitnessSyncProps {
 
 export function useFitnessSync({
   exerciseDefsRef,
-  workoutsRef,
+  programsRef,
+  routinesRef,
   logsRef,
   appStateRef,
   commitFitnessSnapshot,
   resetToDefaultData,
   setSyncStatus: externalSetSyncStatus,
-  hasPendingReconciliationForUid
+  hasPendingReconciliationForUid,
 }: UseFitnessSyncProps) {
   const [authState, dispatchAuth] = useReducer(authTransition, initialAuthState);
   const [syncPhase, dispatchSync] = useReducer(syncTransition, initialSyncPhase);
@@ -100,7 +109,7 @@ export function useFitnessSync({
 
   const setDomainSyncStatus = useCallback((status: 'idle' | 'syncing' | 'synced' | 'failed' | 'offline') => {
     if (status === 'failed' || status === 'offline') {
-      setDomainSyncOverride(prev => ({ status, error: prev?.error ?? null }));
+      setDomainSyncOverride((prev) => ({ status, error: prev?.error ?? null }));
     } else {
       setDomainSyncOverride(null);
     }
@@ -110,7 +119,7 @@ export function useFitnessSync({
     if (err === null) {
       setDomainSyncOverride(null);
     } else {
-      setDomainSyncOverride(prev => ({ status: prev?.status ?? 'failed', error: err }));
+      setDomainSyncOverride((prev) => ({ status: prev?.status ?? 'failed', error: err }));
     }
   }, []);
 
@@ -140,7 +149,6 @@ export function useFitnessSync({
   const publishResolvedAuthUser = useCallback((u: User | null) => {
     const nextUid = u ? u.uid : null;
     if (!committedUidRef.current && nextUid) {
-      // Entering an authenticated account from anonymous mode: clear only anonymous tombstones
       clearDeletedIdsTracker();
     }
     committedUidRef.current = nextUid;
@@ -159,14 +167,13 @@ export function useFitnessSync({
     setUser(u);
   }, []);
 
-  // Auth listener with strict sequence tokens and fenced error handling
   useEffect(() => {
     let isMounted = true;
     getRedirectResult(auth).catch((err) => {
       if (!isMounted) return;
       const message = err?.message || 'Google Sign-In redirect failed. Please try signing in again.';
       setRedirectAuthError(message);
-      console.warn("Auth redirect notice:", message);
+      console.warn('Auth redirect notice:', message);
     });
 
     const unsubscribeAuth = onAuthStateChanged(auth, async (u) => {
@@ -176,7 +183,6 @@ export function useFitnessSync({
       const accountChanged = prevCommittedUid !== nextUid || resetFencedRef.current;
 
       if (accountChanged) {
-        // Invalidate in-flight syncs immediately and fence old dataset from new user
         dispatchSync({ type: 'ACCOUNT_CHANGED' });
         setDomainSyncOverride(null);
         authGenerationRef.current += 1;
@@ -189,9 +195,6 @@ export function useFitnessSync({
       const needsReset = Boolean((prevCommittedUid && prevCommittedUid !== nextUid) || resetFencedRef.current);
 
       if (needsReset && resetToDefaultDataRef.current) {
-        // Fence React user until isolation reset succeeds.
-        // On logout (u === null), defer publishing user=null until reset completes so observers
-        // waiting for user === null never inspect pre-reset account logs.
         resetFencedRef.current = true;
         pendingAuthUserRef.current = u;
         if (u !== null) {
@@ -217,7 +220,6 @@ export function useFitnessSync({
         }
 
         if (authEventSeqRef.current !== eventSeq) {
-          // Superseded by a newer auth transition while reset was running
           return;
         }
       }
@@ -276,7 +278,7 @@ export function useFitnessSync({
     } catch (e: any) {
       dispatchAuth({ type: 'LOGIN_FAILED', error: e?.message || String(e) });
       if (e?.code !== 'auth/popup-closed-by-user' && e?.code !== 'auth/not-configured') {
-        console.warn("Sign-in notice:", e?.message || e);
+        console.warn('Sign-in notice:', e?.message || e);
       }
       throw e;
     }
@@ -296,11 +298,10 @@ export function useFitnessSync({
       await auth.signOut();
       dispatchAuth({ type: 'LOGOUT_COMPLETED' });
     } catch (e) {
-      console.error("Sign out error:", e);
+      console.error('Sign out error:', e);
     }
   }, []);
 
-  // Keep cached pending reconciliation ref synced for active user & generation
   useEffect(() => {
     const uid = user?.uid ?? null;
     if (!uid) {
@@ -314,9 +315,8 @@ export function useFitnessSync({
         if (!active || currentUidRef.current !== uid || authGenerationRef.current !== effectGen || resetFencedRef.current) {
           return;
         }
-        pendingReconciliationRef.current = rec && rec.uid === uid
-          ? { uid, generation: effectGen, record: rec }
-          : null;
+        pendingReconciliationRef.current =
+          rec && rec.uid === uid ? { uid, generation: effectGen, record: rec } : null;
       })
       .catch(() => {});
     return () => {
@@ -324,7 +324,6 @@ export function useFitnessSync({
     };
   }, [user]);
 
-  // Sync logic with guaranteed queued follow-up execution
   const syncDataBackground = useCallback(async (uid: string) => {
     if (currentUidRef.current !== uid || resetFencedRef.current) {
       return;
@@ -342,8 +341,6 @@ export function useFitnessSync({
     const isStale = () => authGenerationRef.current !== currentGen || currentUidRef.current !== uid || resetFencedRef.current;
 
     try {
-      // Load any pending cloud restore/import reconciliation for this UID before running Step 0 tombstones.
-      // Never interpret an IndexedDB read failure as "no pending reconciliation" unless a valid same-UID/epoch cache exists.
       let pendingReconciliation: PendingCloudReconciliation | null = null;
       try {
         const readRecord = await getPendingCloudReconciliationFromDb(uid);
@@ -363,8 +360,7 @@ export function useFitnessSync({
         ? { uid, generation: currentGen, record: pendingReconciliation }
         : null;
 
-      // 0. Purge offline deleted items for this UID (excluding pending restored snapshot items).
-      // Abort cloud reconciliation before touching cloud/local state if tombstone state is unavailable or invalid.
+      // 0. Flush and purge tombstones safely before syncing
       const flushBeforeSync = flushPendingInMemoryTombstones(uid);
       if (!flushBeforeSync.success) {
         const abortMsg = `Aborted background sync: failed to persist pending deletion tombstones (${flushBeforeSync.error || 'storage unavailable'}).`;
@@ -388,73 +384,87 @@ export function useFitnessSync({
         pendingReconciliation?.snapshot
       );
       const purgedDefs = new Set<string>();
+      const purgedPrograms = new Set<string>();
+      const purgedRoutines = new Set<string>();
       const purgedWorkouts = new Set<string>();
       const purgedLogs = new Set<string>();
 
-      if (deletedTracker.defs.length > 0) {
-        for (const defId of [...deletedTracker.defs]) {
-          if (isStale()) return;
-          try {
-            await deleteExerciseDefinition(uid, defId);
-            purgedDefs.add(defId);
-            removeDeletedId('defs', defId, uid);
-          } catch (e) {
-            console.warn(`Cloud deletion failed for def ${defId}, retaining in retry queue:`, e);
-          }
+      for (const defId of [...deletedTracker.defs]) {
+        if (isStale()) return;
+        try {
+          await deleteExerciseDefinition(uid, defId);
+          purgedDefs.add(defId);
+          removeDeletedId('defs', defId, uid);
+        } catch (e) {
+          console.warn(`Cloud deletion failed for def ${defId}, retaining in retry queue:`, e);
         }
       }
-      if (deletedTracker.workouts.length > 0) {
-        for (const woId of [...deletedTracker.workouts]) {
-          if (isStale()) return;
-          try {
-            await deleteWorkout(uid, woId);
-            purgedWorkouts.add(woId);
-            removeDeletedId('workouts', woId, uid);
-          } catch (e) {
-            console.warn(`Cloud deletion failed for workout ${woId}, retaining in retry queue:`, e);
-          }
+      for (const progId of [...deletedTracker.programs]) {
+        if (isStale()) return;
+        try {
+          await deleteProgram(uid, progId);
+          purgedPrograms.add(progId);
+          removeDeletedId('programs', progId, uid);
+        } catch (e) {
+          console.warn(`Cloud deletion failed for program ${progId}, retaining in retry queue:`, e);
         }
       }
-      if (deletedTracker.logs.length > 0) {
-        for (const logId of [...deletedTracker.logs]) {
-          if (isStale()) return;
-          try {
-            await deleteLog(uid, logId);
-            purgedLogs.add(logId);
-            removeDeletedId('logs', logId, uid);
-          } catch (e) {
-            console.warn(`Cloud deletion failed for log ${logId}, retaining in retry queue:`, e);
-          }
+      for (const routineId of [...deletedTracker.routines]) {
+        if (isStale()) return;
+        try {
+          await deleteRoutine(uid, routineId);
+          purgedRoutines.add(routineId);
+          removeDeletedId('routines', routineId, uid);
+        } catch (e) {
+          console.warn(`Cloud deletion failed for routine ${routineId}, retaining in retry queue:`, e);
+        }
+      }
+      for (const woId of [...deletedTracker.workouts]) {
+        if (isStale()) return;
+        try {
+          await deleteLegacyWorkout(uid, woId);
+          purgedWorkouts.add(woId);
+          removeDeletedId('workouts', woId, uid);
+        } catch (e) {
+          console.warn(`Cloud deletion failed for legacy workout ${woId}, retaining in retry queue:`, e);
+        }
+      }
+      for (const logId of [...deletedTracker.logs]) {
+        if (isStale()) return;
+        try {
+          await deleteLog(uid, logId);
+          purgedLogs.add(logId);
+          removeDeletedId('logs', logId, uid);
+        } catch (e) {
+          console.warn(`Cloud deletion failed for log ${logId}, retaining in retry queue:`, e);
         }
       }
 
       if (isStale()) return;
 
-      // Parallel download
-      const [rawCloudDefs, rawCloudWorkouts, rawCloudLogs, cloudState] = await Promise.all([
-        getExerciseDefinitions(uid),
-        getWorkouts(uid),
-        getLogs(uid),
-        getAppState(uid)
-      ]);
+      // Parallel download (including compatibility check on legacy /workouts sub-collection)
+      const [rawCloudDefs, rawCloudPrograms, rawCloudRoutines, rawCloudLegacyWorkouts, rawCloudLogs, rawCloudState] =
+        await Promise.all([
+          getExerciseDefinitions(uid),
+          getPrograms(uid),
+          getRoutines(uid),
+          getLegacyWorkouts(uid).catch(() => []),
+          getLogs(uid),
+          getAppState(uid),
+        ]);
 
       if (isStale()) return;
 
-      // Re-read pending reconciliation & tombstones, excluding records in pending snapshot
       try {
         const refreshed = await getPendingCloudReconciliationFromDb(uid);
         pendingReconciliation = refreshed && refreshed.uid === uid ? refreshed : null;
-      } catch {
-        // Retain prior pendingReconciliation already established in Step 0 for this UID/generation
-      }
+      } catch {}
       if (isStale()) return;
       pendingReconciliationRef.current = pendingReconciliation
         ? { uid, generation: currentGen, record: pendingReconciliation }
         : null;
 
       if (pendingReconciliation || hasPendingReconciliationForUidRef.current?.(uid)) {
-        // Pending backup restore/import reconciliation is active for this UID:
-        // preserve local restored state intact and do not merge pre-restore cloud data over it.
         if (!isStale()) {
           dispatchSync({ type: 'SYNC_SUCCEEDED', uid, generation: currentGen, timestamp: Date.now() });
         }
@@ -477,43 +487,92 @@ export function useFitnessSync({
       );
       const activeTracker = {
         defs: Array.from(new Set([...baseActiveTracker.defs, ...purgedDefs])),
+        programs: Array.from(new Set([...baseActiveTracker.programs, ...purgedPrograms])),
+        routines: Array.from(new Set([...baseActiveTracker.routines, ...purgedRoutines])),
         workouts: Array.from(new Set([...baseActiveTracker.workouts, ...purgedWorkouts])),
         logs: Array.from(new Set([...baseActiveTracker.logs, ...purgedLogs])),
-        weightDates: baseActiveTracker.weightDates || {}
+        weightDates: baseActiveTracker.weightDates || {},
       };
-      const cloudDefs = rawCloudDefs.filter(d => !activeTracker.defs.includes(d.id));
-      const cloudWorkouts = rawCloudWorkouts.filter(w => !activeTracker.workouts.includes(w.id));
-      const cloudLogsMap: Record<string, SessionLog> = {};
+
+      let effectiveCloudDefs = rawCloudDefs.filter((d) => !activeTracker.defs.includes(d.id));
+      let effectiveCloudPrograms = rawCloudPrograms.filter((p) => !activeTracker.programs.includes(p.id));
+      let effectiveCloudRoutines = rawCloudRoutines.filter((r) => !activeTracker.routines.includes(r.id));
+      let effectiveCloudState = rawCloudState;
+      let effectiveCloudLogsMap: Record<string, SessionLog> = {};
       Object.entries(rawCloudLogs || {}).forEach(([id, l]) => {
         if (!activeTracker.logs.includes(id)) {
-          cloudLogsMap[id] = l as SessionLog;
+          effectiveCloudLogsMap[id] = l as SessionLog;
         }
       });
 
-      // 1. Deterministic App State Sync (including cloud-persisted deletedWeightDates markers)
+      // Legacy v2 cloud migration check (idempotent, never destroys legacy workouts before canonical persistence is confirmed)
+      const legacyCloudWorkoutsToCleanup: string[] = [];
+      let migratedLegacyFromCloud = false;
+
+      if (rawCloudLegacyWorkouts.length > 0) {
+        const canonicalRoutineIdSet = new Set([
+          ...rawCloudRoutines.map((r) => r.id),
+          ...activeTracker.routines,
+          ...activeTracker.workouts,
+        ]);
+        const unmigratedWorkouts = rawCloudLegacyWorkouts.filter((w) => !canonicalRoutineIdSet.has(w.id));
+
+        if (rawCloudPrograms.length === 0 && rawCloudRoutines.length === 0 && unmigratedWorkouts.length > 0) {
+          // Account has not yet migrated on cloud: convert full v2 cloud dataset deterministically
+          const migrated = migrateV2ToV3({
+            defs: effectiveCloudDefs,
+            workouts: unmigratedWorkouts,
+            logs: effectiveCloudLogsMap,
+            appState: effectiveCloudState,
+          });
+          effectiveCloudDefs = migrated.defs;
+          effectiveCloudPrograms = migrated.programs;
+          effectiveCloudRoutines = migrated.routines;
+          effectiveCloudLogsMap = migrated.logs;
+          effectiveCloudState = migrated.appState;
+          migratedLegacyFromCloud = true;
+        } else if (unmigratedWorkouts.length > 0) {
+          // Partial coexistence: upgrade any unmigrated legacy workouts into canonical routines without creating a second default program
+          const partialMigrated = migrateV2ToV3({
+            defs: effectiveCloudDefs,
+            workouts: unmigratedWorkouts,
+            logs: effectiveCloudLogsMap,
+            appState: effectiveCloudState,
+          });
+          effectiveCloudRoutines = [...effectiveCloudRoutines, ...partialMigrated.routines];
+          migratedLegacyFromCloud = true;
+        }
+
+        // Only eligible for cleanup AFTER canonical programs/routines writes succeed
+        rawCloudLegacyWorkouts.forEach((w) => legacyCloudWorkoutsToCleanup.push(w.id));
+      }
+
+      // 1. Deterministic App State Sync
       const {
         merged: mergedState,
         needsUpload: stateNeedsUpload,
         deletedWeightDatesToSync,
         deletedWeightTimestamps,
         clearedCloudWeightMarkers,
-        clearedWeightTombstones
-      } = mergeAppState(appStateRef.current, cloudState, activeTracker.weightDates);
-      if (stateNeedsUpload || clearedCloudWeightMarkers.length > 0) {
+        clearedWeightTombstones,
+      } = mergeAppState(appStateRef.current, effectiveCloudState, activeTracker.weightDates);
+
+      if (stateNeedsUpload || migratedLegacyFromCloud || clearedCloudWeightMarkers.length > 0) {
         if (isStale()) return;
         if (clearedCloudWeightMarkers.length > 0) {
           const deletedWeightMarkersPatch: Record<string, number | ReturnType<typeof deleteField>> = {
-            ...(stateNeedsUpload ? (mergedState.deletedWeightDates || {}) : {})
+            ...(stateNeedsUpload || migratedLegacyFromCloud ? mergedState.deletedWeightDates || {} : {}),
           };
-          clearedCloudWeightMarkers.forEach(date => {
+          clearedCloudWeightMarkers.forEach((date) => {
             deletedWeightMarkersPatch[date] = deleteField();
           });
-          const appStateUploadPayload = stateNeedsUpload
-            ? { ...mergedState, deletedWeightDates: deletedWeightMarkersPatch }
-            : {
-                updatedAt: mergedState.updatedAt || Date.now(),
-                deletedWeightDates: deletedWeightMarkersPatch
-              };
+          const appStateUploadPayload =
+            stateNeedsUpload || migratedLegacyFromCloud
+              ? { ...mergedState, deletedWeightDates: deletedWeightMarkersPatch }
+              : {
+                  updatedAt: mergedState.updatedAt || Date.now(),
+                  deletedWeightDates: deletedWeightMarkersPatch,
+                };
           await saveAppState(uid, appStateUploadPayload, true);
         } else {
           await saveAppState(uid, mergedState, true);
@@ -527,12 +586,12 @@ export function useFitnessSync({
           mergedState.updatedAt || Date.now(),
           deletedWeightTimestamps
         );
-        deletedWeightDatesToSync.forEach(date => {
+        deletedWeightDatesToSync.forEach((date) => {
           removeDeletedWeightDate(date, uid);
         });
       }
       if (clearedWeightTombstones.length > 0) {
-        clearedWeightTombstones.forEach(date => {
+        clearedWeightTombstones.forEach((date) => {
           removeDeletedWeightDate(date, uid);
         });
       }
@@ -540,7 +599,7 @@ export function useFitnessSync({
       // 2. Deterministic Defs Sync
       const { merged: mergedDefs, toUpload: defsToUpload } = mergeDefinitions(
         exerciseDefsRef.current,
-        cloudDefs,
+        effectiveCloudDefs,
         activeTracker.defs
       );
       if (defsToUpload.length > 0) {
@@ -548,21 +607,38 @@ export function useFitnessSync({
         await saveExerciseDefinitionsBatch(uid, defsToUpload);
       }
 
-      // 3. Deterministic Workouts Sync
-      const { merged: mergedWorkouts, toUpload: workoutsToUpload } = mergeWorkouts(
-        workoutsRef.current,
-        cloudWorkouts,
-        activeTracker.workouts
+      // 3. Deterministic Programs Sync
+      const { merged: mergedPrograms, toUpload: programsToUpload } = mergePrograms(
+        programsRef.current,
+        effectiveCloudPrograms,
+        activeTracker.programs
       );
-      if (workoutsToUpload.length > 0) {
+      const cloudProgramsToPersist = migratedLegacyFromCloud
+        ? Array.from(new Map([...effectiveCloudPrograms, ...programsToUpload].map((p) => [p.id, p])).values())
+        : programsToUpload;
+      if (cloudProgramsToPersist.length > 0) {
         if (isStale()) return;
-        await saveWorkoutsBatch(uid, workoutsToUpload);
+        await saveProgramsBatch(uid, cloudProgramsToPersist);
       }
 
-      // 4. Deterministic Logs Sync
+      // 4. Deterministic Routines Sync
+      const { merged: mergedRoutines, toUpload: routinesToUpload } = mergeRoutines(
+        routinesRef.current,
+        effectiveCloudRoutines,
+        activeTracker.routines
+      );
+      const cloudRoutinesToPersist = migratedLegacyFromCloud
+        ? Array.from(new Map([...effectiveCloudRoutines, ...routinesToUpload].map((r) => [r.id, r])).values())
+        : routinesToUpload;
+      if (cloudRoutinesToPersist.length > 0) {
+        if (isStale()) return;
+        await saveRoutinesBatch(uid, cloudRoutinesToPersist);
+      }
+
+      // 5. Deterministic Logs Sync
       const { merged: mergedLogs, toUpload: logsToUpload } = mergeLogs(
         logsRef.current,
-        cloudLogsMap,
+        effectiveCloudLogsMap,
         activeTracker.logs
       );
       if (Object.keys(logsToUpload).length > 0) {
@@ -572,13 +648,14 @@ export function useFitnessSync({
 
       if (isStale()) return;
 
-      // Commit all synced state through canonical local persistence boundary
+      // Commit canonical local snapshot BEFORE deleting any legacy cloud workouts
       const commitResult = commitFitnessSnapshot(
         {
           appState: mergedState,
           exerciseDefinitions: mergedDefs,
-          workouts: mergedWorkouts,
-          logs: mergedLogs
+          programs: mergedPrograms,
+          routines: mergedRoutines,
+          logs: mergedLogs,
         },
         pendingReconciliation ? { preserveResetOrigin: true } : undefined
       );
@@ -588,6 +665,15 @@ export function useFitnessSync({
         throw new Error(commitErrMsg);
       }
 
+      // 6. Clean up legacy /workouts documents ONLY after canonical programs & routines are persisted locally and in cloud
+      if (legacyCloudWorkoutsToCleanup.length > 0 && mergedRoutines.length >= 0 && mergedPrograms.length >= 0) {
+        try {
+          await deleteLegacyWorkoutsBatch(uid, legacyCloudWorkoutsToCleanup);
+        } catch (cleanupErr) {
+          console.warn('Non-fatal error cleaning up migrated legacy cloud workouts:', cleanupErr);
+        }
+      }
+
       if (!isStale()) {
         dispatchSync({ type: 'SYNC_SUCCEEDED', uid, generation: currentGen, timestamp: Date.now() });
       }
@@ -595,18 +681,20 @@ export function useFitnessSync({
       if (isStale()) {
         return;
       }
-      console.error("Background sync error:", err);
+      console.error('Background sync error:', err);
       handleFirestoreError(err, OperationType.GET, `users/${uid}`);
-      const isOffline = (typeof navigator !== 'undefined' && !navigator.onLine) ||
-        (err?.code === 'unavailable' || String(err?.message || '').toLowerCase().includes('offline'));
+      const isOffline =
+        (typeof navigator !== 'undefined' && !navigator.onLine) ||
+        err?.code === 'unavailable' ||
+        String(err?.message || '').toLowerCase().includes('offline');
       dispatchSync({
         type: 'SYNC_FAILED',
         uid,
         generation: currentGen,
         error: isOffline
-          ? "Operating in offline mode (local-first)."
-          : (err?.message || "Cloud synchronization failed. Operating in offline mode."),
-        isOffline
+          ? 'Operating in offline mode (local-first).'
+          : err?.message || 'Cloud synchronization failed. Operating in offline mode.',
+        isOffline,
       });
       throw err;
     } finally {
@@ -625,7 +713,7 @@ export function useFitnessSync({
         }
       }
     }
-  }, [exerciseDefsRef, workoutsRef, logsRef, appStateRef, commitFitnessSnapshot]);
+  }, [exerciseDefsRef, programsRef, routinesRef, logsRef, appStateRef, commitFitnessSnapshot]);
 
   // Realtime Listeners
   useEffect(() => {
@@ -643,9 +731,10 @@ export function useFitnessSync({
       } catch (err: any) {
         if (!isListenerValid()) return;
 
-        const isOffline = (typeof navigator !== 'undefined' && !navigator.onLine) ||
-                          err?.code === 'unavailable' ||
-                          (err?.message || '').toLowerCase().includes('offline');
+        const isOffline =
+          (typeof navigator !== 'undefined' && !navigator.onLine) ||
+          err?.code === 'unavailable' ||
+          (err?.message || '').toLowerCase().includes('offline');
 
         if (isOffline) {
           if (isListenerValid()) {
@@ -653,8 +742,8 @@ export function useFitnessSync({
               type: 'SYNC_FAILED',
               uid: user.uid,
               generation: authGenerationRef.current,
-              error: "Working offline. Synchronization will resume when connection is restored.",
-              isOffline: true
+              error: 'Working offline. Synchronization will resume when connection is restored.',
+              isOffline: true,
             });
           }
           return;
@@ -666,7 +755,7 @@ export function useFitnessSync({
             type: 'RETRY_SCHEDULED',
             uid: user.uid,
             attempt,
-            nextRetryAt
+            nextRetryAt,
           });
           retryTimeoutId = setTimeout(() => executeWithRetry(retriesLeft - 1, delayMs * 2, attempt + 1), delayMs);
         } else if (isListenerValid()) {
@@ -674,7 +763,7 @@ export function useFitnessSync({
             type: 'SYNC_FAILED',
             uid: user.uid,
             generation: authGenerationRef.current,
-            error: "Cloud synchronization failed."
+            error: 'Cloud synchronization failed.',
           });
         }
       }
@@ -687,7 +776,7 @@ export function useFitnessSync({
         setDomainSyncStatus('failed');
         setDomainSyncError(
           getTombstonePersistenceError(user.uid) ||
-          'Deletion tombstone state is unavailable; cloud sync is paused to prevent deleted records from reappearing.'
+            'Deletion tombstone state is unavailable; cloud sync is paused to prevent deleted records from reappearing.'
         );
         return null;
       }
@@ -713,30 +802,25 @@ export function useFitnessSync({
         let hasChanges = false;
         const current = [...exerciseDefsRef.current];
         const tombstones = activeTracker.defs;
-        changes.forEach(change => {
+        changes.forEach((change) => {
           const id = change.doc.id;
           const isTombstoned = tombstones.includes(id);
           if (change.type === 'added' || change.type === 'modified') {
             const cloudDef = sanitizeExerciseDefinition(change.doc.data(), id);
-            const idx = current.findIndex(d => d.id === id);
+            const idx = current.findIndex((d) => d.id === id);
             const localDef = idx !== -1 ? current[idx] : null;
             const result = resolveLocalCloudRecord(localDef, cloudDef, isTombstoned);
 
             if (result.winner === 'cloud' && result.resolved) {
-              if (idx === -1) {
-                current.push(result.resolved);
-              } else {
-                current[idx] = result.resolved;
-              }
+              if (idx === -1) current.push(result.resolved);
+              else current[idx] = result.resolved;
               hasChanges = true;
-            } else if (result.winner === 'tombstone') {
-              if (idx !== -1) {
-                current.splice(idx, 1);
-                hasChanges = true;
-              }
+            } else if (result.winner === 'tombstone' && idx !== -1) {
+              current.splice(idx, 1);
+              hasChanges = true;
             }
           } else if (change.type === 'removed') {
-            const idx = current.findIndex(d => d.id === id);
+            const idx = current.findIndex((d) => d.id === id);
             if (idx !== -1 && !change.doc.metadata.hasPendingWrites) {
               current.splice(idx, 1);
               hasChanges = true;
@@ -747,14 +831,13 @@ export function useFitnessSync({
           try {
             const commitResult = commitFitnessSnapshot({ exerciseDefinitions: current });
             if (!commitResult || commitResult.success !== true) {
-              console.error("Realtime exercise definitions commit returned unsuccessful result.");
               setDomainSyncStatus('failed');
-              setDomainSyncError("Cloud exercise update received, but local storage commit failed.");
+              setDomainSyncError('Cloud exercise update received, but local storage commit failed.');
             }
           } catch (err) {
-            console.error("Failed persisting realtime exercise definitions:", err);
+            console.error('Failed persisting realtime exercise definitions:', err);
             setDomainSyncStatus('failed');
-            setDomainSyncError("Cloud exercise update received, but local storage commit failed.");
+            setDomainSyncError('Cloud exercise update received, but local storage commit failed.');
           }
         }
       },
@@ -764,39 +847,34 @@ export function useFitnessSync({
       }
     );
 
-    const unsubWorkouts = subscribeWorkouts(
+    const unsubPrograms = subscribePrograms(
       user.uid,
       (changes) => {
         if (!isListenerValid() || isPendingReconcileActive(user.uid)) return;
         const activeTracker = readActiveTombstonesOrPause();
         if (!activeTracker) return;
         let hasChanges = false;
-        const current = [...workoutsRef.current];
-        const tombstones = activeTracker.workouts;
-        changes.forEach(change => {
+        const current = [...programsRef.current];
+        const tombstones = activeTracker.programs;
+        changes.forEach((change) => {
           const id = change.doc.id;
           const isTombstoned = tombstones.includes(id);
           if (change.type === 'added' || change.type === 'modified') {
-            const cloudW = sanitizeWorkout(change.doc.data(), id);
-            const idx = current.findIndex(w => w.id === id);
-            const localW = idx !== -1 ? current[idx] : null;
-            const result = resolveLocalCloudRecord(localW, cloudW, isTombstoned);
+            const cloudP = sanitizeTrainingProgram(change.doc.data(), id);
+            const idx = current.findIndex((p) => p.id === id);
+            const localP = idx !== -1 ? current[idx] : null;
+            const result = resolveLocalCloudRecord(localP, cloudP, isTombstoned);
 
             if (result.winner === 'cloud' && result.resolved) {
-              if (idx === -1) {
-                current.push(result.resolved);
-              } else {
-                current[idx] = result.resolved;
-              }
+              if (idx === -1) current.push(result.resolved);
+              else current[idx] = result.resolved;
               hasChanges = true;
-            } else if (result.winner === 'tombstone') {
-              if (idx !== -1) {
-                current.splice(idx, 1);
-                hasChanges = true;
-              }
+            } else if (result.winner === 'tombstone' && idx !== -1) {
+              current.splice(idx, 1);
+              hasChanges = true;
             }
           } else if (change.type === 'removed') {
-            const idx = current.findIndex(w => w.id === id);
+            const idx = current.findIndex((p) => p.id === id);
             if (idx !== -1 && !change.doc.metadata.hasPendingWrites) {
               current.splice(idx, 1);
               hasChanges = true;
@@ -805,22 +883,75 @@ export function useFitnessSync({
         });
         if (hasChanges) {
           try {
-            const commitResult = commitFitnessSnapshot({ workouts: current });
+            const commitResult = commitFitnessSnapshot({ programs: current });
             if (!commitResult || commitResult.success !== true) {
-              console.error("Realtime workouts commit returned unsuccessful result.");
               setDomainSyncStatus('failed');
-              setDomainSyncError("Cloud workout update received, but local storage commit failed.");
+              setDomainSyncError('Cloud program update received, but local storage commit failed.');
             }
           } catch (err) {
-            console.error("Failed persisting realtime workouts:", err);
+            console.error('Failed persisting realtime programs:', err);
             setDomainSyncStatus('failed');
-            setDomainSyncError("Cloud workout update received, but local storage commit failed.");
+            setDomainSyncError('Cloud program update received, but local storage commit failed.');
           }
         }
       },
       (err) => {
         if (!isListenerValid()) return;
-        handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/workouts`);
+        handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/programs`);
+      }
+    );
+
+    const unsubRoutines = subscribeRoutines(
+      user.uid,
+      (changes) => {
+        if (!isListenerValid() || isPendingReconcileActive(user.uid)) return;
+        const activeTracker = readActiveTombstonesOrPause();
+        if (!activeTracker) return;
+        let hasChanges = false;
+        const current = [...routinesRef.current];
+        const tombstones = activeTracker.routines;
+        changes.forEach((change) => {
+          const id = change.doc.id;
+          const isTombstoned = tombstones.includes(id);
+          if (change.type === 'added' || change.type === 'modified') {
+            const cloudR = sanitizeRoutine(change.doc.data(), id);
+            const idx = current.findIndex((r) => r.id === id);
+            const localR = idx !== -1 ? current[idx] : null;
+            const result = resolveLocalCloudRecord(localR, cloudR, isTombstoned);
+
+            if (result.winner === 'cloud' && result.resolved) {
+              if (idx === -1) current.push(result.resolved);
+              else current[idx] = result.resolved;
+              hasChanges = true;
+            } else if (result.winner === 'tombstone' && idx !== -1) {
+              current.splice(idx, 1);
+              hasChanges = true;
+            }
+          } else if (change.type === 'removed') {
+            const idx = current.findIndex((r) => r.id === id);
+            if (idx !== -1 && !change.doc.metadata.hasPendingWrites) {
+              current.splice(idx, 1);
+              hasChanges = true;
+            }
+          }
+        });
+        if (hasChanges) {
+          try {
+            const commitResult = commitFitnessSnapshot({ routines: current });
+            if (!commitResult || commitResult.success !== true) {
+              setDomainSyncStatus('failed');
+              setDomainSyncError('Cloud routine update received, but local storage commit failed.');
+            }
+          } catch (err) {
+            console.error('Failed persisting realtime routines:', err);
+            setDomainSyncStatus('failed');
+            setDomainSyncError('Cloud routine update received, but local storage commit failed.');
+          }
+        }
+      },
+      (err) => {
+        if (!isListenerValid()) return;
+        handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/routines`);
       }
     );
 
@@ -833,7 +964,7 @@ export function useFitnessSync({
         let hasChanges = false;
         const current = { ...logsRef.current };
         const tombstones = activeTracker.logs;
-        changes.forEach(change => {
+        changes.forEach((change) => {
           const id = change.doc.id;
           const isTombstoned = tombstones.includes(id);
           if (change.type === 'added' || change.type === 'modified') {
@@ -844,11 +975,9 @@ export function useFitnessSync({
             if (result.winner === 'cloud' && result.resolved) {
               current[id] = result.resolved;
               hasChanges = true;
-            } else if (result.winner === 'tombstone') {
-              if (current[id]) {
-                delete current[id];
-                hasChanges = true;
-              }
+            } else if (result.winner === 'tombstone' && current[id]) {
+              delete current[id];
+              hasChanges = true;
             }
           } else if (change.type === 'removed') {
             if (current[id] && !change.doc.metadata.hasPendingWrites) {
@@ -861,14 +990,13 @@ export function useFitnessSync({
           try {
             const commitResult = commitFitnessSnapshot({ logs: current });
             if (!commitResult || commitResult.success !== true) {
-              console.error("Realtime logs commit returned unsuccessful result.");
               setDomainSyncStatus('failed');
-              setDomainSyncError("Cloud log update received, but local storage commit failed.");
+              setDomainSyncError('Cloud log update received, but local storage commit failed.');
             }
           } catch (err) {
-            console.error("Failed persisting realtime logs:", err);
+            console.error('Failed persisting realtime logs:', err);
             setDomainSyncStatus('failed');
-            setDomainSyncError("Cloud log update received, but local storage commit failed.");
+            setDomainSyncError('Cloud log update received, but local storage commit failed.');
           }
         }
       },
@@ -891,14 +1019,13 @@ export function useFitnessSync({
             try {
               const commitResult = commitFitnessSnapshot({ appState: merged });
               if (!commitResult || commitResult.success !== true) {
-                console.error("Realtime appState commit returned unsuccessful result.");
                 setDomainSyncStatus('failed');
-                setDomainSyncError("Cloud profile update received, but local storage commit failed.");
+                setDomainSyncError('Cloud profile update received, but local storage commit failed.');
               }
             } catch (err) {
-              console.error("Failed persisting realtime appState:", err);
+              console.error('Failed persisting realtime appState:', err);
               setDomainSyncStatus('failed');
-              setDomainSyncError("Cloud profile update received, but local storage commit failed.");
+              setDomainSyncError('Cloud profile update received, but local storage commit failed.');
             }
           }
         }
@@ -916,12 +1043,25 @@ export function useFitnessSync({
       isMounted = false;
       window.removeEventListener('online', handleOnline);
       if (unsubDefs) unsubDefs();
-      if (unsubWorkouts) unsubWorkouts();
+      if (unsubPrograms) unsubPrograms();
+      if (unsubRoutines) unsubRoutines();
       if (unsubLogs) unsubLogs();
       if (unsubState) unsubState();
       if (retryTimeoutId) clearTimeout(retryTimeoutId);
     };
-  }, [user, syncDataBackground, exerciseDefsRef, workoutsRef, logsRef, appStateRef, commitFitnessSnapshot, setDomainSyncStatus, setDomainSyncError]);
+  }, [
+    user,
+    syncDataBackground,
+    exerciseDefsRef,
+    programsRef,
+    routinesRef,
+    logsRef,
+    appStateRef,
+    commitFitnessSnapshot,
+    setDomainSyncStatus,
+    setDomainSyncError,
+    isPendingReconcileActive,
+  ]);
 
   const retrySync = useCallback(() => {
     if (user && !resetFencedRef.current) {
@@ -929,37 +1069,40 @@ export function useFitnessSync({
     }
   }, [user, syncDataBackground]);
 
-  return useMemo(() => ({
-    user,
-    loading,
-    syncStatus,
-    syncError,
-    authError,
-    setSyncStatus: setDomainSyncStatus,
-    setSyncError: setDomainSyncError,
-    login,
-    logout,
-    retrySync,
-    authState,
-    syncPhase,
-    accountResetStatus,
-    accountResetError,
-    retryAccountReset
-  }), [
-    user,
-    loading,
-    syncStatus,
-    syncError,
-    authError,
-    setDomainSyncStatus,
-    setDomainSyncError,
-    login,
-    logout,
-    retrySync,
-    authState,
-    syncPhase,
-    accountResetStatus,
-    accountResetError,
-    retryAccountReset
-  ]);
+  return useMemo(
+    () => ({
+      user,
+      loading,
+      syncStatus,
+      syncError,
+      authError,
+      setSyncStatus: setDomainSyncStatus,
+      setSyncError: setDomainSyncError,
+      login,
+      logout,
+      retrySync,
+      authState,
+      syncPhase,
+      accountResetStatus,
+      accountResetError,
+      retryAccountReset,
+    }),
+    [
+      user,
+      loading,
+      syncStatus,
+      syncError,
+      authError,
+      setDomainSyncStatus,
+      setDomainSyncError,
+      login,
+      logout,
+      retrySync,
+      authState,
+      syncPhase,
+      accountResetStatus,
+      accountResetError,
+      retryAccountReset,
+    ]
+  );
 }
