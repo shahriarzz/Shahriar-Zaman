@@ -49,6 +49,7 @@ import {
   backfillBuiltInExerciseDefinitions,
   isValidExerciseLoadMode,
   isValidMovementPattern,
+  resolveExerciseLoadMode,
 } from './exerciseResolver';
 import {
   convertWeightInputToKg,
@@ -58,6 +59,26 @@ import {
 } from './unitConversion';
 
 export const PRE_V3_MIGRATION_BACKUP_KEY = 'gl_pre_v3_migration_backup';
+
+function sanitizeMigratedExerciseDefinition(raw: any, fallbackId: string = ''): ExerciseDefinition {
+  const sanitized = sanitizeExerciseDefinition(raw, fallbackId);
+  if (isValidExerciseLoadMode(raw?.loadMode)) {
+    return sanitized;
+  }
+  const inferredLoadMode = resolveExerciseLoadMode({
+    name: sanitized.name,
+    equipment: sanitized.equipment,
+    customEquipment: sanitized.customEquipment,
+    tags: sanitized.tags,
+    loadMode: raw?.loadMode,
+  });
+  const hasExplicitTrackingMode = typeof raw?.trackingMode === 'string' && raw.trackingMode.trim().length > 0;
+  return {
+    ...sanitized,
+    loadMode: inferredLoadMode,
+    ...(!hasExplicitTrackingMode && inferredLoadMode === 'bodyweight' ? { trackingMode: 'reps_only' as const } : {}),
+  };
+}
 
 function deriveInitialLegacyWorkouts(): LegacyWorkout[] {
   const slotByRoutineId = new Map<string, ScheduleSlot>();
@@ -90,7 +111,7 @@ function deriveInitialLegacyWorkouts(): LegacyWorkout[] {
 }
 
 function cleanOptionalExerciseMetadata(def: ExerciseDefinition): ExerciseDefinition {
-  const sanitized = sanitizeExerciseDefinition(def, def.id);
+  const sanitized = sanitizeMigratedExerciseDefinition(def, def.id);
   const { loadMode: rawLoadMode, movementPattern: rawPattern, ...rest } = sanitized;
   return {
     ...rest,
@@ -165,7 +186,7 @@ export function extractExerciseDefinitionsFromWorkouts(
 
       if (!defMap.has(defId)) {
         const defName = ex?.name?.trim() || 'Exercise';
-        const newDef = sanitizeExerciseDefinition(
+        const newDef = sanitizeMigratedExerciseDefinition(
           {
             id: defId,
             name: defName,
@@ -387,7 +408,7 @@ export function migrateV2ToV3(input: MigrateV2ToV3Input): MigrateV2ToV3Result {
   const defMap = new Map<string, ExerciseDefinition>();
   rawDefs.forEach((rawDef, idx) => {
     if (!rawDef || typeof rawDef !== 'object') return;
-    const sanitized = sanitizeExerciseDefinition(rawDef, rawDef.id || `ex_${idx}`);
+    const sanitized = sanitizeMigratedExerciseDefinition(rawDef, rawDef.id || `ex_${idx}`);
     if (!sanitized.id || defMap.has(sanitized.id)) return;
     const { def: withDefaults } = applyBuiltInExerciseDefaults(sanitized);
     defMap.set(withDefaults.id, withDefaults);

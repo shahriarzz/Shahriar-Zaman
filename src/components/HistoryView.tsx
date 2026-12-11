@@ -112,7 +112,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const {
     sortedLogs,
     routineMap,
-    workoutMap,
     index,
     prEvents,
     getStrengthTrendForRange,
@@ -407,7 +406,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
     return sortedLogs.filter((session) => {
       const rId = session.routineId || (session as { workoutId?: string }).workoutId || '';
-      const wo = routineMap?.get(rId) || workoutMap?.get(rId);
+      const wo = routineMap?.get(rId);
       const snapName = session.routineSnapshot?.name?.trim();
       const workoutName =
         snapName && snapName !== 'Archived / Removed Routine'
@@ -428,7 +427,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
       return matchesDate || matchesWorkout || matchesExercises || matchesId;
     });
-  }, [sortedLogs, routineMap, workoutMap, search, index.exerciseMetaById]);
+  }, [sortedLogs, routineMap, search, index.exerciseMetaById]);
 
   const isSearchingSessions = search.trim() !== '';
   const visibleSessions = React.useMemo(() => {
@@ -441,7 +440,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   useEffect(() => {
     if (activeView !== 'sessions') return;
     const selector = pendingScrollSelectorRef.current;
-    if (!selector || typeof window === 'undefined') return;
+    if (!selector || typeof window === 'undefined' || typeof requestAnimationFrame !== 'function') return;
     const rafId = requestAnimationFrame(() => {
       const targetEl = document.querySelector(selector) as HTMLElement | null;
       if (targetEl) {
@@ -453,7 +452,11 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         pendingScrollSelectorRef.current = null;
       }
     });
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+      }
+    };
   }, [activeView, expandedDate, selectedExKey, visibleSessions.length, shouldReduceMotion]);
 
   const clearFilter = () => {
@@ -532,13 +535,13 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     () =>
       compileMonthlySummaries({
         sortedLogs,
-        workoutMap,
+        routineMap,
         exerciseMetaById: index.exerciseMetaById,
         prEvents: prEvents || [],
         getVolumeForRange,
         todayStr: effectiveTodayStr,
       }),
-    [sortedLogs, workoutMap, index.exerciseMetaById, prEvents, getVolumeForRange, effectiveTodayStr]
+    [sortedLogs, routineMap, index.exerciseMetaById, prEvents, getVolumeForRange, effectiveTodayStr]
   );
 
   const latestMonthlySummary = React.useMemo(() => {
@@ -636,7 +639,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       {activeView === 'exercises' ? (
         <HistoryExercisesView
           index={index}
-          workoutMap={routineMap}
+          routineMap={routineMap}
           prEvents={prEvents || []}
           loading={Boolean(loading)}
           todayStr={effectiveTodayStr}
@@ -1171,7 +1174,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               <div className="space-y-3">
                 {visibleSessions.map((session, sIdx) => {
                   const rId = session.routineId || (session as { workoutId?: string }).workoutId || '';
-                  const workout = routineMap?.get(rId) ?? workoutMap?.get(rId);
+                  const workout = routineMap?.get(rId);
                   const snapName = session.routineSnapshot?.name?.trim();
                   const routineName =
                     snapName && snapName !== 'Archived / Removed Routine'

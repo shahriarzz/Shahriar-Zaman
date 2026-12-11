@@ -8,8 +8,9 @@ import { FitnessContext } from '../context/FitnessContext';
 import { FitnessDerivedProvider } from '../context/FitnessDerivedContext';
 import { ConfirmProvider } from '../context/ConfirmContext';
 import { ActiveSessionProvider, useActiveSessionMeta } from '../context/ActiveSessionContext';
-import { INITIAL_WORKOUTS, INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
+import { INITIAL_ROUTINES, INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
 import { SetLog } from '../types/fitness';
+import { createMockFitnessContext } from './testFixtures';
 import {
   buildFitnessIndex,
   selectLifetimeStats,
@@ -166,18 +167,10 @@ describe('8.1 Canonical Selector Correctness & Index Scaling Invariants', () => 
         return React.createElement(React.Fragment, null, children);
       }
 
-      const mockFitness: any = {
-        user: null,
-        loading: false,
-        syncStatus: 'idle',
-        syncError: null,
+      const mockFitness = createMockFitnessContext({
         exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-        workouts: INITIAL_WORKOUTS,
-        logs: {},
-        appState: { cycleStart: '2026-10-01' },
-        addLog: vi.fn().mockResolvedValue({ success: true, localPersisted: true, cloudPersisted: false, cloudAttempted: false }),
-        updateCycleStart: vi.fn().mockResolvedValue(undefined),
-      };
+        routines: INITIAL_ROUTINES,
+      });
 
       await act(async () => {
         root.render(
@@ -187,7 +180,7 @@ describe('8.1 Canonical Selector Correctness & Index Scaling Invariants', () => 
                 React.createElement(ConfirmProvider, null,
                   React.createElement(TrackingShell, null,
                     React.createElement(SessionView, {
-                      workoutId: 'push-a',
+                      routineId: 'push-a',
                       onExit: vi.fn(),
                       onCardCommit: onCardCommit
                     })
@@ -199,8 +192,8 @@ describe('8.1 Canonical Selector Correctness & Index Scaling Invariants', () => 
         );
       });
 
-      const baselineE1Commits = cardCommits['e1'] || 0;
-      const baselineE2Commits = cardCommits['e2'] || 0;
+      const baselineE1Commits = cardCommits['push-a__ex_0'] || 0;
+      const baselineE2Commits = cardCommits['push-a__ex_1'] || 0;
       const baselineShellCommits = shellCommits;
 
       expect(baselineE1Commits).toBeGreaterThan(0);
@@ -225,10 +218,10 @@ describe('8.1 Canonical Selector Correctness & Index Scaling Invariants', () => 
       }
 
       // 1. Edited card committed updates to reflect typed values
-      expect(cardCommits['e1']).toBeGreaterThan(baselineE1Commits);
+      expect(cardCommits['push-a__ex_0']).toBeGreaterThan(baselineE1Commits);
 
       // 2. Unaffected card committed ZERO extra renders (React.memo bailout)
-      expect(cardCommits['e2']).toBe(baselineE2Commits);
+      expect(cardCommits['push-a__ex_1']).toBe(baselineE2Commits);
 
       // 3. Application shell committed ZERO extra renders
       expect(shellCommits).toBe(baselineShellCommits);

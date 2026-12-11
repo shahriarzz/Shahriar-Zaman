@@ -58,6 +58,8 @@ export interface SetPrescription {
   type: SetType;
   targetReps?: string;
   targetWeightKg?: number;
+  targetDurationSeconds?: number;
+  targetDistanceMeters?: number;
   targetRpe?: number;
   targetRir?: number;
   restSeconds?: number;
@@ -216,6 +218,7 @@ export interface RoutineSnapshot {
   name: string;
   type: WorkoutType;
   badge?: string;
+  description?: string;
 }
 
 export interface ExerciseSnapshot {
@@ -236,6 +239,20 @@ export interface ExerciseSnapshot {
   metadataIncomplete?: boolean;
 }
 
+export interface HistoricalScheduleSnapshot {
+  programId?: string;
+  programName?: string;
+  mode?: ProgramSchedule['mode'];
+  schedulePosition?: number | null;
+  weekday?: WeekdayIndex;
+  kind?: ScheduleSlotKind | 'unassigned';
+  expectedRoutineId?: string | null;
+  expectedRoutineName?: string;
+  wasScheduledDay?: boolean;
+  wasScheduledRoutineMatch?: boolean;
+  label?: string;
+}
+
 export interface SessionLog {
   id: string;
   routineId: string;
@@ -244,6 +261,8 @@ export interface SessionLog {
   sets: Record<string, SetLog[]>; // routineExerciseId -> SetLog[]
   routineSnapshot: RoutineSnapshot;
   exerciseSnapshots: Record<string, ExerciseSnapshot>; // routineExerciseId -> ExerciseSnapshot
+  scheduleOccurrenceId?: string | null;
+  scheduleSnapshot?: HistoricalScheduleSnapshot | null;
   complete: boolean;
   durationMinutes: number;
   migrationWarnings?: string[];
@@ -301,6 +320,9 @@ export interface ActiveSessionDraft {
   /** Keyed by routineExerciseId -> performed exerciseDefinitionId for session-only swaps */
   exerciseSubstitutions?: Record<string, string>;
   routineSnapshot: RoutineSnapshot;
+  routineSnapshotAtStart?: Routine;
+  scheduleOccurrenceId?: string | null;
+  scheduleSnapshot?: HistoricalScheduleSnapshot | null;
   exerciseSnapshots: Record<string, ExerciseSnapshot>;
   completionLogId?: string;
   migrationWarning?: string;

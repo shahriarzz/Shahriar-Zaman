@@ -60,24 +60,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
     hasActiveProgram,
     todayDayState,
     todayRoutine,
-    nextScheduledSession,
+    nextUpcomingSession,
     trainingStreak,
     trainingFrequency,
     strengthTrend,
     unfinishedSession,
-    todayWorkout,
-    currentCycleDay,
-    hasWorkouts,
+    hasRoutines,
     routines,
     weightSummary,
     recentMilestones,
     clearActiveSession,
     resetToCycleDay1,
-    reloadInitialWorkouts,
+    resetDefaultProgramsAndRoutines,
     isTodayCompleted,
     todayCompletedSummary,
     previousProtocolSummary,
-    nextScheduledWorkout,
     adherence
   } = useDashboardData();
 
@@ -155,7 +152,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         ? weightSummary.weightEntries.reduce((latest, [d]) => (d > latest ? d : latest), weightSummary.weightEntries[0][0])
         : null;
 
-  const activeRoutine = todayRoutine ?? todayWorkout;
+  const activeRoutine = todayRoutine;
   const isTodayRest = Boolean(todayDayState?.isScheduledRest || activeRoutine?.type === 'rest');
 
   const schedulePeriodInfo = activeProgram
@@ -167,8 +164,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const slotBadgeText = (() => {
     if (!activeProgram) return '';
     if (activeProgram.schedule.mode === 'rotation') {
-      const pos = todayDayState?.schedulePosition ?? currentCycleDay;
-      return `DAY ${pos} / ${activeProgram.schedule.cycleLength}`;
+      const pos = todayDayState?.schedulePosition;
+      return pos != null ? `DAY ${pos} / ${activeProgram.schedule.cycleLength}` : `${activeProgram.schedule.cycleLength}-DAY ROTATION`;
     }
     if (todayDayState) {
       return `${WEEKDAY_NAMES[todayDayState.weekday].toUpperCase()} · WEEKLY`;
@@ -176,11 +173,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
     return 'WEEKLY';
   })();
 
-  const nextScheduledLabel = nextScheduledSession?.routine
-    ? `${nextScheduledSession.schedulePosition != null ? `Day ${nextScheduledSession.schedulePosition} · ` : `${WEEKDAY_NAMES[nextScheduledSession.weekday]} · `}${nextScheduledSession.routine.name}`
-    : nextScheduledWorkout
-      ? nextScheduledWorkout.name
-      : null;
+  const nextScheduledLabel = nextUpcomingSession?.routine
+    ? `${nextUpcomingSession.schedulePosition != null ? `Day ${nextUpcomingSession.schedulePosition} · ` : `${WEEKDAY_NAMES[nextUpcomingSession.weekday]} · `}${nextUpcomingSession.routine.name}`
+    : null;
 
   const formattedCurrentWeight = (() => {
     const raw = weightSummary.currentWeight;
@@ -332,7 +327,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <Banner
               variant="warning"
               badge="UNFINISHED SESSION RESTORED"
-              title={unfinishedSession.workout.name}
+              title={unfinishedSession.routine.name}
               description={`Started ${unfinishedSession.relativeTime}`}
               action={
                 <div className="flex items-center gap-2 w-full sm:w-auto">
@@ -380,7 +375,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           variant="standard"
           padding="section"
         >
-          {!hasWorkouts ? (
+          {!hasRoutines ? (
             <EmptyState
               icon={Dumbbell}
               title="Routines Library Is Empty"
@@ -388,7 +383,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               action={{
                 label: 'Reload Engine',
                 onClick: () => {
-                  reloadInitialWorkouts();
+                  resetDefaultProgramsAndRoutines();
                 }
               }}
             />

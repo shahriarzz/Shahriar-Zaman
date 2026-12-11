@@ -29,7 +29,8 @@ export interface ActiveSessionContextType {
   substituteExerciseInSession: (
     routineExerciseId: string,
     performedExercise: ExerciseDefinition,
-    plannedExerciseDefinitionId: string
+    plannedExerciseDefinitionId: string,
+    isPermanentSwap?: boolean
   ) => ActiveSessionPersistenceResult | void;
   reconcileLoadedDraft: (routines: readonly Routine[], defsMap: Map<string, ExerciseDefinition>, activeProgramId?: string | null) => void;
   clearActiveSession: () => void | ActiveSessionPersistenceResult;

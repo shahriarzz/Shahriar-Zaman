@@ -62,14 +62,12 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
   const {
     index,
     routineMap,
-    workoutMap,
     programScheduleResolver,
-    cycleScheduleResolver,
     resolveExerciseMeta,
     currentDate
   } = useFitnessDerivedData();
-  const effectiveRoutineMap = routineMap ?? workoutMap ?? new Map();
-  const activeResolver = programScheduleResolver ?? cycleScheduleResolver;
+  const effectiveRoutineMap = routineMap ?? new Map();
+  const activeResolver = programScheduleResolver;
   const unitSystem = appState?.preferences?.unitSystem ?? 'metric';
   const unitLabel = getWeightUnitLabel(unitSystem);
   const distanceUnit = appState?.preferences?.distanceUnit ?? (unitSystem === 'imperial' ? 'mi' : 'km');
@@ -125,10 +123,10 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
       log,
       dayDetail,
       workout: wo,
-      expectedWorkout: (dayState as any)?.expectedRoutine ?? (dayState as any)?.expectedWorkout,
+      expectedWorkout: dayState?.expectedRoutine,
       routineSnapshot: log?.routineSnapshot,
       isScheduledRest: dayState?.isScheduledRest,
-      isUnassigned: (dayState as any)?.kind === 'unassigned',
+      isUnassigned: dayState?.kind === 'unassigned',
     });
   };
 
@@ -489,7 +487,7 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                           : null;
                         const setsList = (sets as SetLog[]) || [];
                         const doneSets = setsList.filter(s => s && s.done);
-                        const trackingMode = snap?.trackingMode ?? meta.trackingMode;
+                        const trackingMode = snap?.trackingMode ?? meta?.trackingMode ?? 'weight_reps';
 
                         if (setsList.length === 0) return null;
 
@@ -509,7 +507,7 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                                   </span>
                                 ) : (snap?.target || meta?.target) ? (
                                   <span className={TYPOGRAPHY.caption}>
-                                    {snap?.target || meta.target}
+                                    {snap?.target || meta?.target}
                                   </span>
                                 ) : null}
                               </div>

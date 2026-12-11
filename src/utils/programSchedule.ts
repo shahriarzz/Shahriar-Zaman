@@ -1,5 +1,6 @@
 import { format, isValid } from 'date-fns';
 import {
+  HistoricalScheduleSnapshot,
   ProgramSchedule,
   Routine,
   ScheduleSlotKind,
@@ -315,6 +316,94 @@ function indexLogsByDate(
 
 const EMPTY_LOGS: SessionLog[] = [];
 
+function applyHistoricalScheduleSnapshot(
+  baseState: ScheduledDayState,
+  allCompletedLogs: SessionLog[],
+  program: TrainingProgram,
+  routineMap: Map<string, Routine>,
+  todayStr: string
+): ScheduledDayState {
+  if (baseState.dateStr > todayStr || allCompletedLogs.length === 0) {
+    return baseState;
+  }
+
+  const matchingSnapLogs = allCompletedLogs.filter((l) => {
+    const snap = l.scheduleSnapshot;
+    if (!snap) return false;
+    return !snap.programId || snap.programId === program.id;
+  });
+  if (matchingSnapLogs.length === 0) {
+    return baseState;
+  }
+
+  const histLog =
+    [...matchingSnapLogs].reverse().find((l) => l.scheduleSnapshot?.wasScheduledRoutineMatch) ??
+    matchingSnapLogs[matchingSnapLogs.length - 1];
+  const snap: HistoricalScheduleSnapshot = histLog.scheduleSnapshot!;
+
+  if (
+    snap.wasScheduledDay === undefined &&
+    snap.kind === undefined &&
+    snap.expectedRoutineId === undefined
+  ) {
+    return baseState;
+  }
+
+  const effectiveKind = snap.kind ?? baseState.kind;
+  const effectiveRoutineId =
+    snap.expectedRoutineId !== undefined ? snap.expectedRoutineId : baseState.routineId;
+  const effectiveSchedulePos =
+    snap.schedulePosition !== undefined ? snap.schedulePosition : baseState.schedulePosition;
+  const effectiveWeekday = snap.weekday !== undefined ? snap.weekday : baseState.weekday;
+
+  const existingRoutine = effectiveRoutineId ? routineMap.get(effectiveRoutineId) : undefined;
+  const syntheticRoutine: Routine | undefined =
+    !existingRoutine && effectiveRoutineId && snap.expectedRoutineName
+      ? {
+          id: effectiveRoutineId,
+          name: snap.expectedRoutineName,
+          type: histLog.routineSnapshot?.type || 'custom',
+          exerciseAssignments: [],
+          status: 'archived',
+          createdAt: 0,
+          updatedAt: 0,
+        }
+      : undefined;
+  const expectedRoutine = existingRoutine ?? syntheticRoutine;
+
+  const isRest =
+    snap.wasScheduledDay === false
+      ? effectiveKind === 'rest' || effectiveKind === 'recovery'
+      : effectiveKind === 'rest' || effectiveKind === 'recovery' || expectedRoutine?.type === 'rest';
+  const isTrainingDay =
+    snap.wasScheduledDay !== undefined
+      ? snap.wasScheduledDay
+      : effectiveKind === 'routine' && Boolean(expectedRoutine) && !isRest;
+
+  const completedMatchingLogs = allCompletedLogs.filter(
+    (l) =>
+      l.scheduleSnapshot?.wasScheduledRoutineMatch === true ||
+      (Boolean(effectiveRoutineId) && l.routineId === effectiveRoutineId) ||
+      (Boolean(histLog.scheduleOccurrenceId) && l.scheduleOccurrenceId === histLog.scheduleOccurrenceId)
+  );
+
+  return {
+    ...baseState,
+    schedulePosition: effectiveSchedulePos,
+    weekday: effectiveWeekday,
+    kind: effectiveKind,
+    routineId: effectiveRoutineId,
+    expectedRoutine,
+    isScheduledRest: Boolean(isRest),
+    isExpectedTrainingDay: Boolean(isTrainingDay),
+    occurrenceId: histLog.scheduleOccurrenceId ?? baseState.occurrenceId,
+    completedMatchingLogs,
+    ...(snap.label ? { label: snap.label } : baseState.label ? { label: baseState.label } : {}),
+    missingRoutineReference: Boolean(effectiveRoutineId && !expectedRoutine),
+    archivedRoutineReference: false,
+  };
+}
+
 export interface BuildProgramScheduleOptions {
   program: TrainingProgram | null | undefined;
   routines?: Map<string, Routine> | readonly Routine[] | null;
@@ -390,26 +479,32 @@ export function buildProgramScheduleResolver({
         ? allCompletedLogs.filter((l) => l.routineId === validRoutine.id)
         : EMPTY_LOGS;
 
-      return {
-        programId: program.id,
-        mode: 'weekly',
-        dateStr,
-        schedulePosition: null,
-        effectivePosition: null,
-        weekday,
-        kind: slot.kind,
-        routineId,
-        expectedRoutine: validRoutine,
-        isScheduledRest: isRest,
-        isExpectedTrainingDay: isTrainingDay,
-        occurrenceId,
-        completedMatchingLogs,
+      return applyHistoricalScheduleSnapshot(
+        {
+          programId: program.id,
+          mode: 'weekly',
+          dateStr,
+          schedulePosition: null,
+          effectivePosition: null,
+          weekday,
+          kind: slot.kind,
+          routineId,
+          expectedRoutine: validRoutine,
+          isScheduledRest: isRest,
+          isExpectedTrainingDay: isTrainingDay,
+          occurrenceId,
+          completedMatchingLogs,
+          allCompletedLogs,
+          ...(slot.label ? { label: slot.label } : {}),
+          ...(slot.note ? { note: slot.note } : {}),
+          ...(missingRoutineReference ? { missingRoutineReference: true } : {}),
+          ...(archivedRoutineReference ? { archivedRoutineReference: true } : {}),
+        },
         allCompletedLogs,
-        ...(slot.label ? { label: slot.label } : {}),
-        ...(slot.note ? { note: slot.note } : {}),
-        ...(missingRoutineReference ? { missingRoutineReference: true } : {}),
-        ...(archivedRoutineReference ? { archivedRoutineReference: true } : {}),
-      };
+        program,
+        routineMap,
+        todayStr
+      );
     };
 
     const getExpectedRoutineForDate = (targetDate: Date | string): Routine | undefined => {
@@ -544,26 +639,32 @@ export function buildProgramScheduleResolver({
     const occurrenceId = getScheduleOccurrenceId(program.id, schedule, dateStr, scheduledPos);
     const completedMatchingLogs = allCompletedLogs.filter((l) => scheduledRoutineIds.has(l.routineId));
 
-    return {
-      programId: program.id,
-      mode: 'rotation',
-      dateStr,
-      schedulePosition: scheduledPos,
-      effectivePosition: effectivePos,
-      weekday: getWeekdayForYMD(dateStr),
-      kind: slot.kind,
-      routineId,
-      expectedRoutine: validRoutine,
-      isScheduledRest: isRest,
-      isExpectedTrainingDay: isTrainingDay,
-      occurrenceId,
-      completedMatchingLogs,
+    return applyHistoricalScheduleSnapshot(
+      {
+        programId: program.id,
+        mode: 'rotation',
+        dateStr,
+        schedulePosition: scheduledPos,
+        effectivePosition: effectivePos,
+        weekday: getWeekdayForYMD(dateStr),
+        kind: slot.kind,
+        routineId,
+        expectedRoutine: validRoutine,
+        isScheduledRest: isRest,
+        isExpectedTrainingDay: isTrainingDay,
+        occurrenceId,
+        completedMatchingLogs,
+        allCompletedLogs,
+        ...(slot.label ? { label: slot.label } : {}),
+        ...(slot.note ? { note: slot.note } : {}),
+        ...(missingRoutineReference ? { missingRoutineReference: true } : {}),
+        ...(archivedRoutineReference ? { archivedRoutineReference: true } : {}),
+      },
       allCompletedLogs,
-      ...(slot.label ? { label: slot.label } : {}),
-      ...(slot.note ? { note: slot.note } : {}),
-      ...(missingRoutineReference ? { missingRoutineReference: true } : {}),
-      ...(archivedRoutineReference ? { archivedRoutineReference: true } : {}),
-    };
+      program,
+      routineMap,
+      todayStr
+    );
   };
 
   // STRICT CALENDAR ROTATION MODE (missed days remain missed, position strictly by modulo from anchorDate)
@@ -629,7 +730,9 @@ export function buildProgramScheduleResolver({
               occurrenceId: state.occurrenceId,
               routineId: state.routineId,
               expectedRoutine: state.expectedRoutine,
-              completed: state.allCompletedLogs.some((l) => l.routineId === state.routineId),
+              completed:
+                state.completedMatchingLogs.length > 0 ||
+                state.allCompletedLogs.some((l) => l.routineId === state.routineId),
               schedulePosition: state.schedulePosition,
               weekday: state.weekday,
             });
@@ -646,6 +749,9 @@ export function buildProgramScheduleResolver({
   completedLogsByDate.forEach((dayLogs, dateStr) => {
     if (dateStr < effectiveAnchor || dateStr > todayStr) return;
     const matching = dayLogs.filter((l) => {
+      if (l.scheduleSnapshot && (!l.scheduleSnapshot.programId || l.scheduleSnapshot.programId === program.id)) {
+        if (l.scheduleSnapshot.wasScheduledRoutineMatch) return true;
+      }
       if (!scheduledRoutineIds.has(l.routineId)) return false;
       const r = routineMap.get(l.routineId);
       return !r || r.type !== 'rest';
@@ -679,8 +785,11 @@ export function buildProgramScheduleResolver({
         let effectivePos = scheduledPos;
         if (dayCoreLogs.length > 0) {
           const lastLog = dayCoreLogs[dayCoreLogs.length - 1];
-          const matchedPos = firstPosByRoutineId.get(lastLog.routineId);
-          if (matchedPos !== undefined) {
+          const matchedPos =
+            firstPosByRoutineId.get(lastLog.routineId) ??
+            lastLog.scheduleSnapshot?.schedulePosition ??
+            undefined;
+          if (matchedPos !== undefined && matchedPos !== null) {
             effectivePos = matchedPos;
           }
         }
@@ -692,7 +801,10 @@ export function buildProgramScheduleResolver({
       if (dayCoreLogs.length > 0) {
         dayStatesMap.set(curStr, buildStateForPosition(curStr, scheduledPos, scheduledPos, dayAllLogs));
         const lastLog = dayCoreLogs[dayCoreLogs.length - 1];
-        const completedPos = firstPosByRoutineId.get(lastLog.routineId) ?? scheduledPos;
+        const completedPos =
+          firstPosByRoutineId.get(lastLog.routineId) ??
+          lastLog.scheduleSnapshot?.schedulePosition ??
+          scheduledPos;
         scheduledPos = (completedPos % cycleLength) + 1;
         curStr = addDaysToYMD(curStr, 1);
       } else if (isRest || !isTraining) {
@@ -798,7 +910,9 @@ export function buildProgramScheduleResolver({
           occurrenceId: state.occurrenceId,
           routineId: state.routineId,
           expectedRoutine: state.expectedRoutine,
-          completed: state.allCompletedLogs.some((l) => l.routineId === state.routineId),
+          completed:
+            state.completedMatchingLogs.length > 0 ||
+            state.allCompletedLogs.some((l) => l.routineId === state.routineId),
           schedulePosition: state.schedulePosition,
           weekday: state.weekday,
         });

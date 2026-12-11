@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   ExerciseDefinition,
-  Workout,
+  Routine,
   SessionLog,
   AppState,
   CURRENT_SCHEMA_VERSION
@@ -10,7 +10,7 @@ import {
 import {
   resolveLocalCloudRecord,
   mergeDefinitions,
-  mergeWorkouts,
+  mergeRoutines,
   mergeLogs,
   mergeAppState,
   trackDeletedId,
@@ -19,11 +19,17 @@ import {
 } from '../utils/fitnessSyncHelpers';
 import {
   sanitizeExerciseDefinition,
-  sanitizeWorkout,
+  sanitizeRoutine,
   sanitizeSessionLog,
   isCompletedSession
 } from '../utils/fitnessCalculations';
 import { loadInitialFitnessData } from '../utils/fitnessMigration';
+import {
+  makeTestAppState,
+  makeTestExercise,
+  makeTestRoutine,
+  makeTestSessionLog,
+} from './testFixtures';
 
 describe('Phase A — High-Priority Data / Sync & Isolation Regressions', () => {
   beforeEach(() => {
@@ -34,18 +40,18 @@ describe('Phase A — High-Priority Data / Sync & Isolation Regressions', () => 
   // 1. Tombstone filtering: Failed offline deletion must remain deleted upon reconnect
   describe('1. Tombstone filtering & resurrection prevention', () => {
     it('prevents deleted exercise definitions from resurrecting on cloud reconnect', () => {
-      const activeDef: ExerciseDefinition = {
+      const activeDef: ExerciseDefinition = makeTestExercise({
         id: 'def_pushup',
         name: 'Standard Pushup',
         target: 'Chest',
         updatedAt: 1000
-      };
-      const deletedDef: ExerciseDefinition = {
+      });
+      const deletedDef: ExerciseDefinition = makeTestExercise({
         id: 'def_dip',
         name: 'Chest Dip',
         target: 'Chest',
         updatedAt: 2000
-      };
+      });
 
       // Record offline deletion in tombstone tracker
       trackDeletedId('defs', 'def_dip');
@@ -64,56 +70,56 @@ describe('Phase A — High-Priority Data / Sync & Isolation Regressions', () => 
       expect(merged.find(d => d.id === 'def_pushup')).toBeDefined();
     });
 
-    it('prevents deleted workouts from resurrecting on cloud reconnect', () => {
-      const activeWorkout: Workout = {
+    it('prevents deleted routines from resurrecting on cloud reconnect', () => {
+      const activeRoutine: Routine = makeTestRoutine({
         id: 'w_push_a',
         name: 'Push A',
         badge: 'PUSH',
         type: 'push',
-        exercises: [],
+        exerciseAssignments: [],
         updatedAt: 1000
-      };
-      const deletedWorkout: Workout = {
+      });
+      const deletedRoutine: Routine = makeTestRoutine({
         id: 'w_pull_b',
         name: 'Pull B',
         badge: 'PULL',
         type: 'pull',
-        exercises: [],
+        exerciseAssignments: [],
         updatedAt: 2000
-      };
+      });
 
-      trackDeletedId('workouts', 'w_pull_b');
+      trackDeletedId('routines', 'w_pull_b');
       const tracker = getDeletedIdsTracker();
 
-      const rawCloudWorkouts = [activeWorkout, deletedWorkout];
-      const cloudWorkouts = rawCloudWorkouts.filter(w => !tracker.workouts.includes(w.id));
+      const rawCloudRoutines = [activeRoutine, deletedRoutine];
+      const cloudRoutines = rawCloudRoutines.filter(r => !tracker.routines.includes(r.id));
 
-      const localWorkouts: Workout[] = [activeWorkout];
-      const { merged } = mergeWorkouts(localWorkouts, cloudWorkouts, tracker.workouts);
+      const localRoutines: Routine[] = [activeRoutine];
+      const { merged } = mergeRoutines(localRoutines, cloudRoutines, tracker.routines);
 
-      expect(merged.find(w => w.id === 'w_pull_b')).toBeUndefined();
-      expect(merged.find(w => w.id === 'w_push_a')).toBeDefined();
+      expect(merged.find(r => r.id === 'w_pull_b')).toBeUndefined();
+      expect(merged.find(r => r.id === 'w_push_a')).toBeDefined();
     });
 
     it('prevents deleted logs from resurrecting on cloud reconnect', () => {
-      const activeLog: SessionLog = {
+      const activeLog: SessionLog = makeTestSessionLog({
         id: 'log_active',
-        workoutId: 'w_push_a',
+        routineId: 'w_push_a',
         date: '2026-09-01',
         complete: true,
         durationMinutes: 45,
         sets: {},
         updatedAt: 1000
-      };
-      const deletedLog: SessionLog = {
+      });
+      const deletedLog: SessionLog = makeTestSessionLog({
         id: 'log_deleted',
-        workoutId: 'w_pull_a',
+        routineId: 'w_pull_a',
         date: '2026-09-02',
         complete: true,
         durationMinutes: 50,
         sets: {},
         updatedAt: 2000
-      };
+      });
 
       trackDeletedId('logs', 'log_deleted');
       const tracker = getDeletedIdsTracker();
@@ -141,18 +147,18 @@ describe('Phase A — High-Priority Data / Sync & Isolation Regressions', () => 
   // 2. Deterministic updatedAt conflict resolution
   describe('2. Canonical updatedAt conflict resolution', () => {
     it('local mutation with newer updatedAt wins and triggers upload', () => {
-      const localDef: ExerciseDefinition = {
+      const localDef: ExerciseDefinition = makeTestExercise({
         id: 'def_1',
         name: 'Incline Dumbbell Press (Updated Local)',
         target: 'Chest',
         updatedAt: 5000
-      };
-      const cloudDef: ExerciseDefinition = {
+      });
+      const cloudDef: ExerciseDefinition = makeTestExercise({
         id: 'def_1',
         name: 'Incline Dumbbell Press (Stale Cloud)',
         target: 'Chest',
         updatedAt: 3000
-      };
+      });
 
       const result = resolveLocalCloudRecord(localDef, cloudDef, false);
       expect(result.winner).toBe('local');
@@ -161,26 +167,26 @@ describe('Phase A — High-Priority Data / Sync & Isolation Regressions', () => 
     });
 
     it('cloud mutation with newer updatedAt wins and does not trigger upload', () => {
-      const localWorkout: Workout = {
+      const localRoutine: Routine = makeTestRoutine({
         id: 'w_1',
-        name: 'Stale Local Workout',
+        name: 'Stale Local Routine',
         badge: 'PUSH',
         type: 'push',
-        exercises: [],
+        exerciseAssignments: [],
         updatedAt: 1000
-      };
-      const cloudWorkout: Workout = {
+      });
+      const cloudRoutine: Routine = makeTestRoutine({
         id: 'w_1',
-        name: 'Newer Cloud Workout',
+        name: 'Newer Cloud Routine',
         badge: 'PUSH',
         type: 'push',
-        exercises: [],
+        exerciseAssignments: [],
         updatedAt: 2000
-      };
+      });
 
-      const result = resolveLocalCloudRecord(localWorkout, cloudWorkout, false);
+      const result = resolveLocalCloudRecord(localRoutine, cloudRoutine, false);
       expect(result.winner).toBe('cloud');
-      expect(result.resolved?.name).toBe('Newer Cloud Workout');
+      expect(result.resolved?.name).toBe('Newer Cloud Routine');
       expect(result.needsUpload).toBe(false);
     });
   });
@@ -188,14 +194,14 @@ describe('Phase A — High-Priority Data / Sync & Isolation Regressions', () => 
   // 3. Two devices with different cycle starts -> newest update wins
   describe('3. Cycle start synchronization across devices', () => {
     it('device with newer updatedAt wins cycleStart resolution', () => {
-      const deviceAState: AppState = {
+      const deviceAState: AppState = makeTestAppState({
         cycleStart: '2026-08-01',
         updatedAt: 100000
-      };
-      const deviceBState: AppState = {
+      });
+      const deviceBState: AppState = makeTestAppState({
         cycleStart: '2026-09-01',
         updatedAt: 200000
-      };
+      });
 
       // Device A merges with Device B's cloud state
       const { merged: mergedOnA, needsUpload: aNeedsUpload } = mergeAppState(deviceAState, deviceBState);
@@ -216,7 +222,7 @@ describe('Phase A — High-Priority Data / Sync & Isolation Regressions', () => 
     it('sanitizes untrusted/malformed cloud session log records', () => {
       const validSanitizedLog = {
         id: 'cloud_log_1',
-        workoutId: 12345, // Number instead of string
+        routineId: 12345, // Number instead of string
         date: '2026-09-15',
         sets: {
           ex_1: [
@@ -230,7 +236,7 @@ describe('Phase A — High-Priority Data / Sync & Isolation Regressions', () => 
 
       const sanitized = sanitizeSessionLog(validSanitizedLog as any);
       expect(sanitized.id).toBe('cloud_log_1');
-      expect(sanitized.workoutId).toBe('12345');
+      expect(sanitized.routineId).toBe('12345');
       expect(sanitized.date).toBe('2026-09-15');
       expect(sanitized.complete).toBe(true);
       expect(sanitized.durationMinutes).toBe(45);
@@ -244,7 +250,7 @@ describe('Phase A — High-Priority Data / Sync & Isolation Regressions', () => 
       // Test strict rejection of non-boolean completion (e.g. 1, "false") and missing dates
       const nonBooleanLog = sanitizeSessionLog({
         id: 'bad_complete',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-09-15',
         complete: 1 as any
       });
@@ -252,7 +258,7 @@ describe('Phase A — High-Priority Data / Sync & Isolation Regressions', () => 
 
       const missingDateLog = sanitizeSessionLog({
         id: 'no_date',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: undefined,
         complete: true
       });
@@ -272,29 +278,29 @@ describe('Phase A — High-Priority Data / Sync & Isolation Regressions', () => 
       const sanitized = sanitizeExerciseDefinition(malformedDef, 'fallback_id');
       expect(sanitized.id).toBe('def_custom_1');
       expect(sanitized.name).toBe('Exercise');
-      expect(sanitized.target).toBe('General');
+      expect(sanitized.target).toBe('');
       expect(Array.isArray(sanitized.tags)).toBe(true);
       expect(sanitized.tags).toEqual([]);
       expect(sanitized.updatedAt).toBe(12345);
     });
 
-    it('sanitizes untrusted/malformed cloud workouts', () => {
-      const malformedWorkout = {
+    it('sanitizes untrusted/malformed cloud routines', () => {
+      const malformedRoutine = {
         id: 'w_test',
         name: undefined,
-        exercises: [
-          { exerciseId: 'ex_1', sets: '4', reps: 10 }
+        exerciseAssignments: [
+          { id: 'assign_1', exerciseDefinitionId: 'ex_1', prescribedSets: '4', prescribedReps: 10 }
         ],
         cardio: { name: 'Rowing', detail: 'Intervals', duration: '10m' },
         updatedAt: '555'
       };
 
-      const sanitized = sanitizeWorkout(malformedWorkout, 'w_fallback');
+      const sanitized = sanitizeRoutine(malformedRoutine, 'w_fallback');
       expect(sanitized.id).toBe('w_test');
-      expect(sanitized.name).toBe('Workout');
-      expect(sanitized.exercises[0].exerciseDefinitionId).toBe('ex_1');
-      expect(sanitized.exercises[0].sets).toBe(4);
-      expect(sanitized.exercises[0].reps).toBe('10');
+      expect(sanitized.name).toBe('Routine');
+      expect(sanitized.exerciseAssignments[0].exerciseDefinitionId).toBe('ex_1');
+      expect(sanitized.exerciseAssignments[0].prescribedSets).toBe(4);
+      expect(sanitized.exerciseAssignments[0].prescribedReps).toBe('10');
       expect(sanitized.cardio?.name).toBe('Rowing');
       expect(sanitized.updatedAt).toBe(555);
     });
@@ -323,7 +329,7 @@ describe('Phase A — High-Priority Data / Sync & Isolation Regressions', () => 
       localStorage.setItem('gl_logs', JSON.stringify({
         userA_log_1: {
           id: 'userA_log_1',
-          workoutId: 'w_push_a',
+          routineId: 'w_push_a',
           date: '2026-09-01',
           complete: true,
           durationMinutes: 45,
@@ -337,7 +343,11 @@ describe('Phase A — High-Priority Data / Sync & Isolation Regressions', () => 
 
       // User A logs out -> clear user storage and tombstones
       clearDeletedIdsTracker();
+      localStorage.removeItem('gl_database_snapshot');
+      localStorage.removeItem('gl_snapshot_staging');
       localStorage.removeItem('gl_exercise_definitions');
+      localStorage.removeItem('gl_programs');
+      localStorage.removeItem('gl_routines');
       localStorage.removeItem('gl_workouts');
       localStorage.removeItem('gl_logs');
       localStorage.removeItem('gl_state');
@@ -350,7 +360,8 @@ describe('Phase A — High-Priority Data / Sync & Isolation Regressions', () => 
 
       expect(getDeletedIdsTracker().logs).toHaveLength(0);
       expect(freshData.logs).toEqual({});
-      expect(freshData.workouts.length).toBeGreaterThan(0); // Default templates seeded
+      expect(freshData.programs.length).toBeGreaterThan(0);
+      expect(freshData.routines.length).toBeGreaterThan(0); // Default templates seeded
     });
 
     it('strictly partitions deletion tombstones by Firebase UID across Account A and Account B', () => {
@@ -373,14 +384,14 @@ describe('Phase A — High-Priority Data / Sync & Isolation Regressions', () => 
       expect(trackerB.logs).toEqual([]);
 
       // Account B records its own deletion
-      trackDeletedId('workouts', 'wo_userB_deleted', uidB);
-      expect(getDeletedIdsTracker(uidB).workouts).toContain('wo_userB_deleted');
-      expect(getDeletedIdsTracker(uidA).workouts).not.toContain('wo_userB_deleted');
+      trackDeletedId('routines', 'wo_userB_deleted', uidB);
+      expect(getDeletedIdsTracker(uidB).routines).toContain('wo_userB_deleted');
+      expect(getDeletedIdsTracker(uidA).routines).not.toContain('wo_userB_deleted');
 
       // Clearing Account A tombstones leaves Account B untouched
       clearDeletedIdsTracker(uidA);
       expect(getDeletedIdsTracker(uidA).logs).toEqual([]);
-      expect(getDeletedIdsTracker(uidB).workouts).toContain('wo_userB_deleted');
+      expect(getDeletedIdsTracker(uidB).routines).toContain('wo_userB_deleted');
     });
 
     it('prevents anonymous tombstones from corrupting newly logged in account data', () => {

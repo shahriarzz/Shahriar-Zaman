@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   ExerciseDefinition,
-  Workout,
+  Routine,
   SessionLog,
   SetLog,
   AppState,
@@ -23,13 +23,21 @@ import {
 } from '../utils/fitnessCalculations';
 import {
   mergeDefinitions,
-  mergeWorkouts,
+  mergeRoutines,
   mergeLogs,
   mergeAppState,
   trackDeletedId,
   getDeletedIdsTracker
 } from '../utils/fitnessSyncHelpers';
 import { loadInitialFitnessData } from '../utils/fitnessMigration';
+import {
+  makeTestAppState,
+  makeTestExercise,
+  makeTestProgram,
+  makeTestRoutine,
+  makeTestRoutineExercise,
+  makeTestSessionLog,
+} from './testFixtures';
 
 describe('Step 9 — Regression and Reliability Hardening Test Suite', () => {
   beforeEach(() => {
@@ -38,66 +46,101 @@ describe('Step 9 — Regression and Reliability Hardening Test Suite', () => {
 
   // 9.1 & 9.2 Complete Workout Lifecycle Regression Contract
   it('9.2 Complete Workout Lifecycle: Program -> Start -> Expand -> Log -> Edit -> Add/Delete Set -> Finish -> Verify across all tabs', () => {
-    // 1. Program Exercise Definitions & Workout
+    // 1. Program Exercise Definitions & Routine
     const defs: ExerciseDefinition[] = [
-      { id: 'def_incline_db', name: 'Incline Dumbbell Press', target: 'Chest', equipment: 'Dumbbells', tags: ['push', 'hypertrophy'] },
-      { id: 'def_lateral_raise', name: 'Lateral Raise', target: 'Shoulders', equipment: 'Dumbbells', tags: ['push', 'isolation'] }
+      makeTestExercise({ id: 'def_incline_db', name: 'Incline Dumbbell Press', target: 'Chest', primaryMuscles: ['chest'], equipment: ['dumbbell'], tags: ['push', 'hypertrophy'] }),
+      makeTestExercise({ id: 'def_lateral_raise', name: 'Lateral Raise', target: 'Shoulders', primaryMuscles: ['side_delts'], equipment: ['dumbbell'], tags: ['push', 'isolation'] })
     ];
 
-    const workout: Workout = {
+    const routine: Routine = makeTestRoutine({
       id: 'w_push_hypertrophy',
       name: 'Push Hypertrophy',
       badge: 'PUSH',
       type: 'push',
-      isCore: true,
-      cycleDay: 1,
-      exercises: [
-        { exerciseDefinitionId: 'def_incline_db', sets: 3, reps: '8-10', rest: '90s' },
-        { exerciseDefinitionId: 'def_lateral_raise', sets: 3, reps: '12-15', rest: '60s' }
+      exerciseAssignments: [
+        makeTestRoutineExercise({ id: 'assign_inc', exerciseDefinitionId: 'def_incline_db', order: 0, prescribedSets: 3, prescribedReps: '8-10', restSeconds: 90 }),
+        makeTestRoutineExercise({ id: 'assign_lat', exerciseDefinitionId: 'def_lateral_raise', order: 1, prescribedSets: 3, prescribedReps: '12-15', restSeconds: 60 })
       ]
-    };
+    });
+
+    const program = makeTestProgram({
+      id: 'prog_lifecycle',
+      name: 'Lifecycle Split',
+      routineIds: [routine.id],
+      schedule: {
+        mode: 'rotation',
+        cycleLength: 1,
+        anchorDate: '2026-08-01',
+        slots: [{ position: 1, kind: 'routine', routineId: routine.id }],
+      },
+    });
 
     // 2. Start Active Session
     const activeSets: Record<string, SetLog[]> = {
-      def_incline_db: [
+      assign_inc: [
         { id: 'set_inc_1', weight: '30', reps: '10', done: true },
         { id: 'set_inc_2', weight: '32', reps: '8', done: true }
       ],
-      def_lateral_raise: [
+      assign_lat: [
         { id: 'set_lat_1', weight: '10', reps: '15', done: true }
       ]
     };
 
     // 3. Edit a set during workout (weight updated: 32 -> 34, reps: 8 -> 9)
-    activeSets.def_incline_db[1].weight = '34';
-    activeSets.def_incline_db[1].reps = '9';
+    activeSets.assign_inc[1].weight = '34';
+    activeSets.assign_inc[1].reps = '9';
 
     // 4. Add a set to lateral raise
-    activeSets.def_lateral_raise.push({ id: 'set_lat_2', weight: '12', reps: '12', done: true });
+    activeSets.assign_lat.push({ id: 'set_lat_2', weight: '12', reps: '12', done: true });
 
     // 5. Delete set (e.g. user adds redundant set then deletes it)
-    activeSets.def_lateral_raise.push({ id: 'set_lat_temp', weight: '14', reps: '5', done: false });
-    activeSets.def_lateral_raise = activeSets.def_lateral_raise.filter(s => s.id !== 'set_lat_temp');
+    activeSets.assign_lat.push({ id: 'set_lat_temp', weight: '14', reps: '5', done: false });
+    activeSets.assign_lat = activeSets.assign_lat.filter(s => s.id !== 'set_lat_temp');
 
     // 6. Finish workout & commit to canonical SessionLog
     const sessionDate = '2026-08-15';
     const completedLog = sanitizeSessionLog({
       id: 'log_lifecycle_2026_08_15',
-      workoutId: workout.id,
+      routineId: routine.id,
+      programId: program.id,
       date: sessionDate,
       complete: true,
       durationMinutes: 45,
+      exerciseSnapshots: {
+        assign_inc: {
+          routineExerciseId: 'assign_inc',
+          exerciseDefinitionId: 'def_incline_db',
+          name: 'Incline Dumbbell Press',
+          primaryMuscles: ['chest'],
+          secondaryMuscles: [],
+          equipment: ['dumbbell'],
+        },
+        assign_lat: {
+          routineExerciseId: 'assign_lat',
+          exerciseDefinitionId: 'def_lateral_raise',
+          name: 'Lateral Raise',
+          primaryMuscles: ['side_delts'],
+          secondaryMuscles: [],
+          equipment: ['dumbbell'],
+        },
+      },
       sets: activeSets
     });
 
     const logs: Record<string, SessionLog> = { [completedLog.id]: completedLog };
 
     // 7. Persist to storage and reload
-    localStorage.setItem('gl_schema_version', String(CURRENT_SCHEMA_VERSION));
-    localStorage.setItem('gl_exercise_definitions', JSON.stringify(defs));
-    localStorage.setItem('gl_workouts', JSON.stringify([workout]));
-    localStorage.setItem('gl_logs', JSON.stringify(logs));
-    localStorage.setItem('gl_state', JSON.stringify({ cycleStart: '2026-08-01' }));
+    localStorage.setItem('gl_database_snapshot', JSON.stringify({
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      timestamp: Date.now(),
+      data: {
+        exerciseDefinitions: defs,
+        programs: [program],
+        routines: [routine],
+        logs,
+        appState: makeTestAppState({ activeProgramId: program.id, cycleStart: '2026-08-01' }),
+      },
+    }));
 
     const reloaded = loadInitialFitnessData();
     const reloadedDefsMap = createExerciseDefinitionMap(reloaded.defs);
@@ -125,40 +168,39 @@ describe('Step 9 — Regression and Reliability Hardening Test Suite', () => {
     expect(inclinePB?.reps).toBe(9);
   });
 
-  // 9.3 Destructive-Operation Tests (delete exercise, delete workout, delete session, delete set)
-  it('9.3 Destructive Operations: delete exercise, workout, session, and set without orphaned references or resurrection', () => {
+  // 9.3 Destructive-Operation Tests (delete exercise, delete routine, delete session, delete set)
+  it('9.3 Destructive Operations: delete exercise, routine, session, and set without orphaned references or resurrection', () => {
     let defs: ExerciseDefinition[] = [
-      { id: 'def_ex1', name: 'Exercise One', target: 'Chest', equipment: 'Barbell' },
-      { id: 'def_ex2', name: 'Exercise Two (To Delete)', target: 'Back', equipment: 'Cable' }
+      makeTestExercise({ id: 'def_ex1', name: 'Exercise One', target: 'Chest', equipment: ['barbell'] }),
+      makeTestExercise({ id: 'def_ex2', name: 'Exercise Two (To Delete)', target: 'Back', equipment: ['cable'] })
     ];
 
-    let workouts: Workout[] = [
-      {
+    let routines: Routine[] = [
+      makeTestRoutine({
         id: 'w_1',
-        name: 'Workout One',
+        name: 'Routine One',
         badge: 'W1',
         type: 'push',
-        isCore: true,
-        cycleDay: 1,
-        exercises: [
-          { exerciseDefinitionId: 'def_ex1', sets: 3, reps: '10' },
-          { exerciseDefinitionId: 'def_ex2', sets: 3, reps: '10' }
+        exerciseAssignments: [
+          makeTestRoutineExercise({ id: 'assign_ex1', exerciseDefinitionId: 'def_ex1', order: 0, prescribedSets: 3, prescribedReps: '10' }),
+          makeTestRoutineExercise({ id: 'assign_ex2', exerciseDefinitionId: 'def_ex2', order: 1, prescribedSets: 3, prescribedReps: '10' })
         ]
-      },
-      {
+      }),
+      makeTestRoutine({
         id: 'w_to_delete',
-        name: 'Workout to Delete',
+        name: 'Routine to Delete',
         badge: 'DEL',
         type: 'pull',
-        isCore: false,
-        exercises: [{ exerciseDefinitionId: 'def_ex1', sets: 2, reps: '12' }]
-      }
+        exerciseAssignments: [
+          makeTestRoutineExercise({ id: 'assign_del', exerciseDefinitionId: 'def_ex1', order: 0, prescribedSets: 2, prescribedReps: '12' })
+        ]
+      })
     ];
 
     let logs: Record<string, SessionLog> = {
       'log_session_1': sanitizeSessionLog({
         id: 'log_session_1',
-        workoutId: 'w_1',
+        routineId: 'w_1',
         date: '2026-08-01',
         complete: true,
         sets: {
@@ -168,7 +210,7 @@ describe('Step 9 — Regression and Reliability Hardening Test Suite', () => {
       }),
       'log_session_to_delete': sanitizeSessionLog({
         id: 'log_session_to_delete',
-        workoutId: 'w_to_delete',
+        routineId: 'w_to_delete',
         date: '2026-08-02',
         complete: true,
         sets: {
@@ -177,19 +219,19 @@ describe('Step 9 — Regression and Reliability Hardening Test Suite', () => {
       })
     };
 
-    // 1. Delete Workout 'w_to_delete'
-    workouts = workouts.filter(w => w.id !== 'w_to_delete');
-    trackDeletedId('workouts', 'w_to_delete');
+    // 1. Delete Routine 'w_to_delete'
+    routines = routines.filter(r => r.id !== 'w_to_delete');
+    trackDeletedId('routines', 'w_to_delete');
 
     // 2. Delete Session Log 'log_session_to_delete'
     delete logs['log_session_to_delete'];
     trackDeletedId('logs', 'log_session_to_delete');
 
-    // 3. Delete Exercise Definition 'def_ex2' and clean workout exercises referencing it
+    // 3. Delete Exercise Definition 'def_ex2' and clean routine assignments referencing it
     defs = defs.filter(d => d.id !== 'def_ex2');
-    workouts = workouts.map(w => ({
-      ...w,
-      exercises: w.exercises.filter(ex => ex.exerciseDefinitionId !== 'def_ex2')
+    routines = routines.map(r => ({
+      ...r,
+      exerciseAssignments: r.exerciseAssignments.filter(ex => ex.exerciseDefinitionId !== 'def_ex2')
     }));
     trackDeletedId('defs', 'def_ex2');
 
@@ -203,13 +245,13 @@ describe('Step 9 — Regression and Reliability Hardening Test Suite', () => {
     expect(index.sortedLogsDescending).toHaveLength(1);
     expect(index.lifetimeStats.totalSessions).toBe(1);
     expect(index.exerciseIndex.has('def_ex2')).toBe(false);
-    expect(workouts.find(w => w.id === 'w_to_delete')).toBeUndefined();
-    expect(workouts[0].exercises).toHaveLength(1);
-    expect(workouts[0].exercises[0].exerciseDefinitionId).toBe('def_ex1');
+    expect(routines.find(r => r.id === 'w_to_delete')).toBeUndefined();
+    expect(routines[0].exerciseAssignments).toHaveLength(1);
+    expect(routines[0].exerciseAssignments[0].exerciseDefinitionId).toBe('def_ex1');
 
     // Verify deletion tracker persisted
     const tracker = getDeletedIdsTracker();
-    expect(tracker.workouts).toContain('w_to_delete');
+    expect(tracker.routines).toContain('w_to_delete');
     expect(tracker.logs).toContain('log_session_to_delete');
     expect(tracker.defs).toContain('def_ex2');
   });
@@ -218,34 +260,34 @@ describe('Step 9 — Regression and Reliability Hardening Test Suite', () => {
   it('9.4 Sync Conflict Regression: local mutations, remote snapshot merge, and tombstone deletion enforcement', () => {
     // Local state before sync
     const localDefs: ExerciseDefinition[] = [
-      { id: 'd1', name: 'Barbell Squat', target: 'Quads', equipment: 'Barbell', updatedAt: 200 }
+      makeTestExercise({ id: 'd1', name: 'Barbell Squat', target: 'Quads', equipment: ['barbell'], updatedAt: 200 })
     ];
-    const localWorkouts: Workout[] = [
-      { id: 'w1', name: 'Leg Day Local', badge: 'LEG', type: 'lower', isCore: true, cycleDay: 1, exercises: [], updatedAt: 300 }
+    const localRoutines: Routine[] = [
+      makeTestRoutine({ id: 'w1', name: 'Leg Day Local', badge: 'LEG', type: 'lower', exerciseAssignments: [], updatedAt: 300 })
     ];
     const localLogs: Record<string, SessionLog> = {
-      'l1': { id: 'l1', workoutId: 'w1', date: '2026-08-01', complete: true, durationMinutes: 50, sets: {}, updatedAt: 400 }
+      'l1': makeTestSessionLog({ id: 'l1', routineId: 'w1', date: '2026-08-01', complete: true, durationMinutes: 50, sets: {}, updatedAt: 400 })
     };
-    const localAppState: AppState = {
+    const localAppState: AppState = makeTestAppState({
       cycleStart: '2026-08-01',
       weightLog: { '2026-08-01': 80.0 },
       updatedAt: 500
-    };
+    });
 
     // Remote snapshot contains an older w1, a deleted def d_old, and a new remote log l2
     const remoteDefs: ExerciseDefinition[] = [
-      { id: 'd1', name: 'Old Squat Name', target: 'Quads', equipment: 'Barbell', updatedAt: 100 },
-      { id: 'd_tombstoned', name: 'Deleted Remote Def', target: 'Chest', equipment: 'Barbell', updatedAt: 150 },
-      { id: 'd_new_remote', name: 'Pull Up', target: 'Back', equipment: 'Bodyweight', updatedAt: 250 }
+      makeTestExercise({ id: 'd1', name: 'Old Squat Name', target: 'Quads', equipment: ['barbell'], updatedAt: 100 }),
+      makeTestExercise({ id: 'd_tombstoned', name: 'Deleted Remote Def', target: 'Chest', equipment: ['barbell'], updatedAt: 150 }),
+      makeTestExercise({ id: 'd_new_remote', name: 'Pull Up', target: 'Back', equipment: ['bodyweight'], loadMode: 'bodyweight', trackingMode: 'reps_only', updatedAt: 250 })
     ];
-    const remoteWorkouts: Workout[] = [
-      { id: 'w1', name: 'Leg Day Old Remote', badge: 'LEG', type: 'lower', isCore: true, cycleDay: 1, exercises: [], updatedAt: 200 },
-      { id: 'w_new_remote', name: 'Upper Day', badge: 'UP', type: 'upper', isCore: false, exercises: [], updatedAt: 250 }
+    const remoteRoutines: Routine[] = [
+      makeTestRoutine({ id: 'w1', name: 'Leg Day Old Remote', badge: 'LEG', type: 'lower', exerciseAssignments: [], updatedAt: 200 }),
+      makeTestRoutine({ id: 'w_new_remote', name: 'Upper Day', badge: 'UP', type: 'upper', exerciseAssignments: [], updatedAt: 250 })
     ];
     const remoteLogs: Record<string, SessionLog> = {
-      'l1': { id: 'l1', workoutId: 'w1', date: '2026-08-01', complete: true, durationMinutes: 40, sets: {}, updatedAt: 200 },
-      'l_deleted': { id: 'l_deleted', workoutId: 'w1', date: '2026-07-25', complete: true, durationMinutes: 30, sets: {}, updatedAt: 100 },
-      'l2_remote': { id: 'l2_remote', workoutId: 'w_new_remote', date: '2026-08-05', complete: true, durationMinutes: 45, sets: {}, updatedAt: 350 }
+      'l1': makeTestSessionLog({ id: 'l1', routineId: 'w1', date: '2026-08-01', complete: true, durationMinutes: 40, sets: {}, updatedAt: 200 }),
+      'l_deleted': makeTestSessionLog({ id: 'l_deleted', routineId: 'w1', date: '2026-07-25', complete: true, durationMinutes: 30, sets: {}, updatedAt: 100 }),
+      'l2_remote': makeTestSessionLog({ id: 'l2_remote', routineId: 'w_new_remote', date: '2026-08-05', complete: true, durationMinutes: 45, sets: {}, updatedAt: 350 })
     };
 
     // Local tombstones
@@ -253,22 +295,22 @@ describe('Step 9 — Regression and Reliability Hardening Test Suite', () => {
 
     // Execute merges
     const mergedDefsResult = mergeDefinitions(localDefs, remoteDefs, tombstones);
-    const mergedWorkoutsResult = mergeWorkouts(localWorkouts, remoteWorkouts, tombstones);
+    const mergedRoutinesResult = mergeRoutines(localRoutines, remoteRoutines, tombstones);
     const mergedLogsResult = mergeLogs(localLogs, remoteLogs, tombstones);
-    const mergedAppStateResult = mergeAppState(localAppState, {
+    const mergedAppStateResult = mergeAppState(localAppState, makeTestAppState({
       cycleStart: '2026-07-15',
       weightLog: { '2026-08-01': 79.5, '2026-08-02': 80.2 },
       updatedAt: 400
-    });
+    }));
 
     // Verify Definitions: Local Squat (updatedAt 200 > 100) wins; d_tombstoned excluded; d_new_remote added
     expect(mergedDefsResult.merged.find(d => d.id === 'd1')?.name).toBe('Barbell Squat');
     expect(mergedDefsResult.merged.find(d => d.id === 'd_tombstoned')).toBeUndefined();
     expect(mergedDefsResult.merged.find(d => d.id === 'd_new_remote')).toBeDefined();
 
-    // Verify Workouts: Local w1 wins (updatedAt 300 > 200); w_new_remote added
-    expect(mergedWorkoutsResult.merged.find(w => w.id === 'w1')?.name).toBe('Leg Day Local');
-    expect(mergedWorkoutsResult.merged.find(w => w.id === 'w_new_remote')).toBeDefined();
+    // Verify Routines: Local w1 wins (updatedAt 300 > 200); w_new_remote added
+    expect(mergedRoutinesResult.merged.find(r => r.id === 'w1')?.name).toBe('Leg Day Local');
+    expect(mergedRoutinesResult.merged.find(r => r.id === 'w_new_remote')).toBeDefined();
 
     // Verify Logs: Local l1 wins (duration 50 mins); l_deleted excluded; l2_remote added
     expect(mergedLogsResult.merged['l1'].durationMinutes).toBe(50);
@@ -288,12 +330,12 @@ describe('Step 9 — Regression and Reliability Hardening Test Suite', () => {
     const resolvedUnknown = resolveExercise('unknown_id_9999', emptyDefsMap);
     expect(resolvedUnknown.name).toBe('Unknown Exercise');
     expect(resolvedUnknown.name).not.toBe('Exercise');
-    expect(resolvedUnknown.target).toBe('General');
+    expect(resolvedUnknown.target).toBe('');
 
     // 2. Log referencing missing exercise with malformed sets
     const malformedLog = sanitizeSessionLog({
       id: 'log_malformed_test',
-      workoutId: 'w_orphan',
+      routineId: 'w_orphan',
       date: '2026-08-10',
       complete: true,
       sets: {
@@ -317,7 +359,7 @@ describe('Step 9 — Regression and Reliability Hardening Test Suite', () => {
   // 9.6 Time & Date Boundary Tests
   it('9.6 Time & Date Boundaries: handles midnight rollover, timezone dates, month/year boundaries, and same-day multiple logs', () => {
     const defs: ExerciseDefinition[] = [
-      { id: 'bench', name: 'Bench Press', target: 'Chest', equipment: 'Barbell' }
+      makeTestExercise({ id: 'bench', name: 'Bench Press', target: 'Chest', equipment: ['barbell'] })
     ];
     const defsMap = createExerciseDefinitionMap(defs);
 
@@ -326,7 +368,7 @@ describe('Step 9 — Regression and Reliability Hardening Test Suite', () => {
       // Month-end (July 31)
       'log_jul31': sanitizeSessionLog({
         id: 'log_jul31',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-07-31',
         complete: true,
         sets: { bench: [{ id: 's1', weight: '100', reps: '5', done: true }] }
@@ -334,7 +376,7 @@ describe('Step 9 — Regression and Reliability Hardening Test Suite', () => {
       // Month-start (Aug 01) - consecutive across month boundary
       'log_aug01': sanitizeSessionLog({
         id: 'log_aug01',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-08-01',
         complete: true,
         sets: { bench: [{ id: 's2', weight: '102.5', reps: '5', done: true }] }
@@ -342,7 +384,7 @@ describe('Step 9 — Regression and Reliability Hardening Test Suite', () => {
       // Same-day second session (Aug 01 PM)
       'log_aug01_pm': sanitizeSessionLog({
         id: 'log_aug01_pm',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-08-01',
         complete: true,
         sets: { bench: [{ id: 's3', weight: '105', reps: '3', done: true }] }
@@ -350,7 +392,7 @@ describe('Step 9 — Regression and Reliability Hardening Test Suite', () => {
       // Consecutive next day (Aug 02)
       'log_aug02': sanitizeSessionLog({
         id: 'log_aug02',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-08-02',
         complete: true,
         sets: { bench: [{ id: 's4', weight: '100', reps: '8', done: true }] }

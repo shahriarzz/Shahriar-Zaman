@@ -30,7 +30,12 @@ import {
 import { useFitnessData } from '../hooks/useFitnessData';
 import { ErrorFallback } from '../components/ui/ErrorFallback';
 import { CURRENT_SCHEMA_VERSION } from '../types/fitness';
-import { INITIAL_EXERCISE_DEFINITIONS, INITIAL_WORKOUTS } from '../types/initialData';
+import {
+  INITIAL_EXERCISE_DEFINITIONS,
+  INITIAL_ROUTINES,
+  createInitialProgram,
+} from '../types/initialData';
+import { makeTestAppState } from './testFixtures';
 import {
   resolveAppMode,
   resolveProductionDistDir,
@@ -182,18 +187,19 @@ describe('Browser Storage Hardening, Startup Diagnostics & Server Mode Contract'
         timestamp: Date.now(),
         data: {
           exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-          workouts: INITIAL_WORKOUTS,
+          programs: [createInitialProgram('2026-10-01')],
+          routines: INITIAL_ROUTINES,
           logs: {
             log_existing: {
               id: 'log_existing',
-              workoutId: INITIAL_WORKOUTS[0].id,
+              routineId: INITIAL_ROUTINES[0].id,
               date: '2026-10-10',
               complete: true,
               durationMinutes: 40,
               sets: {},
             },
           },
-          appState: { cycleStart: '2026-10-01' },
+          appState: makeTestAppState({ cycleStart: '2026-10-01' }),
         },
       });
       localStorage.setItem('gl_database_snapshot', existingData);
@@ -251,18 +257,19 @@ describe('Browser Storage Hardening, Startup Diagnostics & Server Mode Contract'
         timestamp: Date.now(),
         data: {
           exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-          workouts: INITIAL_WORKOUTS,
+          programs: [createInitialProgram('2026-10-01')],
+          routines: INITIAL_ROUTINES,
           logs: {
             log_staged_recovery: {
               id: 'log_staged_recovery',
-              workoutId: INITIAL_WORKOUTS[0].id,
+              routineId: INITIAL_ROUTINES[0].id,
               date: '2026-10-12',
               complete: true,
               durationMinutes: 35,
               sets: {},
             },
           },
-          appState: { cycleStart: '2026-10-01' },
+          appState: makeTestAppState({ cycleStart: '2026-10-01' }),
         },
       });
       localStorage.setItem('gl_database_snapshot', '{broken');
@@ -347,7 +354,7 @@ describe('Browser Storage Hardening, Startup Diagnostics & Server Mode Contract'
 
       await act(async () => {
         expect(() =>
-          dataRef!.commitFitnessSnapshot({ appState: { cycleStart: '2026-10-15' } })
+          dataRef!.commitFitnessSnapshot({ appState: makeTestAppState({ cycleStart: '2026-10-15' }) })
         ).toThrow(/Staging write failure/);
       });
       expect(dataRef!.databaseLifecycleState.phase).toBe('storage_error');

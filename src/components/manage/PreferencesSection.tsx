@@ -31,6 +31,7 @@ export const PreferencesSection: React.FC = () => {
   const [unitSystem, setUnitSystem] = useState<UnitSystem>(savedPrefs.unitSystem);
   const [distanceUnit, setDistanceUnit] = useState<DistanceUnit>(savedPrefs.distanceUnit);
   const [restInput, setRestInput] = useState<string>(String(savedPrefs.defaultRestSeconds));
+  const [canonicalIncrementKg, setCanonicalIncrementKg] = useState<number>(savedPrefs.weightIncrementKg);
   const [incrementInput, setIncrementInput] = useState<string>(
     String(roundWeightForDisplay(convertWeightForDisplay(savedPrefs.weightIncrementKg, savedPrefs.unitSystem), 2))
   );
@@ -41,6 +42,7 @@ export const PreferencesSection: React.FC = () => {
     setUnitSystem(savedPrefs.unitSystem);
     setDistanceUnit(savedPrefs.distanceUnit);
     setRestInput(String(savedPrefs.defaultRestSeconds));
+    setCanonicalIncrementKg(savedPrefs.weightIncrementKg);
     setIncrementInput(
       String(roundWeightForDisplay(convertWeightForDisplay(savedPrefs.weightIncrementKg, savedPrefs.unitSystem), 2))
     );
@@ -54,28 +56,26 @@ export const PreferencesSection: React.FC = () => {
 
   const handleUnitSystemSwitch = (nextUnit: UnitSystem) => {
     haptics.selection();
-    // Convert displayed weight increment smoothly to the selected unit at the boundary
-    const parsedDisplay = Number(incrementInput);
-    const currentKg =
-      Number.isFinite(parsedDisplay) && parsedDisplay > 0
-        ? convertWeightInputToKg(parsedDisplay, unitSystem)
-        : savedPrefs.weightIncrementKg;
     setUnitSystem(nextUnit);
     if (nextUnit === 'imperial' && distanceUnit === 'km') {
       setDistanceUnit('mi');
     } else if (nextUnit === 'metric' && distanceUnit === 'mi') {
       setDistanceUnit('km');
     }
-    setIncrementInput(String(roundWeightForDisplay(convertWeightForDisplay(currentKg, nextUnit), 2)));
+    if (Number.isFinite(canonicalIncrementKg) && canonicalIncrementKg > 0) {
+      setIncrementInput(
+        String(roundWeightForDisplay(convertWeightForDisplay(canonicalIncrementKg, nextUnit), 2))
+      );
+    }
     setErrorMsg(null);
   };
 
   const parsedRest = useMemo(() => Number(restInput), [restInput]);
   const parsedIncrementKg = useMemo(() => {
     const num = Number(incrementInput);
-    if (!Number.isFinite(num) || num <= 0) return NaN;
-    return convertWeightInputToKg(num, unitSystem);
-  }, [incrementInput, unitSystem]);
+    if (!incrementInput.trim() || !Number.isFinite(num) || num <= 0) return NaN;
+    return canonicalIncrementKg;
+  }, [incrementInput, canonicalIncrementKg]);
 
   const restError =
     !restInput.trim() || !Number.isFinite(parsedRest) || parsedRest < 10 || parsedRest > 3600
@@ -93,17 +93,16 @@ export const PreferencesSection: React.FC = () => {
       : undefined;
 
   const isDirty = useMemo(() => {
-    const savedDisplayInc = roundWeightForDisplay(
-      convertWeightForDisplay(savedPrefs.weightIncrementKg, savedPrefs.unitSystem),
-      2
-    );
+    const incrementChanged =
+      !Number.isFinite(parsedIncrementKg) ||
+      Math.abs(parsedIncrementKg - savedPrefs.weightIncrementKg) > 0.0005;
     return (
       unitSystem !== savedPrefs.unitSystem ||
       distanceUnit !== savedPrefs.distanceUnit ||
       restInput.trim() !== String(savedPrefs.defaultRestSeconds) ||
-      incrementInput.trim() !== String(savedDisplayInc)
+      incrementChanged
     );
-  }, [unitSystem, distanceUnit, restInput, incrementInput, savedPrefs]);
+  }, [unitSystem, distanceUnit, restInput, parsedIncrementKg, savedPrefs]);
 
   const handleSave = async () => {
     if (restError || incrementError || isSaving) {
@@ -135,6 +134,7 @@ export const PreferencesSection: React.FC = () => {
     setUnitSystem(savedPrefs.unitSystem);
     setDistanceUnit(savedPrefs.distanceUnit);
     setRestInput(String(savedPrefs.defaultRestSeconds));
+    setCanonicalIncrementKg(savedPrefs.weightIncrementKg);
     setIncrementInput(
       String(roundWeightForDisplay(convertWeightForDisplay(savedPrefs.weightIncrementKg, savedPrefs.unitSystem), 2))
     );
@@ -199,7 +199,16 @@ export const PreferencesSection: React.FC = () => {
             step="0.25"
             min={0.25}
             value={incrementInput}
-            onChange={(e) => setIncrementInput(e.target.value)}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setIncrementInput(raw);
+              const num = Number(raw);
+              if (raw.trim() && Number.isFinite(num) && num > 0) {
+                setCanonicalIncrementKg(convertWeightInputToKg(num, unitSystem));
+              } else {
+                setCanonicalIncrementKg(NaN);
+              }
+            }}
             error={incrementError}
             helperText="Used for unit-aware stepping and rounding suggestions."
           />

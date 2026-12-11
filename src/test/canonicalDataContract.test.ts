@@ -33,20 +33,19 @@ import {
 } from '../utils/fitnessSyncHelpers';
 import { ExerciseDefinition, SessionLog, SetLog } from '../types/fitness';
 import { ActiveSession } from '../hooks/useActiveSession';
+import { makeTestExercise, makeTestSessionLog } from './testFixtures';
 
-const createMockLog = (partial: Partial<SessionLog> & { id: string; date: string; workoutId: string; sets: Record<string, SetLog[]> }): SessionLog => ({
-  complete: true,
-  durationMinutes: 45,
-  ...partial
-});
+const createMockLog = (
+  partial: Partial<SessionLog> & { id: string; date: string; workoutId?: string; sets: Record<string, SetLog[]> }
+): SessionLog => makeTestSessionLog(partial);
 
 describe('Canonical Fitness Derived Data Contract Suite (15 Critical Invariants)', () => {
   const sampleDefinitions: ExerciseDefinition[] = [
-    { id: 'def_bench', name: 'Barbell Bench Press', target: 'Chest', equipment: 'Barbell' },
-    { id: 'def_incline', name: 'Incline Dumbbell Press', target: 'Upper Chest', equipment: 'Dumbbells' },
-    { id: 'def_squat', name: 'Barbell Squat', target: 'Quads', equipment: 'Barbell' },
-    { id: 'def_pullup', name: 'Pull Ups', target: 'Lats', equipment: 'Bodyweight' },
-    { id: 'def_curl', name: 'Barbell Bicep Curl', target: 'Biceps', equipment: 'Barbell' }
+    makeTestExercise({ id: 'def_bench', name: 'Barbell Bench Press', target: 'Chest', primaryMuscles: ['chest'], equipment: ['barbell'], loadMode: 'external', trackingMode: 'weight_reps' }),
+    makeTestExercise({ id: 'def_incline', name: 'Incline Dumbbell Press', target: 'Upper Chest', primaryMuscles: ['chest'], equipment: ['dumbbell'], loadMode: 'external', trackingMode: 'weight_reps' }),
+    makeTestExercise({ id: 'def_squat', name: 'Barbell Squat', target: 'Quads', primaryMuscles: ['quads'], equipment: ['barbell'], loadMode: 'external', trackingMode: 'weight_reps' }),
+    makeTestExercise({ id: 'def_pullup', name: 'Pull Ups', target: 'Lats', primaryMuscles: ['lats'], equipment: ['bodyweight'], loadMode: 'bodyweight', trackingMode: 'reps_only' }),
+    makeTestExercise({ id: 'def_curl', name: 'Barbell Bicep Curl', target: 'Biceps', primaryMuscles: ['biceps'], equipment: ['barbell'], loadMode: 'external', trackingMode: 'weight_reps' })
   ];
 
   const defsMap = createExerciseDefinitionMap(sampleDefinitions);
@@ -424,8 +423,11 @@ describe('Canonical Fitness Derived Data Contract Suite (15 Critical Invariants)
   // -------------------------------------------------------------------------
   it('14. Active-session data surviving refresh: active session structure serializes and deserializes accurately', () => {
     const activeSession: ActiveSession = {
-      workoutId: 'w_push',
+      draftSchemaVersion: 2,
+      routineId: 'w_push',
       startTime: 1723650000000,
+      routineSnapshot: { name: 'Push A', type: 'push' },
+      exerciseSnapshots: {},
       sessionSets: {
         def_bench: [
           { id: 's1', weight: '100', reps: '5', done: true },
@@ -437,7 +439,7 @@ describe('Canonical Fitness Derived Data Contract Suite (15 Critical Invariants)
     const serialized = JSON.stringify(activeSession);
     const restored: ActiveSession = JSON.parse(serialized);
 
-    expect(restored.workoutId).toBe('w_push');
+    expect(restored.routineId).toBe('w_push');
     expect(restored.startTime).toBe(1723650000000);
     expect(restored.sessionSets.def_bench[0].done).toBe(true);
     expect(restored.sessionSets.def_bench[0].weight).toBe('100');
@@ -509,7 +511,7 @@ describe('Canonical Fitness Derived Data Contract Suite (15 Critical Invariants)
   it('17. Exercise Resolution Invariant: unknown IDs resolve canonically without diverging', () => {
     const emptyDefs = new Map<string, ExerciseDefinition>();
     const index = buildFitnessIndex({
-      'log_1': {
+      'log_1': createMockLog({
         id: 'log_1',
         workoutId: 'w1',
         date: '2026-08-10',
@@ -518,7 +520,7 @@ describe('Canonical Fitness Derived Data Contract Suite (15 Critical Invariants)
         sets: {
           'completely-unknown-ex': [{ id: 's1', weight: '50', reps: '10', done: true }]
         }
-      }
+      })
     }, emptyDefs);
 
     // The index automatically creates a safe ResolvedExerciseMeta for unknown exercises found in logs

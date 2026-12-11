@@ -1,8 +1,14 @@
 import React from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { format, isSameMonth } from 'date-fns';
-import { Workout } from '../../types/fitness';
+import { TrainingProgram, UnitSystem } from '../../types/fitness';
 import type { useAnalyticsData } from '../../hooks/useAnalyticsData';
+import type { ProgramScheduleResolver } from '../../utils/programSchedule';
+import {
+  convertWeightForDisplay,
+  formatCompactTonnage,
+  getWeightUnitLabel,
+} from '../../utils/unitConversion';
 import { haptics } from '../../utils/haptics';
 import { cn } from '../../lib/utils';
 import {
@@ -35,20 +41,23 @@ function getHeatmapIntensity(vol: number, maxVol: number) {
 }
 
 export interface MonthlyIntensityHeatmapSectionProps {
+  unitSystem?: UnitSystem;
   heatmapData: ReturnType<typeof useAnalyticsData>['heatmapData'];
-  coreWorkoutByCycleDayMap: Map<number, Workout>;
-  getCycleDayForDate: (date: Date) => number;
+  activeProgram?: TrainingProgram | null;
+  programScheduleResolver?: ProgramScheduleResolver;
   onPrevMonth: () => void;
   onNextMonth: () => void;
 }
 
 export const MonthlyIntensityHeatmapSection: React.FC<MonthlyIntensityHeatmapSectionProps> = ({
+  unitSystem = 'metric' as UnitSystem,
   heatmapData,
-  coreWorkoutByCycleDayMap,
-  getCycleDayForDate,
+  activeProgram,
+  programScheduleResolver,
   onPrevMonth,
   onNextMonth
 }) => {
+  const unitLabel = getWeightUnitLabel(unitSystem);
   const monthlySummary = heatmapData.summary ?? {
     activeDaysCount: 0,
     missedPastCoreDays: 0,
@@ -62,7 +71,7 @@ export const MonthlyIntensityHeatmapSection: React.FC<MonthlyIntensityHeatmapSec
       eyebrow="Daily Training Volume"
       eyebrowColor="zinc"
         title="Monthly Intensity Heatmap"
-        description="Daily completed external-load tonnage by date (kg). Relative to the month's peak day."
+        description={`Daily completed external-load tonnage by date (${unitLabel}). Relative to the month's peak day.`}
         padding="section"
         action={
           <div className={cn("flex items-center", GAP.sm)}>
@@ -118,17 +127,18 @@ export const MonthlyIntensityHeatmapSection: React.FC<MonthlyIntensityHeatmapSec
                   const detail = heatmapData.dayDetailMap[dateStr];
                   const intensity = getHeatmapIntensity(vol, heatmapData.maxDayVol);
 
-                  const cycleDay = getCycleDayForDate(day);
-                  const expectedWo = coreWorkoutByCycleDayMap.get(cycleDay);
+                  const dayState = programScheduleResolver?.getDayState(dateStr) ?? null;
+                  const expectedRoutine = dayState?.expectedRoutine;
 
                   const completedNames = detail?.completedWorkoutNames ?? detail?.workoutNames ?? [];
                   const incompleteNames = detail?.incompleteWorkoutNames ?? [];
                   const futureNames = detail?.futureWorkoutNames ?? [];
+                  const displayVol = Math.round(convertWeightForDisplay(vol, unitSystem));
 
                   const tooltipParts: string[] = [];
                   if (completedNames.length > 0) {
                     tooltipParts.push(
-                      `${completedNames.join(', ')} (${vol.toLocaleString()} kg, ${detail?.doneSets || 0} sets)`
+                      `${completedNames.join(', ')} (${displayVol.toLocaleString()} ${unitLabel}, ${detail?.doneSets || 0} sets)`
                     );
                   }
                   if (incompleteNames.length > 0) {
@@ -141,12 +151,17 @@ export const MonthlyIntensityHeatmapSection: React.FC<MonthlyIntensityHeatmapSec
                   let tooltipText = `${dateStr}`;
                   if (tooltipParts.length > 0) {
                     tooltipText = `${dateStr} • ${tooltipParts.join(' · ')}`;
-                  } else if (expectedWo?.type === 'rest') {
-                    tooltipText = `${dateStr} • Scheduled Rest (${expectedWo.name})`;
-                  } else if (expectedWo) {
-                    tooltipText = `${dateStr} • Scheduled: ${expectedWo.name} (No log recorded)`;
+                  } else if (dayState?.isScheduledRest) {
+                    const restName = dayState.label || expectedRoutine?.name;
+                    tooltipText = restName
+                      ? `${dateStr} • Scheduled Rest (${restName})`
+                      : `${dateStr} • Scheduled Rest`;
+                  } else if (expectedRoutine) {
+                    tooltipText = `${dateStr} • Scheduled: ${expectedRoutine.name} (No log recorded)`;
+                  } else if (dayState?.kind === 'unassigned') {
+                    tooltipText = `${dateStr} • Unassigned`;
                   } else {
-                    tooltipText = `${dateStr} • Rest`;
+                    tooltipText = activeProgram ? `${dateStr} • Unscheduled` : `${dateStr} • Rest`;
                   }
 
                   if (!isCurrentMonth) {
@@ -179,7 +194,7 @@ export const MonthlyIntensityHeatmapSection: React.FC<MonthlyIntensityHeatmapSec
                       <span className={cn(TYPOGRAPHY.label, "text-current leading-none tabular-nums")}>{format(day, 'd')}</span>
                       {vol > 0 && (
                         <span className={cn(TYPOGRAPHY.micro, "text-current leading-none mt-1 tabular-nums")}>
-                          {(vol / 1000).toFixed(1)}k
+                          {formatCompactTonnage(vol, unitSystem)}
                         </span>
                       )}
                     </div>

@@ -16,6 +16,7 @@ import {
   TrainingProgram,
   ProgramSchedule,
   ScheduleSlot,
+  ScheduleSlotKind,
   WeeklyScheduleSlot,
   WeekdayIndex,
   CardioFinisher,
@@ -24,6 +25,7 @@ import {
   WeightLogEntry,
   RoutineSnapshot,
   ExerciseSnapshot,
+  HistoricalScheduleSnapshot,
   LegacyWorkout
 } from '../types/fitness';
 import {
@@ -187,6 +189,8 @@ export interface RawSessionLogInput {
   sets?: Record<string, RawSetLog[] | undefined>;
   routineSnapshot?: Partial<RoutineSnapshot>;
   exerciseSnapshots?: Record<string, Partial<ExerciseSnapshot>>;
+  scheduleOccurrenceId?: string | null;
+  scheduleSnapshot?: Partial<HistoricalScheduleSnapshot> | null;
   complete?: boolean;
   durationMinutes?: number | string;
   duration?: number | string;
@@ -380,6 +384,10 @@ export function sanitizeSetPrescription(
     ? raw.targetReps.trim().slice(0, 32)
     : undefined;
   const parsedWeight = parseStrictWeight(raw?.targetWeightKg, 0, 5000);
+  const parsedDuration = parseStrictDurationSeconds(raw?.targetDurationSeconds);
+  const targetDurationSeconds = parsedDuration !== undefined && parsedDuration > 0 ? parsedDuration : undefined;
+  const parsedDistance = parseStrictDistanceMeters(raw?.targetDistanceMeters);
+  const targetDistanceMeters = parsedDistance !== undefined && parsedDistance > 0 ? parsedDistance : undefined;
   const targetRpe = parseStrictRpe(raw?.targetRpe);
   const targetRir = parseStrictRir(raw?.targetRir);
   const restSeconds = parseDurationToSeconds(raw?.restSeconds);
@@ -391,6 +399,8 @@ export function sanitizeSetPrescription(
     type,
     ...(targetReps !== undefined ? { targetReps } : {}),
     ...(parsedWeight !== null ? { targetWeightKg: parsedWeight } : {}),
+    ...(targetDurationSeconds !== undefined ? { targetDurationSeconds } : {}),
+    ...(targetDistanceMeters !== undefined ? { targetDistanceMeters } : {}),
     ...(targetRpe !== undefined ? { targetRpe } : {}),
     ...(targetRir !== undefined ? { targetRir } : {}),
     ...(restSeconds !== undefined ? { restSeconds } : {}),
@@ -550,6 +560,9 @@ export function sanitizeSessionLog(rawLog: RawSessionLogInput): SessionLog {
     ...(typeof rawRoutineSnapshot?.badge === 'string' && rawRoutineSnapshot.badge.trim()
       ? { badge: rawRoutineSnapshot.badge.trim() }
       : {}),
+    ...(typeof rawRoutineSnapshot?.description === 'string' && rawRoutineSnapshot.description.trim()
+      ? { description: rawRoutineSnapshot.description.trim() }
+      : {}),
   };
 
   const exerciseSnapshots: Record<string, ExerciseSnapshot> = {};
@@ -561,7 +574,51 @@ export function sanitizeSessionLog(rawLog: RawSessionLogInput): SessionLog {
     });
   }
 
-  const rawDuration = rawLog?.durationMinutes !== undefined ? rawLog.durationMinutes : rawLog?.duration;
+  const scheduleOccurrenceId =
+    typeof rawLog?.scheduleOccurrenceId === 'string' && rawLog.scheduleOccurrenceId.trim()
+      ? rawLog.scheduleOccurrenceId.trim().slice(0, 128)
+      : rawLog?.scheduleOccurrenceId === null
+        ? null
+        : undefined;
+
+  let scheduleSnapshot: HistoricalScheduleSnapshot | null | undefined;
+  if (rawLog?.scheduleSnapshot === null) {
+    scheduleSnapshot = null;
+  } else if (rawLog?.scheduleSnapshot && typeof rawLog.scheduleSnapshot === 'object' && !Array.isArray(rawLog.scheduleSnapshot)) {
+    const rawSched = rawLog.scheduleSnapshot;
+    const validKinds = new Set<ScheduleSlotKind | 'unassigned'>(['routine', 'rest', 'recovery', 'unassigned']);
+    const schedKind = typeof rawSched.kind === 'string' && validKinds.has(rawSched.kind as ScheduleSlotKind | 'unassigned')
+      ? (rawSched.kind as ScheduleSlotKind | 'unassigned')
+      : undefined;
+    const schedMode = rawSched.mode === 'rotation' || rawSched.mode === 'weekly' ? rawSched.mode : undefined;
+    const schedPos = typeof rawSched.schedulePosition === 'number' && Number.isInteger(rawSched.schedulePosition) && rawSched.schedulePosition >= 1 && rawSched.schedulePosition <= 28
+      ? rawSched.schedulePosition
+      : rawSched.schedulePosition === null
+        ? null
+        : undefined;
+    const schedWeekday = typeof rawSched.weekday === 'number' && Number.isInteger(rawSched.weekday) && rawSched.weekday >= 0 && rawSched.weekday <= 6
+      ? (rawSched.weekday as WeekdayIndex)
+      : undefined;
+    scheduleSnapshot = {
+      ...(typeof rawSched.programId === 'string' && rawSched.programId.trim() ? { programId: rawSched.programId.trim() } : {}),
+      ...(typeof rawSched.programName === 'string' && rawSched.programName.trim() ? { programName: rawSched.programName.trim() } : {}),
+      ...(schedMode ? { mode: schedMode } : {}),
+      ...(schedPos !== undefined ? { schedulePosition: schedPos } : {}),
+      ...(schedWeekday !== undefined ? { weekday: schedWeekday } : {}),
+      ...(schedKind ? { kind: schedKind } : {}),
+      ...(typeof rawSched.expectedRoutineId === 'string' && rawSched.expectedRoutineId.trim()
+        ? { expectedRoutineId: rawSched.expectedRoutineId.trim() }
+        : rawSched.expectedRoutineId === null
+          ? { expectedRoutineId: null }
+          : {}),
+      ...(typeof rawSched.expectedRoutineName === 'string' && rawSched.expectedRoutineName.trim() ? { expectedRoutineName: rawSched.expectedRoutineName.trim() } : {}),
+      ...(typeof rawSched.wasScheduledDay === 'boolean' ? { wasScheduledDay: rawSched.wasScheduledDay } : {}),
+      ...(typeof rawSched.wasScheduledRoutineMatch === 'boolean' ? { wasScheduledRoutineMatch: rawSched.wasScheduledRoutineMatch } : {}),
+      ...(typeof rawSched.label === 'string' && rawSched.label.trim() ? { label: rawSched.label.trim() } : {}),
+    };
+  }
+
+  const rawDuration = rawLog?.durationMinutes !== undefined ? rawLog?.durationMinutes : rawLog?.duration;
   const durationMin = Number(rawDuration);
 
   let isComplete = false;
@@ -598,6 +655,8 @@ export function sanitizeSessionLog(rawLog: RawSessionLogInput): SessionLog {
     sets: sanitizedSets,
     routineSnapshot,
     exerciseSnapshots,
+    ...(scheduleOccurrenceId !== undefined ? { scheduleOccurrenceId } : {}),
+    ...(scheduleSnapshot !== undefined ? { scheduleSnapshot } : {}),
     complete: isComplete,
     durationMinutes: Number.isFinite(durationMin) && durationMin >= 0 ? Math.floor(durationMin) : 0,
     ...(migrationWarnings && migrationWarnings.length > 0 ? { migrationWarnings } : {}),

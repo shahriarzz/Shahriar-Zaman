@@ -35,9 +35,7 @@ export interface DashboardStats {
 
 export interface UnfinishedSessionInfo {
   routineId: string;
-  workoutId: string;
   routine: Routine;
-  workout: Routine;
   relativeTime: string;
   isArchivedOrDeleted?: boolean;
 }
@@ -92,27 +90,23 @@ export interface DashboardData {
   todayDayState: ScheduledDayState | null;
   todayRoutine: Routine | undefined;
   nextScheduledSession: NextScheduledSession | null;
+  nextUpcomingSession: NextScheduledSession | null;
   stats: DashboardStats;
   trainingStreak: StreakInsight;
   trainingFrequency: TrainingFrequencyInsight;
   strengthTrend: StrengthTrendInsight;
   adherence: AdherenceInsight;
   unfinishedSession: UnfinishedSessionInfo | null;
-  todayWorkout: Routine | undefined;
   isTodayCompleted: boolean;
   todayCompletedSummary: CompletedWorkoutSummary | null;
   previousProtocolSummary?: PreviousProtocolSummary | null;
-  nextScheduledWorkout: Routine | null;
-  currentCycleDay: number;
-  hasWorkouts: boolean;
+  hasRoutines: boolean;
   routines: Routine[];
-  workouts: Routine[];
   weightSummary: WeightSummary;
   recentMilestones: DashboardMilestones;
   clearActiveSession: () => void;
   resetToCycleDay1: () => void;
   resetDefaultProgramsAndRoutines: () => Promise<void>;
-  reloadInitialWorkouts: () => Promise<void>;
 }
 
 /**
@@ -175,7 +169,6 @@ export function useDashboardData(): DashboardData {
     index,
     lifetimeStats,
     weightSummary: derivedWeightSummary,
-    nextCycleDay: currentCycleDay,
     todayDayState,
     todayRoutine,
     nextScheduledSession,
@@ -196,15 +189,13 @@ export function useDashboardData(): DashboardData {
   }, [currentDate]);
 
   // 2. Today's Routine (only when active program schedules today)
-  const todayWorkout = todayRoutine;
-
   const todayCompletedInfo = React.useMemo<{ isCompleted: boolean; summary: CompletedWorkoutSummary | null }>(() => {
-    if (!todayWorkout || todayWorkout.type === 'rest' || todayDayState?.isScheduledRest) {
+    if (!todayRoutine || todayRoutine.type === 'rest' || todayDayState?.isScheduledRest) {
       return { isCompleted: false, summary: null };
     }
     const todayLogs = index.logsByDate.get(todayStr) || [];
     const matchingTodayLogs = todayLogs.filter(
-      l => isCompletedSession(l) && (l.routineId || (l as { workoutId?: string }).workoutId) === todayWorkout.id
+      l => isCompletedSession(l) && l.routineId === todayRoutine.id
     );
     const completedLog = matchingTodayLogs[matchingTodayLogs.length - 1];
     if (!completedLog) {
@@ -222,14 +213,14 @@ export function useDashboardData(): DashboardData {
         totalVolume
       }
     };
-  }, [todayWorkout, todayDayState?.isScheduledRest, index.logsByDate, todayStr]);
+  }, [todayRoutine, todayDayState?.isScheduledRest, index.logsByDate, todayStr]);
 
   // Last completed instance of the same scheduled routine
   const previousProtocolSummary = React.useMemo<PreviousProtocolSummary | null>(() => {
-    if (!todayWorkout || todayWorkout.type === 'rest') {
+    if (!todayRoutine || todayRoutine.type === 'rest') {
       return null;
     }
-    const sameRoutineLogs = index.logsByRoutine[todayWorkout.id] || [];
+    const sameRoutineLogs = index.logsByRoutine[todayRoutine.id] || [];
     let latestLog: (typeof sameRoutineLogs)[number] | null = null;
     for (const log of sameRoutineLogs) {
       if (!isCompletedSession(log)) continue;
@@ -253,18 +244,13 @@ export function useDashboardData(): DashboardData {
       totalVolume: calculateSetsVolume(completedSets),
       durationMinutes: latestLog.durationMinutes || 0
     };
-  }, [todayWorkout, index.logsByRoutine, todayStr]);
+  }, [todayRoutine, index.logsByRoutine, todayStr]);
 
-  // Tomorrow's scheduled routine when active program exists
-  const nextScheduledWorkout = React.useMemo<Routine | null>(() => {
+  // Next upcoming scheduled session starting tomorrow when active program exists
+  const nextUpcomingSession = React.useMemo<NextScheduledSession | null>(() => {
     if (!activeProgram) return null;
     const tomorrowStr = format(addDays(currentDate, 1), 'yyyy-MM-dd');
-    const tomorrowState = programScheduleResolver.getDayState(tomorrowStr);
-    if (tomorrowState?.expectedRoutine) {
-      return tomorrowState.expectedRoutine;
-    }
-    const nextNonToday = programScheduleResolver.getNextScheduledSession(tomorrowStr);
-    return nextNonToday?.routine ?? null;
+    return programScheduleResolver.getNextScheduledSession(tomorrowStr);
   }, [activeProgram, currentDate, programScheduleResolver]);
 
   // 3. Stats & Metrics from canonical derived pipeline
@@ -311,33 +297,36 @@ export function useDashboardData(): DashboardData {
     };
   }, [currentDate, getVolumeForRange, prEvents, index.exerciseIndex]);
 
-  // 5. Unfinished Session (supports archived/deleted routine fallback from activeSession.routineSnapshot)
+  // 5. Unfinished Session (prefers frozen routineSnapshotAtStart; supports archived/deleted routine fallback)
   const unfinishedSession = React.useMemo<UnfinishedSessionInfo | null>(() => {
     if (!activeSession) return null;
     const found = (routines || []).find(r => r.id === activeSession.routineId);
-    const resolvedRoutine: Routine | null = found
-      ? found
-      : activeSession.routineSnapshot
-        ? {
-            id: activeSession.routineId,
-            name: activeSession.routineSnapshot.name,
-            ...(activeSession.routineSnapshot.badge ? { badge: activeSession.routineSnapshot.badge } : {}),
-            type: activeSession.routineSnapshot.type,
-            status: 'archived',
-            exerciseAssignments: [],
-            cardio: null,
-            createdAt: activeSession.startTime,
-            updatedAt: activeSession.startTime,
-          }
-        : null;
+    const resolvedRoutine: Routine | null = activeSession.routineSnapshotAtStart
+      ? activeSession.routineSnapshotAtStart
+      : found
+        ? found
+        : activeSession.routineSnapshot
+          ? {
+              id: activeSession.routineId,
+              name: activeSession.routineSnapshot.name,
+              ...(activeSession.routineSnapshot.badge ? { badge: activeSession.routineSnapshot.badge } : {}),
+              ...(activeSession.routineSnapshot.description
+                ? { description: activeSession.routineSnapshot.description }
+                : {}),
+              type: activeSession.routineSnapshot.type,
+              status: 'archived',
+              exerciseAssignments: [],
+              cardio: null,
+              createdAt: activeSession.startTime,
+              updatedAt: activeSession.startTime,
+            }
+          : null;
 
     if (!resolvedRoutine) return null;
 
     return {
       routineId: activeSession.routineId,
-      workoutId: activeSession.routineId,
       routine: resolvedRoutine,
-      workout: resolvedRoutine,
       relativeTime: getRelativeTimeString(activeSession.startTime),
       isArchivedOrDeleted: !found || found.status === 'archived'
     };
@@ -393,27 +382,23 @@ export function useDashboardData(): DashboardData {
     todayDayState,
     todayRoutine,
     nextScheduledSession,
+    nextUpcomingSession,
     stats,
     trainingStreak,
     trainingFrequency,
     strengthTrend,
     adherence: adherenceInsight,
     unfinishedSession,
-    todayWorkout,
     isTodayCompleted: todayCompletedInfo.isCompleted,
     todayCompletedSummary: todayCompletedInfo.summary,
     previousProtocolSummary,
-    nextScheduledWorkout,
-    currentCycleDay,
-    hasWorkouts: activeRoutines.length > 0,
+    hasRoutines: activeRoutines.length > 0,
     routines: activeRoutines,
-    workouts: activeRoutines,
     weightSummary,
     recentMilestones,
     clearActiveSession,
     resetToCycleDay1,
     resetDefaultProgramsAndRoutines,
-    reloadInitialWorkouts: resetDefaultProgramsAndRoutines
   };
 }
 

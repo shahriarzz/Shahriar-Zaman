@@ -230,10 +230,10 @@ export function formatWorkoutTypeLabel(type: string): string {
 
 function resolveLogRoutineMeta(
   log: SessionLog | undefined,
-  workoutMap: Map<string, Routine | LegacyWorkout>
+  routineMap: Map<string, Routine | LegacyWorkout>
 ): { id: string; name: string; type: string } {
   const rId = log?.routineId || (log as { workoutId?: string } | undefined)?.workoutId || '';
-  const routine = rId ? workoutMap.get(rId) : undefined;
+  const routine = rId ? routineMap.get(rId) : undefined;
   const snapName = log?.routineSnapshot?.name?.trim();
   const hasMeaningfulSnapshot = Boolean(snapName) && snapName !== 'Archived / Removed Routine';
   return {
@@ -252,14 +252,14 @@ function resolveLogRoutineMeta(
  */
 export function compileMonthlySummaries({
   sortedLogs,
-  workoutMap,
+  routineMap,
   exerciseMetaById,
   prEvents,
   getVolumeForRange,
   todayStr,
 }: {
   sortedLogs: SessionLog[];
-  workoutMap: Map<string, Routine | LegacyWorkout>;
+  routineMap: Map<string, Routine | LegacyWorkout>;
   exerciseMetaById: Map<string, ResolvedExerciseMeta>;
   prEvents: PREvent[];
   getVolumeForRange: (start: string, end: string) => number;
@@ -306,7 +306,7 @@ export function compileMonthlySummaries({
     summary.sessionsCount += 1;
     summary.totalDuration += log.durationMinutes || 0;
 
-    const routineMeta = resolveLogRoutineMeta(log, workoutMap);
+    const routineMeta = resolveLogRoutineMeta(log, routineMap);
     summary.workoutsByType[routineMeta.type] = (summary.workoutsByType[routineMeta.type] || 0) + 1;
 
     let fallbackLogVolume = 0;
@@ -680,14 +680,14 @@ function formatLatestPerformanceSummary(
  */
 export function selectHistoryExerciseListModel({
   index,
-  workoutMap,
+  routineMap,
   filters,
   todayStr,
   unitSystem = 'metric',
   distanceUnit = 'km',
 }: {
   index: FitnessIndex;
-  workoutMap: Map<string, Routine | LegacyWorkout>;
+  routineMap: Map<string, Routine | LegacyWorkout>;
   filters: HistoryExerciseListFilters;
   todayStr?: string;
   unitSystem?: UnitSystem;
@@ -720,7 +720,7 @@ export function selectHistoryExerciseListModel({
         recent90LogIds.add(session.logId || `${session.date}_${i}`);
       }
       const parentLog = logById.get(session.logId);
-      const { type: typeKey } = resolveLogRoutineMeta(parentLog, workoutMap);
+      const { type: typeKey } = resolveLogRoutineMeta(parentLog, routineMap);
       exWorkoutTypes.add(typeKey);
       workoutTypesSet.add(typeKey);
     }
@@ -930,7 +930,7 @@ export function selectExerciseDetailModel({
   exerciseDefinitionId,
   range,
   requestedMetric,
-  workoutMap,
+  routineMap,
   prEvents,
   todayStr,
   unitSystem = 'metric',
@@ -939,7 +939,7 @@ export function selectExerciseDetailModel({
   exerciseDefinitionId: string;
   range: HistoryChartRange;
   requestedMetric?: HistoryExerciseMetric | null;
-  workoutMap: Map<string, Routine | LegacyWorkout>;
+  routineMap: Map<string, Routine | LegacyWorkout>;
   prEvents: PREvent[];
   todayStr?: string;
   unitSystem?: UnitSystem;
@@ -992,7 +992,7 @@ export function selectExerciseDetailModel({
     const parentLog = logById.get(session.logId);
     const { id: resolvedWorkoutId, name: workoutName, type: workoutType } = resolveLogRoutineMeta(
       parentLog,
-      workoutMap
+      routineMap
     );
 
     const repSummary = summarizeSessionRepsAndLoad(session.sets, unitSystem);

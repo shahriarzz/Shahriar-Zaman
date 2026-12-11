@@ -3,7 +3,6 @@ import { format, subDays } from 'date-fns';
 import { useFitness } from './FitnessContext';
 import {
   ExerciseDefinition,
-  LegacyWorkout,
   Routine,
   SessionLog,
   TrainingProgram
@@ -56,13 +55,11 @@ export interface FitnessDerivedData {
   defsMap: Map<string, ExerciseDefinition>;
   routines: Routine[];
   routineMap: Map<string, Routine>;
-  workoutMap: Map<string, Routine | LegacyWorkout>;
   activeProgram: TrainingProgram | null;
   programScheduleResolver: ProgramScheduleResolver;
   todayDayState: ScheduledDayState | null;
   todayRoutine: Routine | undefined;
   nextScheduledSession: NextScheduledSession | null;
-  coreWorkoutByCycleDayMap: Map<number, Routine | LegacyWorkout>;
   priorityExercises: ResolvedExerciseMeta[];
   exerciseIndex: Map<string, ExerciseIndexEntry>;
   sortedLogs: SessionLog[];
@@ -83,8 +80,6 @@ export interface FitnessDerivedData {
   exerciseFrequency: ExerciseFrequencyStat[];
   lifetimeStats: LifetimeStats;
   weightSummary: WeightSummaryData;
-  nextCycleDay: number;
-  getCycleDayForDate: (targetDate: Date | string) => number;
   resolveExerciseMeta: (exerciseDefinitionId: string) => ResolvedExerciseMeta;
   getHistoryForExercise: (exerciseDefinitionId: string) => ExerciseSessionHistoryEntry[];
   getLatestForExercise: (exerciseDefinitionId: string) => ExerciseSessionHistoryEntry | null;
@@ -169,23 +164,7 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
     return map;
   }, [routines]);
 
-  // 4. Rotation Cycle Day Bridge Map (derived strictly from active rotation program if any)
-  const coreWorkoutByCycleDayMap = useMemo(() => {
-    const map = new Map<number, Routine | LegacyWorkout>();
-    if (activeProgram && activeProgram.schedule.mode === 'rotation') {
-      activeProgram.schedule.slots.forEach(slot => {
-        if (slot.routineId) {
-          const r = routineMap.get(slot.routineId);
-          if (r && r.status !== 'archived') {
-            map.set(slot.position, r);
-          }
-        }
-      });
-    }
-    return map;
-  }, [activeProgram, routineMap]);
-
-  // 5. Priority & Compound Exercises for Strength Progression
+  // 4. Priority & Compound Exercises for Strength Progression
   const priorityExercises = useMemo(() => {
     return getPriorityExercises(exerciseDefinitions || [], routines || [], defsMap);
   }, [exerciseDefinitions, routines, defsMap]);
@@ -226,15 +205,6 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
   const nextScheduledSession = useMemo(() => {
     return programScheduleResolver.getNextScheduledSession(currentDate);
   }, [programScheduleResolver, currentDate]);
-
-  const nextCycleDay = useMemo(() => {
-    return todayDayState?.effectivePosition ?? todayDayState?.schedulePosition ?? 0;
-  }, [todayDayState]);
-
-  const getCycleDayForDate = useCallback((targetDate: Date | string): number => {
-    const ds = programScheduleResolver.getDayState(targetDate);
-    return ds?.effectivePosition ?? ds?.schedulePosition ?? 0;
-  }, [programScheduleResolver]);
 
   // 10. Canonical Training Intelligence Calculations
   const trainingStreak = useMemo(() => {
@@ -347,13 +317,11 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
     defsMap,
     routines: routines || [],
     routineMap,
-    workoutMap: routineMap,
     activeProgram,
     programScheduleResolver,
     todayDayState,
     todayRoutine,
     nextScheduledSession,
-    coreWorkoutByCycleDayMap,
     priorityExercises,
     exerciseIndex: index.exerciseIndex,
     sortedLogs: index.sortedLogsDescending,
@@ -374,8 +342,6 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
     exerciseFrequency: index.frequencyByExercise,
     lifetimeStats: index.lifetimeStats,
     weightSummary,
-    nextCycleDay,
-    getCycleDayForDate,
     resolveExerciseMeta,
     getHistoryForExercise,
     getLatestForExercise,
@@ -396,7 +362,6 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
     todayDayState,
     todayRoutine,
     nextScheduledSession,
-    coreWorkoutByCycleDayMap,
     priorityExercises,
     trainingStreak,
     trainingFrequency,
@@ -406,8 +371,6 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
     prEvents,
     muscleDistribution,
     weightSummary,
-    nextCycleDay,
-    getCycleDayForDate,
     resolveExerciseMeta,
     getHistoryForExercise,
     getLatestForExercise,

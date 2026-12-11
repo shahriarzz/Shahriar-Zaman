@@ -22,7 +22,8 @@ import { calculateSessionPRs } from '../components/SessionView';
 import { Dialog, DialogHeader, DialogBody } from '../components/ui/Dialog';
 import { ToastContainer, showToast } from '../components/ui/Toast';
 import { ErrorFallback } from '../components/ui/ErrorFallback';
-import { Workout } from '../types/fitness';
+import { CURRENT_SCHEMA_VERSION, Routine } from '../types/fitness';
+import { makeTestAppState, makeTestExercise, makeTestProgram, makeTestRoutine, makeTestRoutineExercise, makeTestSessionLog } from './testFixtures';
 
 describe('GAINLOG Supporting-Code Audit Test Suite', () => {
   beforeEach(() => {
@@ -196,22 +197,25 @@ describe('GAINLOG Supporting-Code Audit Test Suite', () => {
   describe('3. Local Persistence Resilience to Partial Writes & Atomic Snapshots', () => {
     const mockSnapshot: FitnessDatabaseSnapshot = {
       exerciseDefinitions: [
-        { id: 'ex1', name: 'Bench Press', target: 'Chest', updatedAt: 1000 }
+        makeTestExercise({ id: 'ex1', name: 'Bench Press', target: 'Chest', updatedAt: 1000 })
       ],
-      workouts: [
-        { id: 'w1', name: 'Push', badge: 'PUSH', type: 'push', exercises: [], updatedAt: 1000 }
+      programs: [
+        makeTestProgram({ id: 'prog1', name: 'Push Program', routineIds: ['w1'] })
+      ],
+      routines: [
+        makeTestRoutine({ id: 'w1', name: 'Push', badge: 'PUSH', type: 'push', exerciseAssignments: [], updatedAt: 1000 })
       ],
       logs: {
-        log1: {
+        log1: makeTestSessionLog({
           id: 'log1',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-10-01',
           complete: true,
           durationMinutes: 45,
           sets: {}
-        }
+        })
       },
-      appState: { cycleStart: '2026-10-01' }
+      appState: makeTestAppState({ cycleStart: '2026-10-01' })
     };
 
     it('persists and loads atomic versioned snapshot correctly', () => {
@@ -220,20 +224,20 @@ describe('GAINLOG Supporting-Code Audit Test Suite', () => {
       const rawSnapshot = localStorage.getItem('gl_database_snapshot');
       expect(rawSnapshot).not.toBeNull();
       const parsed = JSON.parse(rawSnapshot!);
-      expect(parsed.schemaVersion).toBeDefined();
+      expect(parsed.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
       expect(parsed.data.exerciseDefinitions.length).toBe(1);
 
       const loaded = loadInitialFitnessData();
       expect(loaded.defs.length).toBe(1);
       expect(loaded.defs[0].id).toBe('ex1');
-      expect(loaded.workouts.length).toBe(1);
+      expect(loaded.routines.length).toBe(1);
       expect(loaded.logs['log1']).toBeDefined();
     });
 
     it('validates snapshot structure strictly and rejects malformed objects', () => {
-      // Valid snapshot
+      // Valid v3 snapshot
       const valid = validateSnapshotStructure({
-        schemaVersion: 2,
+        schemaVersion: CURRENT_SCHEMA_VERSION,
         data: mockSnapshot
       });
       expect(valid).not.toBeNull();
@@ -247,14 +251,15 @@ describe('GAINLOG Supporting-Code Audit Test Suite', () => {
       expect(validateSnapshotStructure({ schemaVersion: -1, data: mockSnapshot })).toBeNull();
 
       // Missing required fields
-      expect(validateSnapshotStructure({ schemaVersion: 2, data: { workouts: [] } })).toBeNull();
+      expect(validateSnapshotStructure({ schemaVersion: CURRENT_SCHEMA_VERSION, data: { routines: [] } })).toBeNull();
 
       // Wrong field types
       expect(validateSnapshotStructure({
-        schemaVersion: 2,
+        schemaVersion: CURRENT_SCHEMA_VERSION,
         data: {
           exerciseDefinitions: 'not-an-array',
-          workouts: [],
+          programs: [],
+          routines: [],
           logs: {},
           appState: {}
         }
@@ -264,13 +269,13 @@ describe('GAINLOG Supporting-Code Audit Test Suite', () => {
     it('recovers valid legacy data alongside a malformed snapshot and preserves corrupt snapshot as backup', () => {
       // Store valid legacy data
       localStorage.setItem('gl_exercise_definitions', JSON.stringify(mockSnapshot.exerciseDefinitions));
-      localStorage.setItem('gl_workouts', JSON.stringify(mockSnapshot.workouts));
+      localStorage.setItem('gl_workouts', JSON.stringify([{ id: 'w1', name: 'Push', badge: 'PUSH', type: 'push', exercises: [], updatedAt: 1000 }]));
       localStorage.setItem('gl_logs', JSON.stringify(mockSnapshot.logs));
       localStorage.setItem('gl_state', JSON.stringify(mockSnapshot.appState));
 
       // Introduce malformed snapshot that has valid JSON but missing/wrong fields
       const malformedPayload = JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: CURRENT_SCHEMA_VERSION,
         data: { empty: true }
       });
       localStorage.setItem('gl_database_snapshot', malformedPayload);
@@ -279,7 +284,7 @@ describe('GAINLOG Supporting-Code Audit Test Suite', () => {
       // Should recover from legacy keys rather than resetting to defaults!
       expect(loaded.defs.length).toBe(1);
       expect(loaded.defs[0].id).toBe('ex1');
-      expect(loaded.workouts[0].id).toBe('w1');
+      expect(loaded.routines[0].id).toBe('w1');
       expect(loaded.logs['log1']).toBeDefined();
 
       // Corrupt snapshot must be preserved as recoverable backup
@@ -289,7 +294,7 @@ describe('GAINLOG Supporting-Code Audit Test Suite', () => {
     it('recovers cleanly from gl_snapshot_staging if canonical snapshot write was interrupted', () => {
       // Stage valid snapshot
       const stagedPayload = JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: CURRENT_SCHEMA_VERSION,
         timestamp: Date.now(),
         data: mockSnapshot
       });
@@ -300,7 +305,7 @@ describe('GAINLOG Supporting-Code Audit Test Suite', () => {
       const loaded = loadInitialFitnessData();
       expect(loaded.defs.length).toBe(1);
       expect(loaded.defs[0].id).toBe('ex1');
-      expect(loaded.workouts[0].id).toBe('w1');
+      expect(loaded.routines[0].id).toBe('w1');
 
       // Canonical snapshot should be promoted from staging
       expect(localStorage.getItem('gl_database_snapshot')).toBe(stagedPayload);
@@ -310,30 +315,30 @@ describe('GAINLOG Supporting-Code Audit Test Suite', () => {
 
   describe('4. Session PR Validation using Shared Strict Parser', () => {
     const mockExerciseDefs = [
-      { id: 'ex_bench', name: 'Barbell Bench Press', target: 'Chest', updatedAt: 1000 },
-      { id: 'ex_squat', name: 'Barbell Back Squat', target: 'Legs', updatedAt: 1000 }
+      makeTestExercise({ id: 'ex_bench', name: 'Barbell Bench Press', target: 'Chest', updatedAt: 1000 }),
+      makeTestExercise({ id: 'ex_squat', name: 'Barbell Back Squat', target: 'Legs', updatedAt: 1000 })
     ];
 
-    const mockWorkout: Workout = {
+    const mockRoutine: Routine = makeTestRoutine({
       id: 'w_push',
       name: 'Push Day',
       badge: 'PUSH',
       type: 'push',
-      exercises: [
-        { exerciseDefinitionId: 'ex_bench', sets: 3, reps: '10' },
-        { exerciseDefinitionId: 'ex_squat', sets: 3, reps: '5' }
+      exerciseAssignments: [
+        makeTestRoutineExercise({ id: 'assign_bench', exerciseDefinitionId: 'ex_bench', order: 0, prescribedSets: 3, prescribedReps: '10' }),
+        makeTestRoutineExercise({ id: 'assign_squat', exerciseDefinitionId: 'ex_squat', order: 1, prescribedSets: 3, prescribedReps: '5' })
       ]
-    };
+    });
 
     it('detects first-time records as baseline PRs', () => {
       const sessionSets = {
-        ex_bench: [
+        assign_bench: [
           { id: 's1', weight: '80', reps: '8', done: true }
         ]
       };
 
       const prs = calculateSessionPRs({
-        workout: mockWorkout,
+        routine: mockRoutine,
         sessionSets,
         exerciseDefinitions: mockExerciseDefs,
         getWeightPRForExercise: () => null,
@@ -349,7 +354,7 @@ describe('GAINLOG Supporting-Code Audit Test Suite', () => {
 
     it('rejects malformed numbers (like 12abc or negative) and does not register fake PRs', () => {
       const sessionSets = {
-        ex_bench: [
+        assign_bench: [
           { id: 's1', weight: '12abc', reps: '10', done: true },
           { id: 's2', weight: '-50', reps: '10', done: true },
           { id: 's3', weight: '100', reps: '5.5', done: true } // Non-integer reps
@@ -357,7 +362,7 @@ describe('GAINLOG Supporting-Code Audit Test Suite', () => {
       };
 
       const prs = calculateSessionPRs({
-        workout: mockWorkout,
+        routine: mockRoutine,
         sessionSets,
         exerciseDefinitions: mockExerciseDefs,
         getWeightPRForExercise: () => null,
@@ -369,14 +374,14 @@ describe('GAINLOG Supporting-Code Audit Test Suite', () => {
 
     it('detects true weight PRs and e1RM-only PRs accurately', () => {
       const sessionSets = {
-        ex_bench: [
+        assign_bench: [
           { id: 's1', weight: '90', reps: '12', done: true } // 90kg x 12 -> e1RM = 126kg
         ]
       };
 
       // Previous: 100kg x 1 (e1RM = 100kg)
       const prs = calculateSessionPRs({
-        workout: mockWorkout,
+        routine: mockRoutine,
         sessionSets,
         exerciseDefinitions: mockExerciseDefs,
         getWeightPRForExercise: () => ({

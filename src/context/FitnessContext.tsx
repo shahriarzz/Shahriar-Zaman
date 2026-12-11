@@ -15,7 +15,12 @@ import {
 import { useFitnessData, FitnessDatabaseSnapshot, CommitFitnessSnapshotOptions } from '../hooks/useFitnessData';
 import { useFitnessSync, AccountResetStatus } from '../hooks/useFitnessSync';
 import { useFitnessExercises } from '../hooks/useFitnessExercises';
-import { useFitnessWorkouts, CreateProgramInput, CreateRoutineInput } from '../hooks/useFitnessWorkouts';
+import {
+  useFitnessWorkouts,
+  CreateProgramInput,
+  CreateRoutineInput,
+  RoutineArchivalResolution,
+} from '../hooks/useFitnessWorkouts';
 import { useFitnessLogs, AddLogResult } from '../hooks/useFitnessLogs';
 import { ActiveSessionDraft, StartActiveSessionInput } from '../hooks/useActiveSession';
 import {
@@ -89,7 +94,7 @@ export interface FitnessContextType {
   setRoutines: (routines: Routine[] | ((prev: Routine[]) => Routine[])) => Promise<void>;
   updateRoutine: (routine: Routine, options?: { syncCloud?: boolean; recordBackup?: boolean }) => Promise<void>;
   duplicateRoutine: (routineId: string, newName?: string) => Promise<Routine | null>;
-  archiveRoutine: (routineId: string) => Promise<void>;
+  archiveRoutine: (routineId: string, resolutions?: RoutineArchivalResolution[]) => Promise<void>;
   restoreRoutine: (routineId: string) => Promise<void>;
   reorderRoutines: (orderedRoutineIds: string[]) => Promise<void>;
   assignExerciseToRoutine: (

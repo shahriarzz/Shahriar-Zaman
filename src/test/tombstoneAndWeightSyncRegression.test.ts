@@ -19,7 +19,8 @@ import {
   _resetInMemoryTombstoneGuardsForTests,
 } from '../utils/fitnessSyncHelpers';
 import { INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
-import { AppState, SessionLog, Workout } from '../types/fitness';
+import { AppState, Routine, SessionLog, TrainingProgram } from '../types/fitness';
+import { makeTestAppState, makeTestSessionLog } from './testFixtures';
 
 describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issues #2 & #3)', () => {
   let container: HTMLDivElement;
@@ -55,10 +56,12 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
         ok: true,
         status: 'empty',
         isEmpty: true,
-        tracker: { defs: [], workouts: [], logs: [], weightDates: {} },
+        tracker: { defs: [], programs: [], routines: [], workouts: [], logs: [], weightDates: {} },
       });
       expect(getDeletedIdsTracker(uid)).toEqual({
         defs: [],
+        programs: [],
+        routines: [],
         workouts: [],
         logs: [],
         weightDates: {},
@@ -98,7 +101,7 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
 
     it('saveDeletedIdsTracker returns explicit success/failure results and never swallows write failures', () => {
       const uid = 'uid-tomb-write';
-      const okRes = saveDeletedIdsTracker({ defs: [], workouts: [], logs: ['l1'] }, uid);
+      const okRes = saveDeletedIdsTracker({ defs: [], programs: [], routines: [], workouts: [], logs: ['l1'] }, uid);
       expect(okRes).toEqual({ success: true });
 
       vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
@@ -106,7 +109,7 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
         err.name = 'QuotaExceededError';
         throw err;
       });
-      const failRes = saveDeletedIdsTracker({ defs: [], workouts: [], logs: ['l1', 'l2'] }, uid);
+      const failRes = saveDeletedIdsTracker({ defs: [], programs: [], routines: [], workouts: [], logs: ['l1', 'l2'] }, uid);
       expect(failRes.success).toBe(false);
       expect(failRes.error).toBeTruthy();
     });
@@ -122,46 +125,51 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
       });
 
       const getLogsSpy = vi.spyOn(firestoreService, 'getLogs').mockResolvedValue({
-        cloud_resurrect_log: {
+        cloud_resurrect_log: makeTestSessionLog({
           id: 'cloud_resurrect_log',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-01',
           complete: true,
           durationMinutes: 40,
           sets: {},
-        },
+        }),
       });
       vi.spyOn(firestoreService, 'getExerciseDefinitions').mockResolvedValue([]);
-      vi.spyOn(firestoreService, 'getWorkouts').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getPrograms').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getRoutines').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getLegacyWorkouts').mockResolvedValue([]);
       vi.spyOn(firestoreService, 'getAppState').mockResolvedValue(null);
       vi.spyOn(firestoreService, 'subscribeExerciseDefinitions').mockReturnValue(vi.fn());
-      vi.spyOn(firestoreService, 'subscribeWorkouts').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribePrograms').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribeRoutines').mockReturnValue(vi.fn());
       vi.spyOn(firestoreService, 'subscribeLogs').mockReturnValue(vi.fn());
       vi.spyOn(firestoreService, 'subscribeAppState').mockReturnValue(vi.fn());
       vi.spyOn(backupDb, 'getPendingCloudReconciliationFromDb').mockResolvedValue(null);
 
       const logsRef = {
         current: {
-          local_kept_log: {
+          local_kept_log: makeTestSessionLog({
             id: 'local_kept_log',
-            workoutId: 'w1',
+            routineId: 'w1',
             date: '2026-08-02',
             complete: true,
             durationMinutes: 35,
             sets: {},
-          },
+          }),
         } as Record<string, SessionLog>,
       };
       const exerciseDefsRef = { current: [] as any[] };
-      const workoutsRef = { current: [] as Workout[] };
-      const appStateRef = { current: { cycleStart: '2026-08-01', weightLog: {} } as AppState };
+      const programsRef = { current: [] as TrainingProgram[] };
+      const routinesRef = { current: [] as Routine[] };
+      const appStateRef = { current: makeTestAppState({ cycleStart: '2026-08-01', weightLog: {} }) };
       const commitSpy = vi.fn((partial: any) => ({
         success: true,
         snapshot: {
           exerciseDefinitions: [],
-          workouts: [],
+          programs: [],
+          routines: [],
           logs: partial.logs || logsRef.current,
-          appState: { cycleStart: '2026-08-01', weightLog: {} },
+          appState: makeTestAppState({ cycleStart: '2026-08-01', weightLog: {} }),
         },
       }));
 
@@ -169,7 +177,8 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
       const Harness = () => {
         syncHook = useFitnessSync({
           exerciseDefsRef,
-          workoutsRef,
+          programsRef,
+          routinesRef,
           logsRef,
           appStateRef,
           commitFitnessSnapshot: commitSpy,
@@ -206,25 +215,29 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
 
       const deleteLogSpy = vi.spyOn(firestoreService, 'deleteLog').mockRejectedValue(new Error('offline'));
       vi.spyOn(firestoreService, 'getExerciseDefinitions').mockResolvedValue([]);
-      vi.spyOn(firestoreService, 'getWorkouts').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getPrograms').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getRoutines').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getLegacyWorkouts').mockResolvedValue([]);
       vi.spyOn(firestoreService, 'getLogs').mockResolvedValue({
-        log_offline_del: {
+        log_offline_del: makeTestSessionLog({
           id: 'log_offline_del',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-01',
           complete: true,
           durationMinutes: 30,
           sets: {},
           updatedAt: 9999999,
-        },
+        }),
       });
       vi.spyOn(firestoreService, 'getAppState').mockResolvedValue(null);
       vi.spyOn(firestoreService, 'saveAppState').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveExerciseDefinitionsBatch').mockResolvedValue(undefined);
-      vi.spyOn(firestoreService, 'saveWorkoutsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveProgramsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveRoutinesBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveLogsBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'subscribeExerciseDefinitions').mockReturnValue(vi.fn());
-      vi.spyOn(firestoreService, 'subscribeWorkouts').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribePrograms').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribeRoutines').mockReturnValue(vi.fn());
       vi.spyOn(firestoreService, 'subscribeLogs').mockImplementation((_u, cb) => {
         logsListener = cb;
         return vi.fn();
@@ -232,18 +245,19 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
       vi.spyOn(firestoreService, 'subscribeAppState').mockReturnValue(vi.fn());
       vi.spyOn(backupDb, 'getPendingCloudReconciliationFromDb').mockResolvedValue(null);
 
-      const initialLog: SessionLog = {
+      const initialLog: SessionLog = makeTestSessionLog({
         id: 'log_offline_del',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-08-01',
         complete: true,
         durationMinutes: 30,
         sets: {},
         updatedAt: 1000,
-      };
+      });
       const logsRef = { current: { log_offline_del: initialLog } as Record<string, SessionLog> };
-      const workoutsRef = { current: [] as Workout[] };
-      const appStateRef = { current: { cycleStart: '2026-08-01', weightLog: {} } as AppState };
+      const programsRef = { current: [] as TrainingProgram[] };
+      const routinesRef = { current: [] as Routine[] };
+      const appStateRef = { current: makeTestAppState({ cycleStart: '2026-08-01', weightLog: {} }) };
 
       const commitFitnessSnapshot = vi.fn((partial: any) => {
         if (partial.logs) logsRef.current = partial.logs;
@@ -252,7 +266,8 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
           success: true,
           snapshot: {
             exerciseDefinitions: [],
-            workouts: workoutsRef.current,
+            programs: programsRef.current,
+            routines: routinesRef.current,
             logs: logsRef.current,
             appState: appStateRef.current,
           },
@@ -267,7 +282,8 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
       const Harness = () => {
         syncHook = useFitnessSync({
           exerciseDefsRef,
-          workoutsRef,
+          programsRef,
+          routinesRef,
           logsRef,
           appStateRef,
           commitFitnessSnapshot,
@@ -276,7 +292,9 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
           user: syncHook.user,
           logsRef,
           appStateRef,
-          workoutsRef,
+          programsRef,
+          routinesRef,
+          exerciseDefsRef,
           commitFitnessSnapshot,
           pushAutoBackup: pushAutoBackupMock,
           setSyncStatus: syncHook.setSyncStatus,
@@ -352,22 +370,23 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
 
       const restoredSnapshot = {
         exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-        workouts: [] as Workout[],
+        programs: [] as TrainingProgram[],
+        routines: [] as Routine[],
         logs: {
-          log_restored: {
+          log_restored: makeTestSessionLog({
             id: 'log_restored',
-            workoutId: 'w1',
+            routineId: 'w1',
             date: '2026-08-01',
             complete: true,
             durationMinutes: 45,
             sets: {},
-          },
+          }),
         },
-        appState: {
+        appState: makeTestAppState({
           cycleStart: '2026-08-01',
           weightLog: { '2026-08-05': { weight: 80.2, updatedAt: 4000 } },
           updatedAt: 4000,
-        },
+        }),
       };
 
       const reconcileRes = reconcileTombstonesWithRestoredSnapshot(restoredSnapshot, uid);
@@ -383,18 +402,19 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
       vi.spyOn(backupDb, 'savePendingCloudReconciliationToDb').mockRejectedValueOnce(new Error('IDB unavailable'));
       const checkpoint = {
         timestamp: '2026-08-10T10:00:00.000Z',
-        workouts: [],
+        programs: [],
+        routines: [],
         logs: {
-          log_restored_idb_fail: {
+          log_restored_idb_fail: makeTestSessionLog({
             id: 'log_restored_idb_fail',
-            workoutId: 'w1',
+            routineId: 'w1',
             date: '2026-08-02',
             complete: true,
             durationMinutes: 40,
             sets: {},
-          },
+          }),
         },
-        appState: { cycleStart: '2026-08-01', weightLog: {} },
+        appState: makeTestAppState({ cycleStart: '2026-08-01', weightLog: {} }),
         exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
         changeType: 'manual' as const,
         desc: 'Backup 1',
@@ -407,16 +427,18 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
 
       const backupsUser = { uid } as any;
       const exerciseDefsRef = { current: INITIAL_EXERCISE_DEFINITIONS };
-      const workoutsRef = { current: [] as Workout[] };
+      const programsRef = { current: [] as TrainingProgram[] };
+      const routinesRef = { current: [] as Routine[] };
       const logsRef = { current: {} as Record<string, SessionLog> };
-      const appStateRef = { current: { cycleStart: '2026-08-01', weightLog: {} } as AppState };
+      const appStateRef = { current: makeTestAppState({ cycleStart: '2026-08-01', weightLog: {} }) };
       const commitBackupSnapshot = vi.fn((partial: any) => ({
         success: true,
         snapshot: {
           exerciseDefinitions: partial.exerciseDefinitions ?? INITIAL_EXERCISE_DEFINITIONS,
-          workouts: partial.workouts ?? [],
+          programs: partial.programs ?? [],
+          routines: partial.routines ?? [],
           logs: partial.logs ?? {},
-          appState: partial.appState ?? { cycleStart: '2026-08-01', weightLog: {} },
+          appState: partial.appState ?? makeTestAppState({ cycleStart: '2026-08-01', weightLog: {} }),
         },
       }));
 
@@ -425,7 +447,8 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
         backupsHook = useFitnessBackups({
           user: backupsUser,
           exerciseDefsRef,
-          workoutsRef,
+          programsRef,
+          routinesRef,
           logsRef,
           appStateRef,
           commitFitnessSnapshot: commitBackupSnapshot,
@@ -459,14 +482,14 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
       const setSyncError = vi.fn();
 
       const appStateRef = {
-        current: {
+        current: makeTestAppState({
           cycleStart: '2026-08-01',
           weightLog: {
             '2026-08-01': { weight: 80.0, updatedAt: 1000 },
             '2026-08-02': { weight: 80.5, updatedAt: 2000 },
           },
           updatedAt: 2000,
-        } as AppState,
+        }),
       };
 
       const commitFitnessSnapshot = vi.fn((partial: any) => {
@@ -475,7 +498,8 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
           success: true,
           snapshot: {
             exerciseDefinitions: [],
-            workouts: [],
+            programs: [],
+            routines: [],
             logs: {},
             appState: appStateRef.current,
           },
@@ -488,7 +512,9 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
           user: { uid } as any,
           logsRef: { current: {} },
           appStateRef,
-          workoutsRef: { current: [] },
+          programsRef: { current: [] },
+          routinesRef: { current: [] },
+          exerciseDefsRef: { current: [] },
           commitFitnessSnapshot,
           pushAutoBackup: vi.fn().mockResolvedValue({ success: true }),
           setSyncStatus,
@@ -525,7 +551,7 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
         return vi.fn();
       });
 
-      let cloudAppState: AppState = {
+      let cloudAppState: AppState = makeTestAppState({
         cycleStart: '2026-08-01',
         weightLog: {
           '2026-08-01': { weight: 80.0, updatedAt: 1000 },
@@ -533,7 +559,7 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
           '2026-08-03': { weight: 80.8, updatedAt: 3000 }, // Added on another device
         },
         updatedAt: 3000,
-      };
+      });
 
       const deleteWeightSpy = vi
         .spyOn(firestoreService, 'deleteBodyWeightFields')
@@ -546,7 +572,9 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
         });
 
       vi.spyOn(firestoreService, 'getExerciseDefinitions').mockResolvedValue([]);
-      vi.spyOn(firestoreService, 'getWorkouts').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getPrograms').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getRoutines').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getLegacyWorkouts').mockResolvedValue([]);
       vi.spyOn(firestoreService, 'getLogs').mockResolvedValue({});
       vi.spyOn(firestoreService, 'getAppState').mockImplementation(async () => ({
         ...cloudAppState,
@@ -554,10 +582,12 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
       }));
       vi.spyOn(firestoreService, 'saveAppState').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveExerciseDefinitionsBatch').mockResolvedValue(undefined);
-      vi.spyOn(firestoreService, 'saveWorkoutsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveProgramsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveRoutinesBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveLogsBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'subscribeExerciseDefinitions').mockReturnValue(vi.fn());
-      vi.spyOn(firestoreService, 'subscribeWorkouts').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribePrograms').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribeRoutines').mockReturnValue(vi.fn());
       vi.spyOn(firestoreService, 'subscribeLogs').mockReturnValue(vi.fn());
       vi.spyOn(firestoreService, 'subscribeAppState').mockImplementation((_u, cb) => {
         stateListener = cb;
@@ -566,14 +596,14 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
       vi.spyOn(backupDb, 'getPendingCloudReconciliationFromDb').mockResolvedValue(null);
 
       const appStateRef = {
-        current: {
+        current: makeTestAppState({
           cycleStart: '2026-08-01',
           weightLog: {
             '2026-08-01': { weight: 80.0, updatedAt: 1000 },
             '2026-08-02': { weight: 80.4, updatedAt: 2000 },
           },
           updatedAt: 2000,
-        } as AppState,
+        }),
       };
       const commitFitnessSnapshot = vi.fn((partial: any) => {
         if (partial.appState) appStateRef.current = partial.appState;
@@ -581,7 +611,8 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
           success: true,
           snapshot: {
             exerciseDefinitions: [],
-            workouts: [],
+            programs: [],
+            routines: [],
             logs: {},
             appState: appStateRef.current,
           },
@@ -589,7 +620,8 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
       });
 
       const exerciseDefsRef = { current: [] as any[] };
-      const workoutsRef = { current: [] as Workout[] };
+      const programsRef = { current: [] as TrainingProgram[] };
+      const routinesRef = { current: [] as Routine[] };
       const logsRef = { current: {} as Record<string, SessionLog> };
       const pushAutoBackupMock = vi.fn().mockResolvedValue({ success: true });
 
@@ -598,7 +630,8 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
       const Harness = () => {
         syncHook = useFitnessSync({
           exerciseDefsRef,
-          workoutsRef,
+          programsRef,
+          routinesRef,
           logsRef,
           appStateRef,
           commitFitnessSnapshot,
@@ -607,7 +640,9 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
           user: syncHook.user,
           logsRef,
           appStateRef,
-          workoutsRef,
+          programsRef,
+          routinesRef,
+          exerciseDefsRef,
           commitFitnessSnapshot,
           pushAutoBackup: pushAutoBackupMock,
           setSyncStatus: syncHook.setSyncStatus,
@@ -654,15 +689,15 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
     });
 
     it('mergeAppState lets newer post-deletion weight entry win while keeping older cloud entries suppressed', () => {
-      const local: AppState = { cycleStart: '2026-08-01', weightLog: { '2026-08-02': { weight: 80, updatedAt: 1000 } }, updatedAt: 5000 };
-      const cloudOld: AppState = {
+      const local: AppState = makeTestAppState({ cycleStart: '2026-08-01', weightLog: { '2026-08-02': { weight: 80, updatedAt: 1000 } }, updatedAt: 5000 });
+      const cloudOld: AppState = makeTestAppState({
         cycleStart: '2026-08-01',
         weightLog: {
           '2026-08-01': { weight: 79.5, updatedAt: 4000 },
           '2026-08-02': { weight: 80, updatedAt: 1000 },
         },
         updatedAt: 4000,
-      };
+      });
       const tombstones = { '2026-08-01': 5000 };
 
       const olderRes = mergeAppState(local, cloudOld, tombstones);
@@ -671,14 +706,14 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
       expect(olderRes.deletedWeightDatesToSync).toEqual(['2026-08-01']);
 
       // Cross-device re-log strictly after tombstone timestamp wins cleanly
-      const cloudNewer: AppState = {
+      const cloudNewer: AppState = makeTestAppState({
         cycleStart: '2026-08-01',
         weightLog: {
           '2026-08-01': { weight: 81.2, updatedAt: 6000 },
           '2026-08-02': { weight: 80, updatedAt: 1000 },
         },
         updatedAt: 6000,
-      };
+      });
       const newerRes = mergeAppState(local, cloudNewer, tombstones);
       expect(newerRes.merged.weightLog?.['2026-08-01']).toEqual({ weight: 81.2, updatedAt: 6000 });
       expect(newerRes.deletedWeightDatesToSync).toEqual([]);
@@ -743,14 +778,18 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
       const cloneSanitizedCloud = () => sanitizeAppState(JSON.parse(JSON.stringify(cloudDoc)));
 
       vi.spyOn(firestoreService, 'getExerciseDefinitions').mockResolvedValue([]);
-      vi.spyOn(firestoreService, 'getWorkouts').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getPrograms').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getRoutines').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getLegacyWorkouts').mockResolvedValue([]);
       vi.spyOn(firestoreService, 'getLogs').mockResolvedValue({});
       vi.spyOn(firestoreService, 'getAppState').mockImplementation(async () => cloneSanitizedCloud());
       vi.spyOn(firestoreService, 'saveExerciseDefinitionsBatch').mockResolvedValue(undefined);
-      vi.spyOn(firestoreService, 'saveWorkoutsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveProgramsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveRoutinesBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveLogsBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'subscribeExerciseDefinitions').mockReturnValue(vi.fn());
-      vi.spyOn(firestoreService, 'subscribeWorkouts').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribePrograms').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribeRoutines').mockReturnValue(vi.fn());
       vi.spyOn(firestoreService, 'subscribeLogs').mockReturnValue(vi.fn());
       vi.spyOn(firestoreService, 'subscribeAppState').mockReturnValue(vi.fn());
       vi.spyOn(backupDb, 'getPendingCloudReconciliationFromDb').mockResolvedValue(null);
@@ -776,7 +815,7 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
       // ---- STEP 1: Device A deletes '2026-08-01' while online ----
       const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(5000);
       const appStateARef = {
-        current: {
+        current: makeTestAppState({
           cycleStart: '2026-08-01',
           cycleStartUpdatedAt: 1000,
           weightLog: {
@@ -784,18 +823,20 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
             '2026-08-02': { weight: 80.5, updatedAt: 2000 },
           },
           updatedAt: 2000,
-        } as AppState,
+        }),
       };
       const commitA = vi.fn((partial: any) => {
         if (partial.appState) appStateARef.current = partial.appState;
         return {
           success: true,
-          snapshot: { exerciseDefinitions: [], workouts: [], logs: {}, appState: appStateARef.current },
+          snapshot: { exerciseDefinitions: [], programs: [], routines: [], logs: {}, appState: appStateARef.current },
         };
       });
 
       const logsARef = { current: {} };
-      const workoutsARef = { current: [] };
+      const programsARef = { current: [] };
+      const routinesARef = { current: [] };
+      const exerciseDefsARef = { current: [] };
       const pushAutoBackupA = vi.fn().mockResolvedValue({ success: true });
       const setSyncStatusA = vi.fn();
       const setSyncErrorA = vi.fn();
@@ -805,7 +846,9 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
           user: { uid } as any,
           logsRef: logsARef,
           appStateRef: appStateARef,
-          workoutsRef: workoutsARef,
+          programsRef: programsARef,
+          routinesRef: routinesARef,
+          exerciseDefsRef: exerciseDefsARef,
           commitFitnessSnapshot: commitA,
           pushAutoBackup: pushAutoBackupA,
           setSyncStatus: setSyncStatusA,
@@ -844,7 +887,7 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
       });
 
       const appStateBRef = {
-        current: {
+        current: makeTestAppState({
           cycleStart: '2026-08-01',
           cycleStartUpdatedAt: 1000,
           weightLog: {
@@ -853,18 +896,19 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
             '2026-08-03': { weight: 81.0, updatedAt: 6000 }, // Unrelated newer entry bumping AppState.updatedAt to 6000
           },
           updatedAt: 6000,
-        } as AppState,
+        }),
       };
       const commitB = vi.fn((partial: any) => {
         if (partial.appState) appStateBRef.current = partial.appState;
         return {
           success: true,
-          snapshot: { exerciseDefinitions: [], workouts: [], logs: {}, appState: appStateBRef.current },
+          snapshot: { exerciseDefinitions: [], programs: [], routines: [], logs: {}, appState: appStateBRef.current },
         };
       });
 
       const exerciseDefsBRef = { current: [] as any[] };
-      const workoutsBRef = { current: [] as Workout[] };
+      const programsBRef = { current: [] as TrainingProgram[] };
+      const routinesBRef = { current: [] as Routine[] };
       const logsBRef = { current: {} as Record<string, SessionLog> };
       const pushAutoBackupB = vi.fn().mockResolvedValue({ success: true });
 
@@ -873,7 +917,8 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
       const HarnessB = () => {
         syncHookB = useFitnessSync({
           exerciseDefsRef: exerciseDefsBRef,
-          workoutsRef: workoutsBRef,
+          programsRef: programsBRef,
+          routinesRef: routinesBRef,
           logsRef: logsBRef,
           appStateRef: appStateBRef,
           commitFitnessSnapshot: commitB,
@@ -882,7 +927,9 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
           user: syncHookB.user,
           logsRef: logsBRef,
           appStateRef: appStateBRef,
-          workoutsRef: workoutsBRef,
+          programsRef: programsBRef,
+          routinesRef: routinesBRef,
+          exerciseDefsRef: exerciseDefsBRef,
           commitFitnessSnapshot: commitB,
           pushAutoBackup: pushAutoBackupB,
           setSyncStatus: syncHookB.setSyncStatus,
@@ -962,7 +1009,7 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
 
       // Legacy numeric weight (no entry-level updatedAt) on Device B with bumped cycleStart/AppState.updatedAt
       // must still be suppressed by cloud deletion marker at 5000
-      const localWithLegacyAndCycleBump: AppState = {
+      const localWithLegacyAndCycleBump: AppState = makeTestAppState({
         cycleStart: '2026-08-05',
         cycleStartUpdatedAt: 9000,
         weightLog: {
@@ -970,8 +1017,8 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
           '2026-08-02': 80.2, // Sibling legacy entry untouched
         },
         updatedAt: 9000,
-      };
-      const cloudWithMarker: AppState = {
+      });
+      const cloudWithMarker: AppState = makeTestAppState({
         cycleStart: '2026-08-01',
         cycleStartUpdatedAt: 1000,
         weightLog: {
@@ -981,7 +1028,7 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
           '2026-08-01': 5000,
         },
         updatedAt: 5000,
-      };
+      });
 
       const mergedRes = mergeAppState(localWithLegacyAndCycleBump, cloudWithMarker);
       expect(mergedRes.merged.weightLog?.['2026-08-01']).toBeUndefined();
@@ -991,14 +1038,14 @@ describe('Tombstone Data Integrity & Individual Body-Weight Deletion Sync (Issue
       expect(mergedRes.needsUpload).toBe(true); // Pushes cycleStart=2026-08-05 without restoring 2026-08-01
 
       // Offline re-log strictly newer than cloud marker sets clearedCloudWeightMarkers for atomic deleteField()
-      const localRelogOffline: AppState = {
+      const localRelogOffline: AppState = makeTestAppState({
         cycleStart: '2026-08-01',
         weightLog: {
           '2026-08-01': { weight: 82.0, updatedAt: 7500 },
           '2026-08-02': 80.2,
         },
         updatedAt: 7500,
-      };
+      });
       const relogMerge = mergeAppState(localRelogOffline, cloudWithMarker);
       expect(relogMerge.merged.weightLog?.['2026-08-01']).toEqual({ weight: 82.0, updatedAt: 7500 });
       expect(relogMerge.merged.deletedWeightDates).toBeUndefined();

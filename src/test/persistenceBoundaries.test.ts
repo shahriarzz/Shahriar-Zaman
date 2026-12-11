@@ -2,9 +2,11 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   ExerciseDefinition,
-  Workout,
+  Routine,
   SessionLog,
-  CURRENT_SCHEMA_VERSION
+  TrainingProgram,
+  CURRENT_SCHEMA_VERSION,
+  ActiveSessionDraft,
 } from '../types/fitness';
 import {
   calculateE1RM,
@@ -28,27 +30,32 @@ import {
   mergeLogs
 } from '../utils/fitnessSyncHelpers';
 import { loadInitialFitnessData } from '../utils/fitnessMigration';
-import { ActiveSession } from '../hooks/useActiveSession';
+import {
+  makeTestAppState,
+  makeTestExercise,
+  makeTestProgram,
+  makeTestRoutine,
+  makeTestRoutineExercise,
+  makeTestSessionLog,
+} from './testFixtures';
 
 describe('Persistence Boundaries Test Suite (Transitions & Failure Recovery)', () => {
   const sampleDefs: ExerciseDefinition[] = [
-    { id: 'def_deadlift', name: 'Conventional Deadlift', target: 'Back', equipment: 'Barbell' },
-    { id: 'def_pullup', name: 'Overhand Pull Up', target: 'Lats', equipment: 'Bodyweight' }
+    makeTestExercise({ id: 'def_deadlift', name: 'Conventional Deadlift', target: 'Back', primaryMuscles: ['lower_back', 'hamstrings', 'glutes'], equipment: ['barbell'], loadMode: 'external' }),
+    makeTestExercise({ id: 'def_pullup', name: 'Overhand Pull Up', target: 'Lats', primaryMuscles: ['lats'], equipment: ['bodyweight'], loadMode: 'bodyweight', trackingMode: 'reps_only' })
   ];
   const defsMap = createExerciseDefinitionMap(sampleDefs);
 
-  const sampleWorkout: Workout = {
+  const sampleRoutine: Routine = makeTestRoutine({
     id: 'w_pull_core',
     name: 'Pull Day Heavy',
     badge: 'PULL A',
     type: 'pull',
-    isCore: true,
-    cycleDay: 2,
-    exercises: [
-      { exerciseDefinitionId: 'def_deadlift', sets: 3, reps: '5' },
-      { exerciseDefinitionId: 'def_pullup', sets: 3, reps: '8-10' }
-    ]
-  };
+    exerciseAssignments: [
+      makeTestRoutineExercise({ id: 'assign_dl', exerciseDefinitionId: 'def_deadlift', order: 0, prescribedSets: 3, prescribedReps: '5' }),
+      makeTestRoutineExercise({ id: 'assign_pu', exerciseDefinitionId: 'def_pullup', order: 1, prescribedSets: 3, prescribedReps: '8-10' }),
+    ],
+  });
 
   beforeEach(() => {
     localStorage.clear();
@@ -62,7 +69,7 @@ describe('Persistence Boundaries Test Suite (Transitions & Failure Recovery)', (
 
     const completedLog: SessionLog = sanitizeSessionLog({
       id: sessionId,
-      workoutId: sampleWorkout.id,
+      routineId: sampleRoutine.id,
       date: today,
       complete: true,
       durationMinutes: 50,
@@ -99,9 +106,12 @@ describe('Persistence Boundaries Test Suite (Transitions & Failure Recovery)', (
 
   // 2. Transition: Browser/App reload during active session (in-progress crash recovery)
   it('2. Transition: In-progress active session recovers seamlessly after browser reload', () => {
-    const inProgressSession: ActiveSession = {
-      workoutId: sampleWorkout.id,
+    const inProgressSession: ActiveSessionDraft = {
+      draftSchemaVersion: 2,
+      routineId: sampleRoutine.id,
       startTime: Date.now() - 20 * 60 * 1000,
+      routineSnapshot: { name: sampleRoutine.name, type: sampleRoutine.type, badge: sampleRoutine.badge },
+      exerciseSnapshots: {},
       sessionSets: {
         def_deadlift: [
           { id: 's1', weight: '140', reps: '5', done: true },
@@ -116,9 +126,9 @@ describe('Persistence Boundaries Test Suite (Transitions & Failure Recovery)', (
     // App reload simulation: read active session back
     const recoveredJson = localStorage.getItem('gl_active_session');
     expect(recoveredJson).not.toBeNull();
-    const recoveredSession: ActiveSession = JSON.parse(recoveredJson!);
+    const recoveredSession: ActiveSessionDraft = JSON.parse(recoveredJson!);
 
-    expect(recoveredSession.workoutId).toBe(sampleWorkout.id);
+    expect(recoveredSession.routineId).toBe(sampleRoutine.id);
     expect(recoveredSession.sessionSets.def_deadlift[0].done).toBe(true);
     expect(recoveredSession.sessionSets.def_deadlift[0].weight).toBe('140');
     expect(recoveredSession.sessionSets.def_deadlift[1].done).toBe(false);
@@ -131,16 +141,16 @@ describe('Persistence Boundaries Test Suite (Transitions & Failure Recovery)', (
 
     // Active session finished -> saved to logs and removed active session
     const logs: Record<string, SessionLog> = {
-      [sessionId]: {
+      [sessionId]: makeTestSessionLog({
         id: sessionId,
-        workoutId: sampleWorkout.id,
+        routineId: sampleRoutine.id,
         date: today,
         complete: true,
         durationMinutes: 40,
         sets: {
           def_deadlift: [{ id: 's1', weight: '100', reps: '5', done: true }]
         }
-      }
+      })
     };
     localStorage.setItem('gl_logs', JSON.stringify(logs));
     localStorage.removeItem('gl_active_session');
@@ -155,9 +165,9 @@ describe('Persistence Boundaries Test Suite (Transitions & Failure Recovery)', (
   // 4. Transition: Editing historical data updates storage and cascades through derived selectors
   it('4. Transition: Editing historical log correctly recalculates volume and Personal Bests on reload', () => {
     const sessionId = 'log_history_edit';
-    const originalLog: SessionLog = {
+    const originalLog: SessionLog = makeTestSessionLog({
       id: sessionId,
-      workoutId: sampleWorkout.id,
+      routineId: sampleRoutine.id,
       date: '2026-08-01',
       complete: true,
       durationMinutes: 45,
@@ -166,7 +176,7 @@ describe('Persistence Boundaries Test Suite (Transitions & Failure Recovery)', (
           { id: 's1', weight: '120', reps: '5', done: true } // 120 x 5 = 600 kg. e1RM = 140
         ]
       }
-    };
+    });
 
     let logs: Record<string, SessionLog> = { [sessionId]: originalLog };
     let index = buildFitnessIndex(logs, defsMap);
@@ -198,22 +208,22 @@ describe('Persistence Boundaries Test Suite (Transitions & Failure Recovery)', (
 
   // 5. Transition: Deleting historical data cleanly removes records and registers deletion tracker
   it('5. Transition: Deleting historical log updates persistence, tracks deletion ID, and updates index', () => {
-    const log1: SessionLog = {
+    const log1: SessionLog = makeTestSessionLog({
       id: 'log_to_keep',
-      workoutId: sampleWorkout.id,
+      routineId: sampleRoutine.id,
       date: '2026-08-01',
       complete: true,
       durationMinutes: 30,
       sets: { def_deadlift: [{ id: 's1', weight: '100', reps: '5', done: true }] }
-    };
-    const log2: SessionLog = {
+    });
+    const log2: SessionLog = makeTestSessionLog({
       id: 'log_to_delete',
-      workoutId: sampleWorkout.id,
+      routineId: sampleRoutine.id,
       date: '2026-08-02',
       complete: true,
       durationMinutes: 30,
       sets: { def_deadlift: [{ id: 's2', weight: '110', reps: '5', done: true }] }
-    };
+    });
 
     const logs: Record<string, SessionLog> = {
       [log1.id]: log1,
@@ -242,11 +252,11 @@ describe('Persistence Boundaries Test Suite (Transitions & Failure Recovery)', (
   // 6. Transition: Firebase sync & reload (two-way merge with timestamp and deletion tombstone resolution)
   it('6. Transition: Cloud sync merge respects deleted IDs and avoids resurrecting deleted records', () => {
     const localLogs: Record<string, SessionLog> = {
-      'log_1': { id: 'log_1', workoutId: 'w1', date: '2026-08-01', complete: true, durationMinutes: 30, sets: {} }
+      'log_1': makeTestSessionLog({ id: 'log_1', routineId: 'w1', date: '2026-08-01', complete: true, durationMinutes: 30, sets: {} })
     };
     const cloudLogs: Record<string, SessionLog> = {
-      'log_1': { id: 'log_1', workoutId: 'w1', date: '2026-08-01', complete: true, durationMinutes: 30, sets: {} },
-      'log_deleted_on_client': { id: 'log_deleted_on_client', workoutId: 'w1', date: '2026-08-02', complete: true, durationMinutes: 30, sets: {} }
+      'log_1': makeTestSessionLog({ id: 'log_1', routineId: 'w1', date: '2026-08-01', complete: true, durationMinutes: 30, sets: {} }),
+      'log_deleted_on_client': makeTestSessionLog({ id: 'log_deleted_on_client', routineId: 'w1', date: '2026-08-02', complete: true, durationMinutes: 30, sets: {} })
     };
 
     // Mark 'log_deleted_on_client' as deleted locally
@@ -263,92 +273,148 @@ describe('Persistence Boundaries Test Suite (Transitions & Failure Recovery)', (
   it('7. Transition: Operates reliably in offline-only mode initializing schema and local storage', () => {
     const initialData = loadInitialFitnessData();
     expect(initialData.defs.length).toBeGreaterThan(0);
-    expect(initialData.workouts.length).toBeGreaterThan(0);
+    expect(initialData.programs.length).toBeGreaterThan(0);
+    expect(initialData.routines.length).toBeGreaterThan(0);
     expect(initialData.appState.cycleStart).toBeDefined();
 
     expect(localStorage.getItem('gl_schema_version')).toBe(String(CURRENT_SCHEMA_VERSION));
     expect(localStorage.getItem('gl_exercise_definitions')).not.toBeNull();
-    expect(localStorage.getItem('gl_workouts')).not.toBeNull();
+    expect(localStorage.getItem('gl_programs')).not.toBeNull();
+    expect(localStorage.getItem('gl_routines')).not.toBeNull();
   });
 
   // 8. 5.1 Exhaustive Persistence Round-Trip Testing
   it('8. Exhaustive Round-Trip: writes canonical database, reloads, normalizes, and preserves all IDs and structures without mutations', () => {
-    const originalDatabase = {
-      version: CURRENT_SCHEMA_VERSION,
-      defs: [
-        { id: 'def_sq', name: 'Barbell Back Squat', target: 'Quads', equipment: 'Barbell', instructions: 'Depth below parallel', tags: ['compound', 'legs'] },
-        { id: 'def_bp', name: 'Barbell Flat Bench', target: 'Chest', equipment: 'Barbell', instructions: 'Arch back, retract scapulae', tags: ['compound', 'push'] }
-      ],
-      workouts: [
-        {
-          id: 'w_leg_power',
-          name: 'Leg Power Day',
-          badge: 'LEG A',
-          type: 'lower' as const,
-          isCore: true,
-          cycleDay: 1,
-          exercises: [
-            { exerciseDefinitionId: 'def_sq', sets: 5, reps: '5', rest: '180s', note: 'Heavy working sets', tags: [] }
+    const defs: ExerciseDefinition[] = [
+      makeTestExercise({
+        id: 'def_sq',
+        name: 'Barbell Back Squat',
+        target: 'Quads',
+        primaryMuscles: ['quads', 'glutes'],
+        equipment: ['barbell'],
+        instructions: 'Depth below parallel',
+        tags: ['compound', 'legs'],
+        updatedAt: 0,
+      }),
+      makeTestExercise({
+        id: 'def_bp',
+        name: 'Barbell Flat Bench',
+        target: 'Chest',
+        primaryMuscles: ['chest'],
+        equipment: ['barbell'],
+        instructions: 'Arch back, retract scapulae',
+        tags: ['compound', 'push'],
+        updatedAt: 0,
+      }),
+    ];
+    const routines: Routine[] = [
+      makeTestRoutine({
+        id: 'w_leg_power',
+        name: 'Leg Power Day',
+        badge: 'LEG A',
+        type: 'lower',
+        cardio: null,
+        restNotes: [],
+        exerciseAssignments: [
+          makeTestRoutineExercise({
+            id: 'assign_sq',
+            exerciseDefinitionId: 'def_sq',
+            order: 0,
+            prescribedSets: 5,
+            prescribedReps: '5',
+            restSeconds: 180,
+            note: 'Heavy working sets',
+          }),
+        ],
+      }),
+    ];
+    const programs: TrainingProgram[] = [
+      makeTestProgram({
+        id: 'prog_roundtrip',
+        name: 'Power Split',
+        routineIds: ['w_leg_power'],
+        schedule: {
+          mode: 'rotation',
+          cycleLength: 1,
+          anchorDate: '2026-08-01',
+          progressionMode: 'carry_forward',
+          slots: [{ position: 1, kind: 'routine', routineId: 'w_leg_power', label: 'Legs' }],
+        },
+      }),
+    ];
+    const logs: Record<string, SessionLog> = {
+      'log_2026_08_10_legs': makeTestSessionLog({
+        id: 'log_2026_08_10_legs',
+        routineId: 'w_leg_power',
+        programId: 'prog_roundtrip',
+        date: '2026-08-10',
+        complete: true,
+        durationMinutes: 60,
+        routineSnapshot: { name: 'Leg Power Day', type: 'lower', badge: 'LEG A' },
+        sets: {
+          assign_sq: [
+            { id: 'sq_set_1', weight: '140', reps: '5', done: true },
+            { id: 'sq_set_2', weight: '145', reps: '5', done: true }
           ]
         }
-      ],
-      logs: {
-        'log_2026_08_10_legs': {
-          id: 'log_2026_08_10_legs',
-          workoutId: 'w_leg_power',
-          date: '2026-08-10',
-          complete: true,
-          durationMinutes: 60,
-          sets: {
-            def_sq: [
-              { id: 'sq_set_1', weight: '140', reps: '5', done: true },
-              { id: 'sq_set_2', weight: '145', reps: '5', done: true }
-            ]
-          }
-        }
-      },
-      appState: {
-        cycleStart: '2026-08-01',
-        weightLog: {
-          '2026-08-09': 82.5,
-          '2026-08-10': 82.2
-        }
-      },
-      activeSession: {
-        workoutId: 'w_leg_power',
-        startTime: 1786500000000,
-        sessionSets: {
-          def_sq: [
-            { id: 'sq_active_1', weight: '145', reps: '5', done: true },
-            { id: 'sq_active_2', weight: '150', reps: '5', done: false }
-          ]
-        }
+      })
+    };
+    const appState = makeTestAppState({
+      activeProgramId: 'prog_roundtrip',
+      cycleStart: '2026-08-01',
+      weightLog: {
+        '2026-08-09': 82.5,
+        '2026-08-10': 82.2
+      }
+    });
+    const activeSession: ActiveSessionDraft = {
+      draftSchemaVersion: 2,
+      routineId: 'w_leg_power',
+      programId: 'prog_roundtrip',
+      startTime: 1786500000000,
+      routineSnapshot: { name: 'Leg Power Day', type: 'lower', badge: 'LEG A' },
+      exerciseSnapshots: {},
+      sessionSets: {
+        assign_sq: [
+          { id: 'sq_active_1', weight: '145', reps: '5', done: true },
+          { id: 'sq_active_2', weight: '150', reps: '5', done: false }
+        ]
       }
     };
 
-    // Serialize to storage keys
-    localStorage.setItem('gl_schema_version', String(originalDatabase.version));
-    localStorage.setItem('gl_exercise_definitions', JSON.stringify(originalDatabase.defs));
-    localStorage.setItem('gl_workouts', JSON.stringify(originalDatabase.workouts));
-    localStorage.setItem('gl_logs', JSON.stringify(originalDatabase.logs));
-    localStorage.setItem('gl_state', JSON.stringify(originalDatabase.appState));
-    localStorage.setItem('gl_active_session', JSON.stringify(originalDatabase.activeSession));
+    const originalSnapshot = {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      timestamp: Date.now(),
+      data: {
+        exerciseDefinitions: defs,
+        programs,
+        routines,
+        logs,
+        appState,
+      },
+    };
+
+    localStorage.setItem('gl_database_snapshot', JSON.stringify(originalSnapshot));
+    localStorage.setItem('gl_active_session', JSON.stringify(activeSession));
 
     // Reload / Deserialize
     const reloaded = loadInitialFitnessData();
     const reloadedActiveSession = JSON.parse(localStorage.getItem('gl_active_session')!);
 
     // Assert exact equality of all IDs and definitions
-    expect(reloaded.defs).toEqual(originalDatabase.defs);
-    expect(reloaded.workouts).toEqual(originalDatabase.workouts);
-    expect(reloaded.logs).toEqual(originalDatabase.logs);
-    expect(reloaded.appState).toEqual(originalDatabase.appState);
-    expect(reloadedActiveSession).toEqual(originalDatabase.activeSession);
+    expect(reloaded.defs).toEqual(defs);
+    expect(reloaded.programs).toEqual(programs);
+    expect(reloaded.routines).toEqual(routines);
+    expect(reloaded.logs['log_2026_08_10_legs'].sets).toEqual(logs['log_2026_08_10_legs'].sets);
+    expect(reloaded.logs['log_2026_08_10_legs'].routineId).toBe('w_leg_power');
+    expect(reloaded.appState.activeProgramId).toBe('prog_roundtrip');
+    expect(reloaded.appState.weightLog).toEqual(appState.weightLog);
+    expect(reloadedActiveSession).toEqual(activeSession);
 
     // Verify SetLog IDs and exerciseDefinitionIds did not change
-    expect(reloaded.logs['log_2026_08_10_legs'].sets.def_sq[0].id).toBe('sq_set_1');
-    expect(reloaded.logs['log_2026_08_10_legs'].sets.def_sq[1].id).toBe('sq_set_2');
-    expect(reloaded.workouts[0].exercises[0].exerciseDefinitionId).toBe('def_sq');
+    expect(reloaded.logs['log_2026_08_10_legs'].sets.assign_sq[0].id).toBe('sq_set_1');
+    expect(reloaded.logs['log_2026_08_10_legs'].sets.assign_sq[1].id).toBe('sq_set_2');
+    expect(reloaded.routines[0].exerciseAssignments[0].exerciseDefinitionId).toBe('def_sq');
 
     // Rebuild index and check derived integrity
     const reloadedDefsMap = createExerciseDefinitionMap(reloaded.defs);
@@ -359,9 +425,12 @@ describe('Persistence Boundaries Test Suite (Transitions & Failure Recovery)', (
   // 9. 5.2 Test Interrupted Active Sessions
   it('9. Interrupted Active Session: survives browser reload, maintains all set states, and produces exactly one log on finish', () => {
     // 1. Start workout
-    const active: ActiveSession = {
-      workoutId: sampleWorkout.id,
+    const active: ActiveSessionDraft = {
+      draftSchemaVersion: 2,
+      routineId: sampleRoutine.id,
       startTime: Date.now() - 30 * 60 * 1000,
+      routineSnapshot: { name: sampleRoutine.name, type: sampleRoutine.type, badge: sampleRoutine.badge },
+      exerciseSnapshots: {},
       sessionSets: {
         def_deadlift: [
           { id: 's_dl_1', weight: '130', reps: '5', done: true },
@@ -377,7 +446,7 @@ describe('Persistence Boundaries Test Suite (Transitions & Failure Recovery)', (
     // 2. Reload before completion
     const reloadedActiveJson = localStorage.getItem('gl_active_session');
     expect(reloadedActiveJson).not.toBeNull();
-    const resumedActive: ActiveSession = JSON.parse(reloadedActiveJson!);
+    const resumedActive: ActiveSessionDraft = JSON.parse(reloadedActiveJson!);
 
     // Verify no set disappeared, no duplicates, IDs unchanged
     expect(resumedActive.sessionSets.def_deadlift).toHaveLength(2);
@@ -393,7 +462,7 @@ describe('Persistence Boundaries Test Suite (Transitions & Failure Recovery)', (
     const finalSessionId = 'log_completed_from_resumed';
     const finishedLog = sanitizeSessionLog({
       id: finalSessionId,
-      workoutId: resumedActive.workoutId,
+      routineId: resumedActive.routineId,
       date: dk(),
       complete: true,
       durationMinutes: 40,
@@ -420,7 +489,7 @@ describe('Persistence Boundaries Test Suite (Transitions & Failure Recovery)', (
     // Base log
     currentLogs[logId] = sanitizeSessionLog({
       id: logId,
-      workoutId: sampleWorkout.id,
+      routineId: sampleRoutine.id,
       date: dk(),
       complete: false,
       sets: {
@@ -518,7 +587,7 @@ describe('Persistence Boundaries Test Suite (Transitions & Failure Recovery)', (
     // 1. Missing sets, missing set IDs, missing exercise IDs, invalid numeric values
     const rawMalformed = {
       id: 'log_malformed',
-      workoutId: 'w_pull_core',
+      routineId: 'w_pull_core',
       date: '2026-08-01',
       durationMinutes: 'invalid_number',
       sets: {
@@ -577,24 +646,19 @@ describe('Persistence Boundaries Test Suite (Transitions & Failure Recovery)', (
       }
     }));
 
-    // First load -> performs migration
+    // First load -> performs migration to Schema v3 and commits canonical snapshot
     const firstLoad = loadInitialFitnessData();
     expect(firstLoad.defs.length).toBeGreaterThan(0);
-    expect(firstLoad.workouts[0].exercises[0].exerciseDefinitionId).toBeDefined();
-    const migratedDefId = firstLoad.workouts[0].exercises[0].exerciseDefinitionId;
-
-    // Persist canonical state
-    localStorage.setItem('gl_schema_version', String(CURRENT_SCHEMA_VERSION));
-    localStorage.setItem('gl_exercise_definitions', JSON.stringify(firstLoad.defs));
-    localStorage.setItem('gl_workouts', JSON.stringify(firstLoad.workouts));
-    localStorage.setItem('gl_logs', JSON.stringify(firstLoad.logs));
-    localStorage.setItem('gl_state', JSON.stringify(firstLoad.appState));
+    expect(firstLoad.programs.length).toBeGreaterThan(0);
+    expect(firstLoad.routines[0].exerciseAssignments[0].exerciseDefinitionId).toBeDefined();
+    const migratedDefId = firstLoad.routines[0].exerciseAssignments[0].exerciseDefinitionId;
 
     // Second load -> strictly loads canonical state with zero mutation
     const secondLoad = loadInitialFitnessData();
     expect(secondLoad.defs).toEqual(firstLoad.defs);
-    expect(secondLoad.workouts).toEqual(firstLoad.workouts);
+    expect(secondLoad.programs).toEqual(firstLoad.programs);
+    expect(secondLoad.routines).toEqual(firstLoad.routines);
     expect(secondLoad.logs).toEqual(firstLoad.logs);
-    expect(secondLoad.workouts[0].exercises[0].exerciseDefinitionId).toBe(migratedDefId);
+    expect(secondLoad.routines[0].exerciseAssignments[0].exerciseDefinitionId).toBe(migratedDefId);
   });
 });

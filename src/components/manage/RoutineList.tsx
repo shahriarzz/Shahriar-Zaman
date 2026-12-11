@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Archive,
   ArrowDown,
   ArrowUp,
@@ -11,13 +12,17 @@ import {
   Search,
 } from 'lucide-react';
 import { Routine, TrainingProgram, WorkoutType } from '../../types/fitness';
-import { CreateRoutineInput } from '../../hooks/useFitnessWorkouts';
-import { useConfirm } from '../../context/ConfirmContext';
+import { CreateRoutineInput, RoutineArchivalResolution } from '../../hooks/useFitnessWorkouts';
+import { WEEKDAY_NAMES } from '../../utils/programSchedule';
 import {
   Badge,
   Button,
   Card,
   Checkbox,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  DialogHeader,
   DropdownSelect,
   DropdownSelectOption,
   EmptyState,
@@ -30,6 +35,8 @@ import {
   showToast,
   BORDER,
   CONTROL_HEIGHT,
+  RADIUS,
+  SURFACE,
   TRANSITION,
   TYPOGRAPHY,
 } from '../ui';
@@ -54,9 +61,16 @@ export interface RoutineListProps {
   onSelectRoutine: (routineId: string) => void;
   onCreateRoutine: (input: CreateRoutineInput) => Promise<Routine>;
   onDuplicateRoutine: (routineId: string, newName?: string) => Promise<Routine | null>;
-  onArchiveRoutine: (routineId: string) => Promise<void>;
+  onArchiveRoutine: (routineId: string, resolutions?: RoutineArchivalResolution[]) => Promise<void>;
   onRestoreRoutine: (routineId: string) => Promise<void>;
   onReorderRoutines: (orderedIds: string[]) => Promise<void>;
+}
+
+interface AffectedSlotEntry {
+  programId: string;
+  programName: string;
+  slotKey: string;
+  slotLabel: string;
 }
 
 export const RoutineList: React.FC<RoutineListProps> = ({
@@ -70,7 +84,6 @@ export const RoutineList: React.FC<RoutineListProps> = ({
   onRestoreRoutine,
   onReorderRoutines,
 }) => {
-  const { confirm } = useConfirm();
   const [searchQuery, setSearchQuery] = useState('');
   const [archiveFilter, setArchiveFilter] = useState<'active' | 'archived' | 'all'>('active');
 
@@ -81,6 +94,10 @@ export const RoutineList: React.FC<RoutineListProps> = ({
   const [newDescription, setNewDescription] = useState('');
   const [attachToActiveProgram, setAttachToActiveProgram] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [archivingRoutine, setArchivingRoutine] = useState<Routine | null>(null);
+  const [slotResolutions, setSlotResolutions] = useState<
+    Record<string, { action: 'replace' | 'unassign'; replacementRoutineId?: string }>
+  >({});
 
   const activeRoutines = useMemo(
     () => routines.filter((r) => r.status !== 'archived'),
@@ -105,6 +122,48 @@ export const RoutineList: React.FC<RoutineListProps> = ({
     });
     return map;
   }, [programs]);
+
+  const affectedSlotsForArchive = useMemo<AffectedSlotEntry[]>(() => {
+    if (!archivingRoutine) return [];
+    const list: AffectedSlotEntry[] = [];
+    programs.forEach((p) => {
+      if (p.status === 'archived') return;
+      if (p.schedule.mode === 'rotation') {
+        p.schedule.slots.forEach((s) => {
+          if (s.routineId === archivingRoutine.id) {
+            list.push({
+              programId: p.id,
+              programName: p.name,
+              slotKey: `slot-${s.position}`,
+              slotLabel: `Day ${s.position}`,
+            });
+          }
+        });
+      } else {
+        p.schedule.days.forEach((d) => {
+          if (d.routineId === archivingRoutine.id) {
+            list.push({
+              programId: p.id,
+              programName: p.name,
+              slotKey: `day-${d.weekday}`,
+              slotLabel: WEEKDAY_NAMES[d.weekday],
+            });
+          }
+        });
+      }
+    });
+    return list;
+  }, [archivingRoutine, programs]);
+
+  const replacementRoutineOptions = useMemo<DropdownSelectOption<string>[]>(() => {
+    if (!archivingRoutine) return [];
+    return activeRoutines
+      .filter((r) => r.id !== archivingRoutine.id)
+      .map((r) => ({
+        value: r.id,
+        label: `${r.name} (${r.type.toUpperCase()})`,
+      }));
+  }, [activeRoutines, archivingRoutine]);
 
   const filteredRoutines = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -161,20 +220,65 @@ export const RoutineList: React.FC<RoutineListProps> = ({
     await onReorderRoutines([...copy, ...archivedIds]);
   };
 
-  const handleArchive = async (r: Routine) => {
-    const usedIn = programsUsingRoutine.get(r.id) || [];
-    const proceed = await confirm({
-      title: 'Archive Routine',
-      message:
-        usedIn.length > 0
-          ? `Archive "${r.name}"? It is referenced in: ${usedIn.join(', ')}. Historical sessions and exercise definitions remain preserved.`
-          : `Archive "${r.name}"? You can restore it anytime. Historical session logs remain preserved.`,
-      isDanger: usedIn.length > 0,
+  const openArchiveDialog = (r: Routine) => {
+    const initialResolutions: Record<string, { action: 'replace' | 'unassign'; replacementRoutineId?: string }> = {};
+    const firstReplacement = activeRoutines.find((cand) => cand.id !== r.id && cand.type !== 'rest')?.id;
+    programs.forEach((p) => {
+      if (p.status === 'archived') return;
+      if (p.schedule.mode === 'rotation') {
+        p.schedule.slots.forEach((s) => {
+          if (s.routineId === r.id) {
+            initialResolutions[`${p.id}::slot-${s.position}`] = {
+              action: 'unassign',
+              ...(firstReplacement ? { replacementRoutineId: firstReplacement } : {}),
+            };
+          }
+        });
+      } else {
+        p.schedule.days.forEach((d) => {
+          if (d.routineId === r.id) {
+            initialResolutions[`${p.id}::day-${d.weekday}`] = {
+              action: 'unassign',
+              ...(firstReplacement ? { replacementRoutineId: firstReplacement } : {}),
+            };
+          }
+        });
+      }
     });
-    if (!proceed) return;
-    haptics.warning();
-    await onArchiveRoutine(r.id);
-    showToast({ message: `Archived "${r.name}"`, tone: 'info' });
+    setSlotResolutions(initialResolutions);
+    setArchivingRoutine(r);
+  };
+
+  const handleConfirmArchive = async () => {
+    if (!archivingRoutine || busy) return;
+    setBusy(true);
+    try {
+      const resolutions: RoutineArchivalResolution[] = affectedSlotsForArchive.map((entry) => {
+        const key = `${entry.programId}::${entry.slotKey}`;
+        const picked = slotResolutions[key];
+        if (picked?.action === 'replace' && picked.replacementRoutineId) {
+          return {
+            programId: entry.programId,
+            slotKey: entry.slotKey,
+            action: 'replace',
+            replacementRoutineId: picked.replacementRoutineId,
+          };
+        }
+        return {
+          programId: entry.programId,
+          slotKey: entry.slotKey,
+          action: 'unassign',
+        };
+      });
+
+      haptics.warning();
+      await onArchiveRoutine(archivingRoutine.id, resolutions);
+      showToast({ message: `Archived "${archivingRoutine.name}"`, tone: 'info' });
+      setArchivingRoutine(null);
+      setSlotResolutions({});
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -425,7 +529,7 @@ export const RoutineList: React.FC<RoutineListProps> = ({
                       variant="ghost"
                       size="sm"
                       icon={<Archive size={13} />}
-                      onClick={() => handleArchive(routine)}
+                      onClick={() => openArchiveDialog(routine)}
                       className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[32px] sm:min-w-0 text-zinc-400 hover:text-amber-400')}
                     >
                       Archive
@@ -451,6 +555,134 @@ export const RoutineList: React.FC<RoutineListProps> = ({
           })
         )}
       </div>
+
+      {/* Routine Archival Impact & Slot Resolution Dialog */}
+      <Dialog
+        isOpen={Boolean(archivingRoutine)}
+        onClose={() => {
+          if (!busy) {
+            setArchivingRoutine(null);
+            setSlotResolutions({});
+          }
+        }}
+        size="lg"
+      >
+        <DialogHeader
+          eyebrow="Routine Archival"
+          title={archivingRoutine ? `Archive "${archivingRoutine.name}"?` : 'Archive Routine'}
+          description="Historical session logs keep their immutable snapshot. Future scheduled slots referencing this routine must be updated."
+          icon={<AlertTriangle size={18} />}
+          isDanger
+        />
+        <DialogBody className="space-y-4">
+          {affectedSlotsForArchive.length === 0 ? (
+            <div className={cn('p-3 border text-xs text-zinc-300', SURFACE.recessed, BORDER.subtle, RADIUS.button)}>
+              No active program schedule slots reference this routine. It can be archived cleanly without affecting your active split.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <p className={TYPOGRAPHY.bodySecondary}>
+                {affectedSlotsForArchive.length}{' '}
+                {affectedSlotsForArchive.length === 1 ? 'program slot uses' : 'program slots use'} this routine. Choose how to resolve each slot:
+              </p>
+
+              <div className="space-y-2.5 max-h-72 overflow-y-auto custom-scrollbar pr-1">
+                {affectedSlotsForArchive.map((entry) => {
+                  const key = `${entry.programId}::${entry.slotKey}`;
+                  const current = slotResolutions[key] || { action: 'unassign' as const };
+                  const canReplace = replacementRoutineOptions.length > 0;
+                  const resolvedAction =
+                    current.action === 'replace' && canReplace ? 'replace' : 'unassign';
+                  const selectedReplacement =
+                    current.replacementRoutineId || replacementRoutineOptions[0]?.value || '';
+
+                  return (
+                    <div
+                      key={key}
+                      className={cn('p-3 border space-y-2.5', SURFACE.recessed, BORDER.subtle, RADIUS.button)}
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="min-w-0">
+                          <span className={cn(TYPOGRAPHY.label, 'text-zinc-100 block truncate')}>
+                            {entry.programName}
+                          </span>
+                          <span className={cn(TYPOGRAPHY.micro, 'text-zinc-400')}>
+                            {entry.slotLabel}
+                          </span>
+                        </div>
+                        <SegmentedControl<'unassign' | 'replace'>
+                          size="sm"
+                          accent="orange"
+                          value={resolvedAction}
+                          onChange={(action) => {
+                            setSlotResolutions((prev) => ({
+                              ...prev,
+                              [key]: {
+                                action,
+                                replacementRoutineId:
+                                  prev[key]?.replacementRoutineId || replacementRoutineOptions[0]?.value,
+                              },
+                            }));
+                          }}
+                          options={[
+                            { value: 'unassign', label: 'Unassign' },
+                            ...(canReplace ? [{ value: 'replace' as const, label: 'Replace' }] : []),
+                          ]}
+                        />
+                      </div>
+
+                      {resolvedAction === 'replace' && canReplace && (
+                        <div className="space-y-1">
+                          <span className={cn(TYPOGRAPHY.micro, 'text-zinc-400 block')}>
+                            Replacement Routine
+                          </span>
+                          <DropdownSelect<string>
+                            ariaLabel={`Replacement routine for ${entry.programName} ${entry.slotLabel}`}
+                            value={selectedReplacement}
+                            onChange={(replacementRoutineId) => {
+                              setSlotResolutions((prev) => ({
+                                ...prev,
+                                [key]: {
+                                  action: 'replace',
+                                  replacementRoutineId,
+                                },
+                              }));
+                            }}
+                            options={replacementRoutineOptions}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </DialogBody>
+        <DialogFooter>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            onClick={() => {
+              setArchivingRoutine(null);
+              setSlotResolutions({});
+            }}
+            className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[36px] sm:min-w-0')}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            size="sm"
+            loading={busy}
+            onClick={handleConfirmArchive}
+            className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[36px] sm:min-w-0')}
+          >
+            Archive Routine
+          </Button>
+        </DialogFooter>
+      </Dialog>
     </Stack>
   );
 };

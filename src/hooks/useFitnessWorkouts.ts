@@ -17,7 +17,16 @@ import { sanitizeRoutine, sanitizeTrainingProgram } from '../utils/fitnessCalcul
 import { validateProgramSchedule } from '../utils/programSchedule';
 import { DEFAULT_REST_SECONDS, sanitizeUserPreferences } from '../utils/unitConversion';
 import { createInitialProgram, DEFAULT_PROGRAM_ID, INITIAL_ROUTINES } from '../types/initialData';
-import { saveAppState, saveProgram, saveProgramsBatch, saveRoutine, saveRoutinesBatch } from '../services/fitnessFirestore';
+import {
+  deleteProgramsBatch,
+  deleteRoutinesBatch,
+  saveAppState,
+  saveProgram,
+  saveProgramsBatch,
+  saveRoutine,
+  saveRoutinesBatch,
+} from '../services/fitnessFirestore';
+import { removeDeletedId, trackDeletedId } from '../utils/fitnessSyncHelpers';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrorHandler';
 import { FitnessDatabaseSnapshot } from './useFitnessData';
 import { PushAutoBackup } from './useFitnessBackups';
@@ -55,6 +64,13 @@ export interface CreateRoutineInput {
   cardio?: CardioFinisher | null;
   restNotes?: string[];
   programId?: string;
+}
+
+export interface RoutineArchivalResolution {
+  programId: string;
+  slotKey: string; // e.g. 'slot-1' (rotation position) or 'day-1' (weekday 0..6)
+  action: 'replace' | 'unassign';
+  replacementRoutineId?: string;
 }
 
 function cleanSupersetSingles(assignments: RoutineExercise[]): RoutineExercise[] {
@@ -749,12 +765,143 @@ export function useFitnessWorkouts({
   );
 
   const archiveRoutine = useCallback(
-    async (routineId: string): Promise<void> => {
+    async (routineId: string, resolutions?: RoutineArchivalResolution[]): Promise<void> => {
       const target = routinesRef.current.find((r) => r.id === routineId);
       if (!target) return;
-      await updateRoutine({ ...target, status: 'archived' });
+
+      const now = Date.now();
+      const archivedRoutine = sanitizeRoutine(
+        {
+          ...target,
+          exerciseAssignments: cleanSupersetSingles(target.exerciseAssignments || []),
+          status: 'archived',
+          updatedAt: now,
+        },
+        target.id
+      );
+      const nextRoutines: Routine[] = routinesRef.current.map((r) =>
+        r.id === routineId ? archivedRoutine : r
+      );
+      const routineMap = new Map<string, Routine>(nextRoutines.map((r) => [r.id, r]));
+
+      const resolutionByProgramAndSlot = new Map<string, RoutineArchivalResolution>();
+      (resolutions || []).forEach((res) => {
+        resolutionByProgramAndSlot.set(`${res.programId}::${res.slotKey}`, res);
+      });
+
+      const updatedPrograms: TrainingProgram[] = [];
+      const nextPrograms = programsRef.current.map((prog) => {
+        let changed = false;
+        const nextRoutineIds = new Set((prog.routineIds || []).filter((rid) => rid !== routineId));
+        if (nextRoutineIds.size !== (prog.routineIds || []).length) {
+          changed = true;
+        }
+
+        let nextSchedule = prog.schedule;
+        if (prog.schedule.mode === 'rotation') {
+          const nextSlots = prog.schedule.slots.map((slot) => {
+            if (slot.routineId !== routineId) return slot;
+            changed = true;
+            const res = resolutionByProgramAndSlot.get(`${prog.id}::slot-${slot.position}`);
+            if (res?.action === 'replace' && res.replacementRoutineId && res.replacementRoutineId !== routineId) {
+              const replacement = routineMap.get(res.replacementRoutineId);
+              if (replacement && replacement.status !== 'archived') {
+                nextRoutineIds.add(replacement.id);
+                return {
+                  position: slot.position,
+                  kind: replacement.type === 'rest' ? ('recovery' as const) : ('routine' as const),
+                  routineId: replacement.id,
+                  ...(replacement.type === 'rest' ? { label: replacement.name } : {}),
+                };
+              }
+            }
+            return { position: slot.position, kind: 'rest' as const };
+          });
+          if (changed) {
+            nextSchedule = { ...prog.schedule, slots: nextSlots };
+          }
+        } else {
+          const nextDays = prog.schedule.days.map((day) => {
+            if (day.routineId !== routineId) return day;
+            changed = true;
+            const res = resolutionByProgramAndSlot.get(`${prog.id}::day-${day.weekday}`);
+            if (res?.action === 'replace' && res.replacementRoutineId && res.replacementRoutineId !== routineId) {
+              const replacement = routineMap.get(res.replacementRoutineId);
+              if (replacement && replacement.status !== 'archived') {
+                nextRoutineIds.add(replacement.id);
+                return {
+                  weekday: day.weekday,
+                  kind: replacement.type === 'rest' ? ('recovery' as const) : ('routine' as const),
+                  routineId: replacement.id,
+                  ...(replacement.type === 'rest' ? { label: replacement.name } : {}),
+                };
+              }
+            }
+            return { weekday: day.weekday, kind: 'unassigned' as const };
+          });
+          if (changed) {
+            nextSchedule = { ...prog.schedule, days: nextDays };
+          }
+        }
+
+        if (!changed) return prog;
+        const sanitizedProg = sanitizeTrainingProgram(
+          {
+            ...prog,
+            routineIds: Array.from(nextRoutineIds),
+            schedule: nextSchedule,
+            updatedAt: now,
+          },
+          prog.id
+        );
+        updatedPrograms.push(sanitizedProg);
+        return sanitizedProg;
+      });
+
+      const commitRes = commitFitnessSnapshot({
+        routines: nextRoutines,
+        ...(updatedPrograms.length > 0 ? { programs: nextPrograms } : {}),
+      });
+      if (!commitRes || commitRes.success !== true) {
+        throw new Error('Local snapshot commit did not report success when archiving routine.');
+      }
+
+      void pushAutoBackup(
+        updatedPrograms.length > 0 ? nextPrograms : programsRef.current,
+        nextRoutines,
+        logsRef.current,
+        appStateRef.current,
+        'auto-edit',
+        `Archived routine: ${archivedRoutine.name || archivedRoutine.id}`,
+        exerciseDefsRef.current
+      );
+
+      if (user) {
+        try {
+          await saveRoutine(user.uid, archivedRoutine);
+          if (updatedPrograms.length > 0) {
+            await saveProgramsBatch(user.uid, updatedPrograms);
+          }
+        } catch (error) {
+          console.error('Failed to sync archived routine to cloud', error);
+          handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}/routines/${archivedRoutine.id}`);
+          setSyncStatus('failed');
+          setSyncError('Archived routine locally, but cloud sync failed.');
+        }
+      }
     },
-    [routinesRef, updateRoutine]
+    [
+      user,
+      programsRef,
+      routinesRef,
+      exerciseDefsRef,
+      logsRef,
+      appStateRef,
+      commitFitnessSnapshot,
+      pushAutoBackup,
+      setSyncStatus,
+      setSyncError,
+    ]
   );
 
   const restoreRoutine = useCallback(
@@ -1006,7 +1153,7 @@ export function useFitnessWorkouts({
   const resetDefaultProgramsAndRoutines = useCallback(async (): Promise<void> => {
     const now = Date.now();
     const anchorDate = appStateRef.current.cycleStart || dk(new Date());
-    void pushAutoBackup(
+    await pushAutoBackup(
       programsRef.current,
       routinesRef.current,
       logsRef.current,
@@ -1023,6 +1170,21 @@ export function useFitnessWorkouts({
     const defaultRoutines = INITIAL_ROUTINES.map((r) =>
       sanitizeRoutine({ ...r, createdAt: now, updatedAt: now }, r.id)
     );
+    const defaultRoutineIds = new Set(defaultRoutines.map((r) => r.id));
+    const removedProgramIds = programsRef.current
+      .map((p) => p.id)
+      .filter((id) => id !== DEFAULT_PROGRAM_ID);
+    const removedRoutineIds = routinesRef.current
+      .map((r) => r.id)
+      .filter((id) => !defaultRoutineIds.has(id));
+
+    if (user?.uid) {
+      removeDeletedId('programs', DEFAULT_PROGRAM_ID, user.uid);
+      defaultRoutines.forEach((r) => removeDeletedId('routines', r.id, user.uid));
+      removedProgramIds.forEach((id) => trackDeletedId('programs', id, user.uid));
+      removedRoutineIds.forEach((id) => trackDeletedId('routines', id, user.uid));
+    }
+
     const nextState: AppState = {
       ...appStateRef.current,
       activeProgramId: DEFAULT_PROGRAM_ID,
@@ -1054,6 +1216,14 @@ export function useFitnessWorkouts({
           },
           true
         );
+        if (removedProgramIds.length > 0) {
+          await deleteProgramsBatch(user.uid, removedProgramIds);
+          removedProgramIds.forEach((id) => removeDeletedId('programs', id, user.uid));
+        }
+        if (removedRoutineIds.length > 0) {
+          await deleteRoutinesBatch(user.uid, removedRoutineIds);
+          removedRoutineIds.forEach((id) => removeDeletedId('routines', id, user.uid));
+        }
       } catch (err) {
         console.error('Failed to sync reset programs and routines to cloud', err);
         handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);

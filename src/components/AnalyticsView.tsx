@@ -72,12 +72,16 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   );
 
   useEffect(() => {
-    if (!focusSection || typeof window === 'undefined') return;
+    if (!focusSection || typeof window === 'undefined' || typeof requestAnimationFrame !== 'function') return;
     const rafId = requestAnimationFrame(() => {
       scrollToAnalyticsSection(focusSection);
       onClearFocusSection?.();
     });
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+      }
+    };
   }, [focusSection, onClearFocusSection, scrollToAnalyticsSection]);
 
   const {
@@ -90,7 +94,6 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     unitSystem,
     activeProgram,
     programScheduleResolver,
-    coreWorkoutByCycleDayMap,
     priorityExercises,
     selectable1RMExercises,
     active1RMExerciseId,
@@ -109,7 +112,6 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     muscleRecovery,
     muscleWorkloadContext,
     unifiedInsights,
-    getCycleDayForDate,
     index
   } = useAnalyticsData({
     timeRange,
@@ -194,8 +196,6 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
         heatmapData={heatmapData}
         activeProgram={activeProgram}
         programScheduleResolver={programScheduleResolver}
-        coreWorkoutByCycleDayMap={coreWorkoutByCycleDayMap}
-        getCycleDayForDate={getCycleDayForDate}
         onPrevMonth={() => setCurrentHeatmapMonth(subMonths(currentHeatmapMonth, 1))}
         onNextMonth={() => setCurrentHeatmapMonth(addMonths(currentHeatmapMonth, 1))}
       />

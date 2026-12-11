@@ -63,7 +63,7 @@ import type { HistoryProgressionChartProps } from '../HistoryProgressionChart';
 
 interface HistoryExercisesViewProps {
   index: FitnessIndex;
-  workoutMap: Map<string, Routine | LegacyWorkout>;
+  routineMap: Map<string, Routine | LegacyWorkout>;
   prEvents: PREvent[];
   loading?: boolean;
   todayStr?: string;
@@ -104,7 +104,7 @@ const SORT_OPTIONS: { value: HistoryExerciseSort; label: string }[] = [
 
 export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
   index,
-  workoutMap,
+  routineMap,
   prEvents,
   loading = false,
   todayStr,
@@ -139,7 +139,7 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
     () =>
       selectHistoryExerciseListModel({
         index,
-        workoutMap,
+        routineMap,
         filters: {
           search: exerciseSearch,
           muscle: muscleFilter,
@@ -153,7 +153,7 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
       }),
     [
       index,
-      workoutMap,
+      routineMap,
       exerciseSearch,
       muscleFilter,
       workoutTypeFilter,
@@ -172,12 +172,12 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
       exerciseDefinitionId: selectedExerciseId,
       range: chartRange,
       requestedMetric: chartMetric,
-      workoutMap,
+      routineMap,
       prEvents,
       todayStr,
       unitSystem,
     });
-  }, [index, selectedExerciseId, chartRange, chartMetric, workoutMap, prEvents, todayStr, unitSystem]);
+  }, [index, selectedExerciseId, chartRange, chartMetric, routineMap, prEvents, todayStr, unitSystem]);
 
   const hasActiveFilters =
     exerciseSearch.trim() !== '' ||

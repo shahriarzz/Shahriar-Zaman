@@ -51,7 +51,7 @@
     },
     "SessionLog": {
       "title": "Session Log",
-      "description": "Completed or partial workout session keyed by routineExerciseId with immutable snapshots",
+      "description": "Completed or partial workout session keyed by routineExerciseId with immutable routine, exercise, and schedule snapshots",
       "type": "object",
       "properties": {
         "routineId": { "type": "string" },
@@ -60,8 +60,12 @@
         "sets": { "type": "object" },
         "routineSnapshot": { "type": "object" },
         "exerciseSnapshots": { "type": "object" },
+        "scheduleOccurrenceId": { "type": ["string", "null"] },
+        "scheduleSnapshot": { "type": ["object", "null"] },
         "complete": { "type": "boolean" },
-        "durationMinutes": { "type": "number" }
+        "durationMinutes": { "type": "number" },
+        "migrationWarnings": { "type": "array" },
+        "updatedAt": { "type": "number" }
       },
       "required": ["routineId", "date", "sets", "routineSnapshot", "exerciseSnapshots"]
     },
@@ -84,7 +88,9 @@
         "laterality": { "type": "string" },
         "instructions": { "type": "string" },
         "tags": { "type": "array" },
-        "archivedAt": { "type": "number" }
+        "archivedAt": { "type": "number" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
       },
       "required": ["id", "name", "primaryMuscles", "secondaryMuscles", "equipment", "loadMode", "trackingMode"]
     }

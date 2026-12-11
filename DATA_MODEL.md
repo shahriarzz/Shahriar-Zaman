@@ -26,87 +26,126 @@ export type WorkoutType =
 
 ---
 
-### 1.2 `ExerciseDefinition`, `ExerciseLoadMode`, & `MovementPattern`
-Defines an exercise in the user's library (`loadMode` and `movementPattern` remain optional so persisted Firestore documents never write `undefined` fields and `CURRENT_SCHEMA_VERSION = 2` remains backward-compatible):
+### 1.2 `ExerciseDefinition`, `ExerciseLoadMode`, `ExerciseTrackingMode`, `EquipmentCategory`, & `MovementPattern`
+Defines an exercise in the user's library (Schema v3 canonical structure in `src/types/fitness.ts`):
 ```typescript
 export type ExerciseLoadMode = 'external' | 'bodyweight' | 'added_load' | 'assistance';
-
-export type MovementPattern =
-  | 'horizontal_push'
-  | 'vertical_push'
-  | 'horizontal_pull'
-  | 'vertical_pull'
-  | 'squat'
-  | 'hinge'
-  | 'lunge'
-  | 'carry'
-  | 'core_stability'
-  | 'rotation';
+export type ExerciseTrackingMode = 'weight_reps' | 'reps_only' | 'duration' | 'distance';
+export type ExerciseLaterality = 'bilateral' | 'unilateral' | 'alternating' | 'not_applicable';
 
 export interface ExerciseDefinition {
-  id: string;                         // Unique exercise identifier (e.g. 'ex-1', UUID, or canonical slug)
-  name: string;                       // Display name (e.g. 'Barbell Bench Press')
-  target: string;                     // Target muscle or group (e.g. 'Chest', 'Triceps', 'General')
-  equipment?: string;                 // Equipment type (e.g. 'Barbell', 'Dumbbell', 'Cable', 'Bodyweight')
-  instructions?: string;              // Technique notes or setup cues
-  tags?: string[];                    // Categorization tags (e.g. ['compound', 'push'])
-  loadMode?: ExerciseLoadMode;        // Optional explicit load classification (inferred via resolver when omitted)
-  movementPattern?: MovementPattern;  // Optional biomechanical movement pattern ('unclassified' when omitted)
-  updatedAt?: number;                 // Epoch milliseconds timestamp (e.g. 1776000000000)
+  id: string;
+  name: string;
+  aliases?: string[];
+  target: string;                     // Legacy/fallback target text retained for backward display
+  primaryMuscles: MuscleGroup[];
+  secondaryMuscles: MuscleGroup[];
+  equipment: EquipmentCategory[];
+  customEquipment?: string;
+  movementPattern?: MovementPattern;
+  loadMode: ExerciseLoadMode;
+  trackingMode: ExerciseTrackingMode;
+  laterality?: ExerciseLaterality;
+  instructions?: string;
+  tags?: string[];
+  archivedAt?: number;
+  createdAt?: number;
+  updatedAt?: number;
 }
 ```
 
 ---
 
-### 1.3 `WorkoutExercise`
-Prescribes an exercise within a `Workout` template:
+### 1.3 `RoutineExercise` & `SetPrescription`
+Prescribes an exercise assignment within a `Routine` template (keyed in `SessionLog.sets` by `routineExerciseId`):
 ```typescript
-export interface WorkoutExercise {
-  exerciseDefinitionId: string; // Foreign key referencing ExerciseDefinition.id
-  sets: number;                 // Planned working sets (integer, 1–50, default: 3)
-  reps: string;                 // Planned rep range target (string, e.g. '8–10', '10–12')
-  rest?: string;                // Planned rest interval (e.g. '90s', '2m')
-  note?: string;                // Specific execution notes
-  tags?: string[];              // Optional exercise tags
-}
-```
+export type SetType = 'warmup' | 'working' | 'drop' | 'failure' | 'amrap';
 
-*Note*: The component helper type `Exercise` is defined as:
-```typescript
-export type Exercise = ExerciseDefinition & WorkoutExercise & { id: string };
+export interface SetPrescription {
+  id: string;
+  order: number;
+  type: SetType;
+  targetReps?: string;
+  targetWeightKg?: number;
+  targetDurationSeconds?: number;
+  targetDistanceMeters?: number;
+  targetRpe?: number;
+  targetRir?: number;
+  restSeconds?: number;
+  tempo?: string;
+}
+
+export interface RoutineExercise {
+  id: string; // routineExerciseId (unique assignment placement ID)
+  exerciseDefinitionId: string;
+  order: number;
+  prescribedSets: number;
+  prescribedReps: string;
+  restSeconds?: number;
+  note?: string;
+  tags?: string[];
+  setPrescriptions?: SetPrescription[];
+  alternativeExerciseDefinitionIds?: string[];
+  supersetGroupId?: string;
+}
 ```
 
 ---
 
 ### 1.4 `CardioFinisher`
-Optional cardio finisher attached to a workout template:
+Optional cardio finisher attached to a routine template:
 ```typescript
 export interface CardioFinisher {
-  name: string;     // Cardio movement name (e.g. 'Incline Treadmill Walk')
-  detail: string;   // Intensity or parameters (e.g. '12% incline, 3.5 mph')
-  duration: string; // Duration description (e.g. '15 mins')
+  name: string;
+  detail: string;
+  duration: string;
 }
 ```
 
 ---
 
-### 1.5 `Workout`
-Defines a workout routine template:
+### 1.5 `Routine` & `TrainingProgram`
+Canonical Schema v3 authoring templates and program schedules:
 ```typescript
-export interface Workout {
-  id: string;                       // Unique workout identifier (e.g. 'push_a')
-  name: string;                     // Routine title (e.g. 'Push A — Chest & Triceps')
-  badge: string;                    // Short badge label (e.g. 'PUSH', 'CORE')
-  type: WorkoutType;                // Workout classification
-  exercises: WorkoutExercise[];     // Array of planned exercise prescriptions
-  cardio?: CardioFinisher | null;   // Optional cardio finisher prescription
-  cycleDay?: number | null;         // Day in the 8-day cycle (integer 1–8, or null for non-cycle routines)
-  isCore?: boolean;                 // True for primary 8-day cycle workouts; false for bonus/custom workouts
-  restNotes?: string[];             // Active recovery notes for rest/recovery days
-  updatedAt?: number;               // Epoch milliseconds timestamp
+export interface Routine {
+  id: string;
+  name: string;
+  badge?: string;
+  description?: string;
+  type: WorkoutType;
+  exerciseAssignments: RoutineExercise[];
+  cardio?: CardioFinisher | null;
+  restNotes?: string[];
+  status: 'active' | 'archived';
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type ProgramSchedule =
+  | {
+      mode: 'rotation';
+      anchorDate: string; // YYYY-MM-DD
+      cycleLength: number;
+      slots: ScheduleSlot[];
+      progressionMode?: 'carry_forward' | 'strict_calendar';
+    }
+  | {
+      mode: 'weekly';
+      days: WeeklyScheduleSlot[];
+    };
+
+export interface TrainingProgram {
+  id: string;
+  name: string;
+  description?: string;
+  routineIds: string[];
+  schedule: ProgramSchedule;
+  status: 'active' | 'archived';
+  createdAt: number;
+  updatedAt: number;
 }
 ```
-*Validation Boundary*: Core workouts (`isCore: true`) are validated via `buildValidatedCoreWorkoutMap()`: requires integer `cycleDay` (1–8), rejects duplicates without silent overwrites, excludes bonus routines (`isCore: false`), guarantees deterministic fallback to initial core routines if any day is missing or corrupted, and surfaces malformed or conflicting core workouts for user repair in `CycleEditor`.
+*Routine Archival Invariant*: Archiving a routine (`archiveRoutine(routineId, resolutions?)`) atomically replaces or unassigns impacted active program slots and updates `routineIds` in a single snapshot commit while historical `SessionLog.routineSnapshot` records remain intact.
 
 ---
 
@@ -114,101 +153,125 @@ export interface Workout {
 Represents an executed set within a session:
 ```typescript
 export interface SetLog {
-  id: string;       // Unique set identifier (deterministic e.g. 'set_0', 'exDefId_set_0')
-  weight: string;   // Actual load lifted as numeric string (e.g. '80', '82.5', or '' if blank)
-  reps: string;     // Repetitions performed as integer string (e.g. '8', or '' if blank)
-  done: boolean;    // Completion checkbox status in active session
+  id: string;
+  weight: string;            // Canonical kg numeric string (or '' if blank)
+  reps: string;              // Integer reps string (or '' if blank)
+  done: boolean;
+  setType?: SetType;
+  rpe?: number;              // Performed RPE (never auto-populated from SetPrescription.targetRpe)
+  rir?: number;              // Performed RIR (never auto-populated from SetPrescription.targetRir)
+  durationSeconds?: number;
+  distanceMeters?: number;
+  tempo?: string;
+  note?: string;
 }
 ```
-*Design Note*: Weights and reps are stored canonically as strings to preserve user input formatting (decimals, empty draft states) without premature zero-coercion.
 
 ---
 
 ### 1.7 `SessionLog`
-Represents a recorded workout session:
+Represents a recorded workout session keyed by `routineExerciseId` with immutable routine, exercise, and schedule context:
 ```typescript
 export interface SessionLog {
-  id: string;                     // Unique session log identifier
-  workoutId: string;              // Foreign key referencing Workout.id
-  date: string;                   // Local workout calendar date string ('YYYY-MM-DD')
-  sets: Record<string, SetLog[]>; // Map of exerciseDefinitionId -> array of completed/attempted SetLog entries
-  complete: boolean;              // True if explicitly finished; false if abandoned/draft
-  durationMinutes: number;        // Elapsed session duration in integer minutes (>= 0)
-  updatedAt?: number;             // Epoch milliseconds timestamp
+  id: string;
+  routineId: string;
+  programId?: string;
+  date: string; // YYYY-MM-DD
+  sets: Record<string, SetLog[]>; // routineExerciseId -> SetLog[]
+  routineSnapshot: RoutineSnapshot;
+  exerciseSnapshots: Record<string, ExerciseSnapshot>;
+  scheduleOccurrenceId?: string | null;
+  scheduleSnapshot?: HistoricalScheduleSnapshot | null;
+  complete: boolean;
+  durationMinutes: number;
+  migrationWarnings?: string[];
+  updatedAt?: number;
 }
 ```
 
 ---
 
-### 1.8 `AppState` & `WeightLogEntry`
-Tracks global training configuration, cycle anchor, and body weight logs:
+### 1.8 `AppState`, `UserPreferences`, & `WeightLogEntry`
+Tracks active program pointer, canonical user preferences, cycle compatibility anchor, and body weight logs:
 ```typescript
-export interface WeightLogEntry {
-  weight: number;      // Body weight in kilograms (finite number)
-  updatedAt?: number;  // Optional epoch milliseconds timestamp (omitted on legacy entries until entry-level timestamped write so parent AppState.updatedAt fallback remains distinct from explicit 0)
+export interface UserPreferences {
+  unitSystem: 'metric' | 'imperial';
+  distanceUnit: 'km' | 'mi';
+  defaultRestSeconds: number;
+  weightIncrementKg: number;
+  autoStartRestTimer?: boolean;
+  showRpeRir?: boolean;
+  weekStartsOn: 0 | 1;
+  updatedAt?: number;
 }
 
 export interface AppState {
-  cycleStart: string;                                   // Calendar date string ('YYYY-MM-DD') anchoring Day 1 of the 8-day cycle
-  cycleStartUpdatedAt?: number;                         // Epoch milliseconds timestamp updated solely by cycleStart mutations (falls back to updatedAt on legacy docs)
-  weightLog?: Record<string, number | WeightLogEntry>;  // Map of 'YYYY-MM-DD' -> kg number OR { weight, updatedAt? }
-  deletedWeightDates?: Record<string, number>;          // Map of 'YYYY-MM-DD' -> epoch milliseconds deletion marker persisted cross-device in Firestore
-  updatedAt?: number;                                   // Epoch milliseconds timestamp
+  activeProgramId: string | null;
+  preferences: UserPreferences;
+  cycleStart: string;
+  cycleStartUpdatedAt?: number;
+  weightLog?: Record<string, number | WeightLogEntry>;
+  deletedWeightDates?: Record<string, number>;
+  updatedAt?: number;
 }
 ```
 
 ---
 
 ### 1.9 `ActiveSession` (Draft Session State)
-Maintained in `src/hooks/useActiveSession.ts` to persist in-progress workout state:
+Maintained in `src/hooks/useActiveSession.ts` to persist in-progress workout state (`gl_active_session`):
 ```typescript
 export interface ActiveSession {
-  workoutId: string;                      // Workout template being executed
-  startTime: number;                      // Epoch milliseconds timestamp when workout started
-  sessionSets: Record<string, SetLog[]>;  // Active draft sets per exerciseDefinitionId
-  completionLogId?: string;               // Stable ID pinned during finishSession() so retries stay idempotent if a later step fails
+  routineId: string;
+  programId?: string;
+  scheduleOccurrenceId?: string | null;
+  scheduleSnapshot?: HistoricalScheduleSnapshot | null;
+  routineSnapshotAtStart?: Routine; // Frozen routine definition isolating active workouts from mid-session Manage edits/archival
+  startTime: number;
+  sessionSets: Record<string, SetLog[]>;
+  exerciseOverrides?: Record<string, { exerciseDefinitionId: string; plannedExerciseDefinitionId?: string; isSubstitution?: boolean }>;
+  extraExercises?: RoutineExercise[];
+  completionLogId?: string;
 }
 ```
-*Durability Boundary*: Weight/reps keystrokes coalesce via a 250ms debounce (`scheduleDebouncedSave`), while session start, discrete set done/add/delete actions, `finishSession()`, `SessionView`/provider unmount, `visibilitychange: hidden`, `pagehide`, and `beforeunload` flush synchronously to `gl_active_session`. Unflushed keystrokes within <=250ms prior to abrupt process termination (`SIGKILL`, Android Force Stop, or sudden power loss) are not guaranteed to survive if lifecycle hooks do not fire.
+*Durability Boundary*: Weight/reps keystrokes coalesce via a 250ms debounce (`scheduleDebouncedSave`), while session start, discrete set done/add/delete actions, `finishSession()`, `SessionView`/provider unmount, `visibilitychange: hidden`, `pagehide`, and `beforeunload` flush synchronously to `gl_active_session`.
 
 ---
 
 ### 1.10 Canonical `FitnessDatabase` vs Local Storage Wrapper
 
-There is an important distinction between the canonical domain database structure and its local-storage persistence wrapper:
-
 #### A. Canonical Domain / Export Payload (`FitnessDatabase`)
-Defined in `src/types/fitness.ts`, used by JSON exports, imports, and checkpoint backups:
 ```typescript
 export interface FitnessDatabase {
-  schemaVersion: number;              // Current schema version = 2
-  exportDate?: string;                // ISO-8601 string of export creation time
+  schemaVersion: number;              // CURRENT_SCHEMA_VERSION = 3
+  exportDate?: string;
   exerciseDefinitions: ExerciseDefinition[];
-  workouts: Workout[];
+  programs: TrainingProgram[];
+  routines: Routine[];
   logs: Record<string, SessionLog>;   // Keyed by SessionLog.id
   appState: AppState;
 }
 ```
+*Canonical Unit Invariant*: Schema v3 backups and exports always store canonical metric weights (`kg`) and distances (`meters`). Legacy `importUnitSystem` (`imperial` → `kg`) conversion runs strictly on pre-v3 (`schemaVersion < 3` / `isCanonicalV3 !== true`) backups and migrations.
 
 #### B. Local Storage Persistence Wrapper (`VersionedFitnessSnapshot`)
-Defined in `src/hooks/useFitnessData.ts`, written to `gl_database_snapshot` and `gl_snapshot_staging`:
 ```typescript
 export interface FitnessDatabaseSnapshot {
   exerciseDefinitions: ExerciseDefinition[];
-  workouts: Workout[];
+  programs: TrainingProgram[];
+  routines: Routine[];
   logs: Record<string, SessionLog>;
   appState: AppState;
 }
 
 export interface VersionedFitnessSnapshot {
-  schemaVersion: number;                    // CURRENT_SCHEMA_VERSION = 2
-  timestamp: number;                        // Epoch milliseconds from Date.now()
-  data: FitnessDatabaseSnapshot;            // Inner domain snapshot
-  lastReconciliationOperationId?: string | null; // Stable ID of last locally committed restore/import operation
-  resetOrigin?: boolean;                    // True when snapshot originated from account-switch resetToDefaultData()
+  schemaVersion: number;                    // CURRENT_SCHEMA_VERSION = 3
+  timestamp: number;
+  data: FitnessDatabaseSnapshot;
+  lastReconciliationOperationId?: string | null;
+  resetOrigin?: boolean;
 }
 ```
-*Note*: `validateSnapshotStructure()` in `src/utils/fitnessMigration.ts` accommodates both the wrapped `{ schemaVersion, timestamp, data }` format and an unnested `{ schemaVersion, exerciseDefinitions, workouts, logs, appState }` object, and `readCanonicalSnapshotEnvelope()` reads `{ data, lastReconciliationOperationId, resetOrigin }` without altering any primary store. Ordinary `commitFitnessSnapshot()` calls preserve `lastReconciliationOperationId` via ref across subsequent local mutations.
 
 ---
 
@@ -339,18 +402,21 @@ All local persistence in GAINLOG is managed across browser `localStorage` and In
 
 | Storage Key | Lifecycle & Ownership | Contents | Authoritative Source |
 |---|---|---|---|
-| **`gl_database_snapshot`** | Primary Canonical Store | JSON string of `VersionedFitnessSnapshot` (`{ schemaVersion: 2, timestamp, data }`) | `src/hooks/useFitnessData.ts` |
+| **`gl_database_snapshot`** | Primary Canonical Store | JSON string of `VersionedFitnessSnapshot` (`{ schemaVersion: 3, timestamp, data }`) | `src/hooks/useFitnessData.ts` |
 | **`gl_snapshot_staging`** | Snapshot Staging and Recovery Buffer | Staged JSON string written and verified before removing staging | `src/hooks/useFitnessData.ts` |
+| **`gl_pre_v3_migration_backup`** | Pre-v3 Upgrade Backup | Verified read-back snapshot preserved before upgrading pre-v3 local storage to Schema v3 | `src/utils/fitnessMigration.ts` |
 | **`gl_corrupt_snapshot_backup`** | Quarantine Buffer | Quarantined JSON backup of corrupted/invalid snapshot detected during boot | `src/utils/fitnessMigration.ts` |
-| **`gl_exercise_definitions`** | Legacy Mirror Key | JSON array of `ExerciseDefinition[]` | `src/hooks/useFitnessData.ts` |
-| **`gl_workouts`** | Legacy Mirror Key | JSON array of `Workout[]` | `src/hooks/useFitnessData.ts` |
-| **`gl_logs`** | Legacy Mirror Key | JSON object of `Record<string, SessionLog>` | `src/hooks/useFitnessData.ts` |
-| **`gl_state`** | Legacy Mirror Key | JSON object of `AppState` | `src/hooks/useFitnessData.ts` |
-| **`gl_schema_version`** | Legacy Mirror Key | String representation of schema version (`"2"`) | `src/hooks/useFitnessData.ts` |
-| **`gl_active_session`** | Active Workout Draft | JSON string of `ActiveSession` (`{ workoutId, startTime, sessionSets }`) | `src/hooks/useActiveSession.ts` |
+| **`gl_exercise_definitions`** | Discrete Mirror Key | JSON array of `ExerciseDefinition[]` | `src/hooks/useFitnessData.ts` |
+| **`gl_programs`** | Discrete Mirror Key | JSON array of `TrainingProgram[]` | `src/hooks/useFitnessData.ts` |
+| **`gl_routines`** | Discrete Mirror Key | JSON array of `Routine[]` | `src/hooks/useFitnessData.ts` |
+| **`gl_workouts`** | Legacy Mirror Key | JSON array of legacy `Workout[]` (pre-v3 migration fallback) | `src/utils/fitnessMigration.ts` |
+| **`gl_logs`** | Discrete Mirror Key | JSON object of `Record<string, SessionLog>` | `src/hooks/useFitnessData.ts` |
+| **`gl_state`** | Discrete Mirror Key | JSON object of `AppState` | `src/hooks/useFitnessData.ts` |
+| **`gl_schema_version`** | Discrete Mirror Key | String representation of schema version (`"3"`) | `src/hooks/useFitnessData.ts` |
+| **`gl_active_session`** | Active Workout Draft | JSON string of `ActiveSession` (`{ routineId, routineSnapshotAtStart, scheduleOccurrenceId, scheduleSnapshot, startTime, sessionSets }`) | `src/hooks/useActiveSession.ts` |
 | **`gl_auto_backups`** | Legacy Checkpoint Vault (Migrated) | Legacy `AutoBackupEntry[]` retained until atomic IndexedDB migration commits (`migrateLegacyLocalStorageBackups()`) | `src/utils/fitnessBackupDb.ts` |
 | **`gl_auto_backups_meta`** | Checkpoint Metadata Summary | Lightweight checkpoint metadata (`timestamp`, `desc`, `changeType`) synced after durable IndexedDB writes | `src/hooks/useFitnessBackups.ts` |
-| **`gl_deleted_ids_${uid}`** | Scoped Sync Tombstones | JSON object `{ defs: string[], workouts: string[], logs: string[], weightDates: string[] }` partitioned by UID and retained across logout/switch | `src/utils/fitnessSyncHelpers.ts` |
+| **`gl_deleted_ids_${uid}`** | Scoped Sync Tombstones | JSON object `{ defs: string[], programs: string[], routines: string[], workouts: string[], logs: string[], weightDates: string[] }` partitioned by UID and retained across logout/switch | `src/utils/fitnessSyncHelpers.ts` |
 | **`gl_deleted_ids_anon`** | Unauthenticated Tombstones | JSON object of tombstones for unauthenticated/offline sessions (cleared on login) | `src/utils/fitnessSyncHelpers.ts` |
 | **`gl_deleted_ids`** | Legacy Fallback Tombstones | Fallback tombstone key for backward compatibility | `src/utils/fitnessSyncHelpers.ts` |
 
@@ -363,7 +429,7 @@ All local persistence in GAINLOG is managed across browser `localStorage` and In
 
 ### Removed & Non-Existent Keys
 - GAINLOG does **not** read or write `gl_theme`, `gl_auth_cache`, or `gl_migration_backup`.
-- Discrete legacy keys are strictly `gl_exercise_definitions` (not `gl_exercises`) and `gl_state` (not `gl_app_state`).
+- Discrete keys are strictly `gl_exercise_definitions` (not `gl_exercises`) and `gl_state` (not `gl_app_state`).
 
 ---
 
@@ -482,20 +548,27 @@ When authenticated via Firebase Auth, GAINLOG synchronizes training data with Cl
 All user data is strictly scoped under `/users/{userId}`:
 ```
 /users/{userId}                                     (Root user document: stores AppState fields)
-  ├── cycleStart: string                            (YYYY-MM-DD)
+  ├── activeProgramId: string | null                (Active TrainingProgram document ID or null)
+  ├── preferences: UserPreferences                  (Unit, distance, increment, rest, weekStartsOn)
+  ├── cycleStart: string                            (YYYY-MM-DD compatibility anchor)
   ├── cycleStartUpdatedAt?: number                  (Epoch milliseconds isolated from weight updates)
-  ├── weightLog: map<string, number | map>          (date -> weight or { weight, updatedAt? })
+  ├── weightLog: map<string, number | map>          (date -> weight in kg or { weight, updatedAt? })
   ├── deletedWeightDates?: map<string, number>      (date -> canonical cloud deletion epoch milliseconds)
   ├── updatedAt: number                             (Epoch milliseconds)
   │
   ├── /exerciseDefinitions/{exerciseDefId}          (Subcollection: ExerciseDefinition documents)
-  │     ├── id, name, target, equipment, instructions, tags, updatedAt
+  │     ├── id, name, aliases, target, primaryMuscles, secondaryMuscles, equipment, loadMode, trackingMode, laterality, instructions, tags, archivedAt, createdAt, updatedAt
   │
-  ├── /workouts/{workoutId}                         (Subcollection: Workout documents)
-  │     ├── id, name, badge, type, exercises, cardio, cycleDay, isCore, restNotes, updatedAt
+  ├── /programs/{programId}                         (Subcollection: TrainingProgram documents)
+  │     ├── id, name, description, routineIds, schedule, status, createdAt, updatedAt
+  │
+  ├── /routines/{routineId}                         (Subcollection: Routine documents)
+  │     ├── id, name, badge, description, type, exerciseAssignments, cardio, restNotes, status, createdAt, updatedAt
+  │
+  ├── /workouts/{workoutId}                         (Legacy schema-v2 subcollection: read-only migration path)
   │
   └── /logs/{logId}                                 (Subcollection: SessionLog documents)
-        ├── workoutId, date, sets, complete, durationMinutes, updatedAt
+        ├── routineId, programId, date, sets, routineSnapshot, exerciseSnapshots, scheduleOccurrenceId, scheduleSnapshot, complete, durationMinutes, migrationWarnings, updatedAt
         (Note: log.id is omitted from document body; Firestore doc ID represents id)
 ```
 

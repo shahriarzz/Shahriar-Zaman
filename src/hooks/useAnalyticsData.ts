@@ -49,12 +49,9 @@ export function useAnalyticsData({
   const {
     index,
     routineMap,
-    workoutMap,
     activeProgram,
     programScheduleResolver,
-    coreWorkoutByCycleDayMap,
     priorityExercises,
-    getCycleDayForDate,
     currentDate
   } = useFitnessDerivedData();
 
@@ -85,8 +82,8 @@ export function useAnalyticsData({
   const baseAggregated = useMemo(() => {
     return selectTimeRangeAnalytics(
       index,
-      workoutMap,
-      coreWorkoutByCycleDayMap,
+      routineMap,
+      undefined,
       timeRange,
       appState?.cycleStart,
       undefined,
@@ -99,11 +96,9 @@ export function useAnalyticsData({
     );
   }, [
     index,
-    workoutMap,
     routineMap,
     activeProgram,
     programScheduleResolver,
-    coreWorkoutByCycleDayMap,
     timeRange,
     appState?.cycleStart,
     validCurrentDate
@@ -137,7 +132,7 @@ export function useAnalyticsData({
   const heatmapSummary = useMemo(() => {
     return selectMonthlyHeatmapSummary(
       index,
-      coreWorkoutByCycleDayMap,
+      undefined,
       currentHeatmapMonth,
       appState?.cycleStart,
       validCurrentDate,
@@ -149,7 +144,6 @@ export function useAnalyticsData({
     );
   }, [
     index,
-    coreWorkoutByCycleDayMap,
     currentHeatmapMonth,
     appState?.cycleStart,
     validCurrentDate,
@@ -325,8 +319,6 @@ export function useAnalyticsData({
     activeProgram,
     programScheduleResolver,
     routineMap,
-    workoutMap,
-    coreWorkoutByCycleDayMap,
     priorityExercises,
     selectable1RMExercises: default1RMSelection.selectableExercises,
     active1RMExerciseId,
@@ -347,7 +339,6 @@ export function useAnalyticsData({
     longitudinalAlerts,
     evidenceFindings,
     insightsList,
-    unifiedInsights,
-    getCycleDayForDate
+    unifiedInsights
   };
 }

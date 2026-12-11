@@ -1960,7 +1960,7 @@ export interface TimeRangeAnalyticsProgramOptions {
 export function selectTimeRangeAnalytics(
   index: FitnessIndex,
   workoutMap: Map<string, Routine | LegacyWorkout>,
-  coreWorkoutByCycleDayMap: Map<number, Routine | LegacyWorkout>,
+  coreWorkoutByCycleDayMap: Map<number, Routine | LegacyWorkout> | undefined,
   timeRange: AnalyticsTimeRange,
   cycleStart?: string | null,
   active1RMExerciseId?: string,
@@ -2787,7 +2787,7 @@ export interface MonthlyHeatmapSummary {
  */
 export function selectMonthlyHeatmapSummary(
   index: FitnessIndex,
-  coreWorkoutByCycleDayMap: Map<number, Routine | LegacyWorkout>,
+  coreWorkoutByCycleDayMap: Map<number, Routine | LegacyWorkout> | undefined,
   monthDate: Date | string,
   cycleStart?: string | null,
   now: Date | string = new Date(),

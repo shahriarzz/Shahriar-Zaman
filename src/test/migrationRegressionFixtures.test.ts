@@ -254,22 +254,23 @@ describe('Migration Regression Fixtures Suite (All Supported Legacy Formats)', (
   // TESTS
   // ---------------------------------------------------------------------------
 
-  it('Fixture A: Migrates inline workouts correctly without losing workouts or turning exercises into unknown "Exercise"', () => {
+  it('Fixture A: Migrates inline workouts correctly without losing routines or turning exercises into unknown "Exercise"', () => {
     const res = validateAndSanitizeFitnessData(legacyFixtureA_InlineWorkouts);
     expect(res.success).toBe(true);
     const data = res.data!;
 
-    // 1. No workout disappears
-    expect(data.workouts).toHaveLength(2);
-    expect(data.workouts[0].name).toBe('Upper Body Power');
-    expect(data.workouts[1].name).toBe('Lower Quad Day');
+    // 1. No routine disappears
+    expect(data.routines).toHaveLength(2);
+    expect(data.routines[0].name).toBe('Upper Body Power');
+    expect(data.routines[1].name).toBe('Lower Quad Day');
+    expect(data.programs.length).toBeGreaterThanOrEqual(1);
 
     // 2. No exercise becomes "Exercise" / unknown incorrectly
     const inclineDef = data.exerciseDefinitions.find(d => d.id === 'legacy_ex_incline_bench');
     expect(inclineDef).toBeDefined();
     expect(inclineDef?.name).toBe('Incline Barbell Bench Press');
     expect(inclineDef?.target).toBe('Upper Chest');
-    expect(inclineDef?.equipment).toBe('Barbell');
+    expect(inclineDef?.equipment).toEqual(['barbell']);
 
     const hackSquatDef = data.exerciseDefinitions.find(d => d.id === 'legacy_ex_hack_squat');
     expect(hackSquatDef).toBeDefined();
@@ -278,12 +279,14 @@ describe('Migration Regression Fixtures Suite (All Supported Legacy Formats)', (
     // 3. Dates remain unchanged
     expect(data.logs['log_v1_1'].date).toBe('2026-07-20');
 
-    // 4. Sets / reps / load remain unchanged
-    const benchSets = data.logs['log_v1_1'].sets['legacy_ex_incline_bench'];
+    // 4. Sets / reps / load remain unchanged (mapped onto v3 routineExerciseId assignment keys)
+    const benchAssignId = data.routines[0].exerciseAssignments[0].id;
+    const benchSets = data.logs['log_v1_1'].sets[benchAssignId];
     expect(benchSets).toHaveLength(3);
     expect(benchSets[0].weight).toBe('85');
     expect(benchSets[0].reps).toBe('8');
     expect(benchSets[2].weight).toBe('90');
+    expect(data.logs['log_v1_1'].exerciseSnapshots[benchAssignId]?.exerciseDefinitionId).toBe('legacy_ex_incline_bench');
 
     // 5. IDs remain resolvable
     const defsMap = createExerciseDefinitionMap(data.exerciseDefinitions);
@@ -304,13 +307,14 @@ describe('Migration Regression Fixtures Suite (All Supported Legacy Formats)', (
     expect(res.success).toBe(true);
     const data = res.data!;
 
-    expect(data.workouts[0].exercises[0].exerciseDefinitionId).toBe('ex_weighted_pullup');
-    expect(data.workouts[0].exercises[1].exerciseDefinitionId).toBe('ex_hammer_curl');
+    expect(data.routines[0].exerciseAssignments[0].exerciseDefinitionId).toBe('ex_weighted_pullup');
+    expect(data.routines[0].exerciseAssignments[1].exerciseDefinitionId).toBe('ex_hammer_curl');
 
     const pullupDef = data.exerciseDefinitions.find(d => d.id === 'ex_weighted_pullup');
     expect(pullupDef).toBeDefined();
     expect(pullupDef?.name).toBe('Weighted Pull-Up');
     expect(pullupDef?.target).toBe('Lats');
+    expect(pullupDef?.loadMode).toBe('added_load');
 
     const defsMap = createExerciseDefinitionMap(data.exerciseDefinitions);
     const index = buildFitnessIndex(data.logs, defsMap);
@@ -329,7 +333,8 @@ describe('Migration Regression Fixtures Suite (All Supported Legacy Formats)', (
     const log = data.logs['log_c_1'];
     expect(log.durationMinutes).toBe(35);
 
-    const sets = log.sets['ex_leg_ext'];
+    const legExtAssignId = data.routines[0].exerciseAssignments[0].id;
+    const sets = log.sets[legExtAssignId];
     expect(sets).toHaveLength(2);
     expect(sets[0].weight).toBe('65');
     expect(sets[0].reps).toBe('15');
@@ -344,15 +349,17 @@ describe('Migration Regression Fixtures Suite (All Supported Legacy Formats)', (
     expect(data.appState.weightLog?.['2026-07-29']).toEqual({ weight: 81.0, updatedAt: 1722211200000 });
   });
 
-  it('Fixture D: Gracefully handles unmapped / orphan exercise keys in logs by synthesizing valid definitions', () => {
+  it('Fixture D: Gracefully handles unmapped / orphan exercise keys in logs with incomplete-metadata snapshot and warning', () => {
     const res = validateAndSanitizeFitnessData(legacyFixtureD_OrphanedLogExercises);
     expect(res.success).toBe(true);
     const data = res.data!;
 
-    // Synthesized definition should exist
-    const orphanDef = data.exerciseDefinitions.find(d => d.id === 'custom_unregistered_dip');
-    expect(orphanDef).toBeDefined();
-    expect(orphanDef?.id).toBe('custom_unregistered_dip');
+    const log = data.logs['log_orphaned'];
+    const orphanKey = Object.keys(log.sets)[0];
+    expect(orphanKey).toContain('custom_unregistered_dip');
+    expect(log.exerciseSnapshots[orphanKey]?.exerciseDefinitionId).toBe('custom_unregistered_dip');
+    expect(log.exerciseSnapshots[orphanKey]?.metadataIncomplete).toBe(true);
+    expect((log.migrationWarnings || []).length).toBeGreaterThan(0);
 
     // Index builds cleanly without runtime exception
     const defsMap = createExerciseDefinitionMap(data.exerciseDefinitions);
@@ -360,14 +367,15 @@ describe('Migration Regression Fixtures Suite (All Supported Legacy Formats)', (
     expect(selectLifetimeStats(index).totalVolume).toBe(250);
   });
 
-  it('Fixture E: Ingests modern V2 schema natively with zero data mutation', () => {
+  it('Fixture E: Upgrades V2 schema cleanly to V3 without losing definitions, routines, or logs', () => {
     const res = validateAndSanitizeFitnessData(modernFixtureE_V2Schema);
     expect(res.success).toBe(true);
     const data = res.data!;
 
-    expect(data.schemaVersion).toBe(2);
+    expect(data.schemaVersion).toBe(3);
     expect(data.exerciseDefinitions[0].id).toBe('def_ohp');
-    expect(data.workouts[0].id).toBe('w_shoulders');
+    expect(data.routines[0].id).toBe('w_shoulders');
+    expect(data.programs.length).toBeGreaterThanOrEqual(1);
     expect(data.logs['log_v2_1'].durationMinutes).toBe(40);
   });
 
@@ -421,7 +429,7 @@ describe('Migration Regression Fixtures Suite (All Supported Legacy Formats)', (
       expect(result.sets).toBe(5);
     });
 
-    it('4. after migration, all workout exercises contain exerciseDefinitionId and NO exerciseId', () => {
+    it('4. after migration, all routine exerciseAssignments contain exerciseDefinitionId and NO exerciseId', () => {
       const mixedWorkoutPayload = {
         schemaVersion: 1,
         workouts: [
@@ -438,15 +446,15 @@ describe('Migration Regression Fixtures Suite (All Supported Legacy Formats)', (
       };
       const res = validateAndSanitizeFitnessData(mixedWorkoutPayload);
       expect(res.success).toBe(true);
-      const exercises = res.data!.workouts[0].exercises;
-      exercises.forEach(ex => {
+      const assignments = res.data!.routines[0].exerciseAssignments;
+      assignments.forEach(ex => {
         expect(ex.exerciseDefinitionId).toBeDefined();
         expect(typeof ex.exerciseDefinitionId).toBe('string');
         expect((ex as any).exerciseId).toBeUndefined();
       });
-      expect(exercises[0].exerciseDefinitionId).toBe('def_1');
-      expect(exercises[1].exerciseDefinitionId).toBe('def_2');
-      expect(exercises[2].exerciseDefinitionId).toBe('def_3');
+      expect(assignments[0].exerciseDefinitionId).toBe('def_1');
+      expect(assignments[1].exerciseDefinitionId).toBe('def_2');
+      expect(assignments[2].exerciseDefinitionId).toBe('def_3');
     });
   });
 });

@@ -35,10 +35,29 @@ const mockLogsByDate = new Map<string, any[]>([
   ['2026-10-03', [makeTestSessionLog({ id: 'l3', routineId: 'deleted_template', date: '2026-10-03', complete: true, durationMinutes: 45, routineSnapshot: { name: 'Archived / Removed Routine', type: 'custom' } })]],
 ]);
 
+const mockActiveProgram = {
+  id: 'prog-default',
+  name: 'Mock Rotation',
+  routineIds: mockCalendarWorkouts.map((r) => r.id),
+  schedule: {
+    mode: 'rotation' as const,
+    anchorDate: '2026-10-01',
+    cycleLength: 7,
+    slots: mockCalendarWorkouts.map((r, i) => ({
+      position: i + 1,
+      kind: r.type === 'rest' ? ('rest' as const) : ('routine' as const),
+      routineId: r.id,
+    })),
+  },
+  status: 'active' as const,
+  createdAt: 0,
+  updatedAt: 0,
+};
+
 vi.mock('../context/FitnessContext', () => ({
   useFitness: () => ({
     routines: mockCalendarWorkouts,
-    activeProgram: null,
+    activeProgram: mockActiveProgram,
   }),
 }));
 
@@ -53,12 +72,52 @@ vi.mock('../hooks/useFitnessDerivedData', () => ({
       plannedSetsByDate: { '2026-10-01': 3, '2026-10-02': 3, '2026-10-03': 3 },
     },
     routineMap: mockWorkoutMap,
-    workoutMap: mockWorkoutMap,
-    coreWorkoutByCycleDayMap: mockCoreMap,
-    getCycleDayForDate: (d: Date) => {
-      // Map day 28 (future) to cycleDay 7 (Rest), past day 5 to cycleDay 1 (Push)
-      if (d.getDate() === 28) return 7;
-      return 1;
+    programScheduleResolver: {
+      program: mockActiveProgram,
+      mode: 'rotation',
+      getDayState: (dateStr: string) => {
+        if (dateStr === '2026-10-28') {
+          const expectedRoutine = mockCalendarWorkouts.find((w) => w.type === 'rest')!;
+          return {
+            dateStr,
+            occurrenceId: `${dateStr}:7`,
+            kind: 'rest' as const,
+            expectedRoutine,
+            isScheduledRest: true,
+            isScheduledTraining: false,
+            isCompletedScheduled: false,
+            isMissed: false,
+            isFuture: true,
+            position: 7,
+          };
+        }
+        if (dateStr === '2026-10-05') {
+          const expectedRoutine = mockCalendarWorkouts.find((w) => w.type === 'push')!;
+          return {
+            dateStr,
+            occurrenceId: `${dateStr}:1`,
+            kind: 'routine' as const,
+            expectedRoutine,
+            isScheduledRest: false,
+            isScheduledTraining: true,
+            isCompletedScheduled: false,
+            isMissed: true,
+            isFuture: false,
+            position: 1,
+          };
+        }
+        return {
+          dateStr,
+          occurrenceId: `${dateStr}:unscheduled`,
+          kind: 'unassigned' as const,
+          expectedRoutine: undefined,
+          isScheduledRest: false,
+          isScheduledTraining: false,
+          isCompletedScheduled: false,
+          isMissed: false,
+          isFuture: dateStr > '2026-10-15',
+        };
+      },
     },
     resolveExerciseMeta: () => null,
   }),

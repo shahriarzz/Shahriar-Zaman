@@ -7,7 +7,7 @@ import {
   endOfWeek,
   eachDayOfInterval
 } from 'date-fns';
-import { LegacyWorkout, Routine, SessionLog } from '../types/fitness';
+import { Routine, SessionLog } from '../types/fitness';
 import { FitnessIndex } from '../utils/fitnessDerivedSelectors';
 import {
   isCompletedSession,
@@ -39,8 +39,7 @@ export interface DayDetail {
 export interface UseCalendarGridOptions {
   monthDate: Date;
   index: FitnessIndex;
-  workoutMap?: Map<string, Routine | LegacyWorkout>;
-  routineMap?: Map<string, Routine | LegacyWorkout>;
+  routineMap?: Map<string, Routine>;
   weekStartsOn?: 0 | 1;
   referenceToday?: Date | string;
 }
@@ -55,12 +54,11 @@ export interface UseCalendarGridResult {
 export function useCalendarGrid({
   monthDate,
   index,
-  workoutMap,
   routineMap,
   weekStartsOn = 0,
   referenceToday
 }: UseCalendarGridOptions): UseCalendarGridResult {
-  const effectiveMap = routineMap ?? workoutMap ?? new Map<string, Routine | LegacyWorkout>();
+  const effectiveMap = routineMap ?? new Map<string, Routine>();
 
   const effectiveTodayStr = useMemo(() => {
     if (referenceToday !== undefined) {

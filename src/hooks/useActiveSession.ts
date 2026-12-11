@@ -4,12 +4,13 @@ import {
   ActiveSessionDraft,
   ExerciseDefinition,
   ExerciseSnapshot,
+  HistoricalScheduleSnapshot,
   Routine,
   RoutineSnapshot,
   SetLog,
 } from '../types/fitness';
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../lib/safeStorage';
-import { sanitizeSetLog } from '../utils/fitnessCalculations';
+import { sanitizeRoutine, sanitizeSetLog } from '../utils/fitnessCalculations';
 import { buildExerciseSnapshotFromDef, migrateActiveSessionDraft } from '../utils/fitnessMigration';
 
 export type { ActiveSessionDraft };
@@ -25,6 +26,9 @@ export interface StartActiveSessionInput {
   programId?: string | null;
   sessionSets: Record<string, SetLog[]>;
   routineSnapshot: RoutineSnapshot;
+  routineSnapshotAtStart?: Routine;
+  scheduleOccurrenceId?: string | null;
+  scheduleSnapshot?: HistoricalScheduleSnapshot | null;
   exerciseSnapshots: Record<string, ExerciseSnapshot>;
   exerciseSubstitutions?: Record<string, string>;
   startTime?: number;
@@ -35,6 +39,7 @@ export interface ActiveSessionMeta {
   programId?: string | null;
   startTime: number;
   routineSnapshot?: RoutineSnapshot;
+  routineSnapshotAtStart?: Routine;
 }
 
 function normalizeDraftBasic(raw: unknown): {
@@ -82,11 +87,33 @@ function normalizeDraftBasic(raw: unknown): {
           name: rawRoutineSnap.name.trim(),
           type: (rawRoutineSnap.type as RoutineSnapshot['type']) || 'custom',
           ...(typeof rawRoutineSnap.badge === 'string' && rawRoutineSnap.badge ? { badge: rawRoutineSnap.badge } : {}),
+          ...(typeof rawRoutineSnap.description === 'string' && rawRoutineSnap.description.trim()
+            ? { description: rawRoutineSnap.description.trim() }
+            : {}),
         }
       : {
           name: 'In-Progress Session',
           type: 'custom',
         };
+
+  const routineSnapshotAtStart =
+    obj.routineSnapshotAtStart && typeof obj.routineSnapshotAtStart === 'object' && !Array.isArray(obj.routineSnapshotAtStart)
+      ? sanitizeRoutine(obj.routineSnapshotAtStart, routineId)
+      : undefined;
+
+  const scheduleOccurrenceId =
+    typeof obj.scheduleOccurrenceId === 'string' && obj.scheduleOccurrenceId.trim()
+      ? obj.scheduleOccurrenceId.trim()
+      : obj.scheduleOccurrenceId === null
+        ? null
+        : undefined;
+
+  const scheduleSnapshot =
+    obj.scheduleSnapshot && typeof obj.scheduleSnapshot === 'object' && !Array.isArray(obj.scheduleSnapshot)
+      ? (obj.scheduleSnapshot as HistoricalScheduleSnapshot)
+      : obj.scheduleSnapshot === null
+        ? null
+        : undefined;
 
   const exerciseSnapshots: Record<string, ExerciseSnapshot> =
     obj.exerciseSnapshots && typeof obj.exerciseSnapshots === 'object' && !Array.isArray(obj.exerciseSnapshots)
@@ -118,6 +145,9 @@ function normalizeDraftBasic(raw: unknown): {
     sessionSets: normalizedSets,
     ...(exerciseSubstitutions && Object.keys(exerciseSubstitutions).length > 0 ? { exerciseSubstitutions } : {}),
     routineSnapshot,
+    ...(routineSnapshotAtStart ? { routineSnapshotAtStart } : {}),
+    ...(scheduleOccurrenceId !== undefined ? { scheduleOccurrenceId } : {}),
+    ...(scheduleSnapshot !== undefined ? { scheduleSnapshot } : {}),
     exerciseSnapshots,
     ...(completionLogId ? { completionLogId } : {}),
     ...(migrationWarning ? { migrationWarning } : {}),
@@ -396,6 +426,9 @@ export function useActiveSession() {
         ? { exerciseSubstitutions: input.exerciseSubstitutions }
         : {}),
       routineSnapshot: input.routineSnapshot,
+      ...(input.routineSnapshotAtStart ? { routineSnapshotAtStart: input.routineSnapshotAtStart } : {}),
+      ...(input.scheduleOccurrenceId !== undefined ? { scheduleOccurrenceId: input.scheduleOccurrenceId } : {}),
+      ...(input.scheduleSnapshot !== undefined ? { scheduleSnapshot: input.scheduleSnapshot } : {}),
       exerciseSnapshots: input.exerciseSnapshots,
     };
     latestSessionRef.current = session;
@@ -446,7 +479,8 @@ export function useActiveSession() {
   const substituteExerciseInSession = useCallback((
     routineExerciseId: string,
     performedExercise: ExerciseDefinition,
-    plannedExerciseDefinitionId: string
+    plannedExerciseDefinitionId: string,
+    isPermanentSwap: boolean = false
   ): ActiveSessionPersistenceResult => {
     const current = latestSessionRef.current;
     if (!current) return { success: false, error: 'No active session in progress.' };
@@ -474,8 +508,21 @@ export function useActiveSession() {
         : undefined
     );
 
+    const nextRoutineSnapshotAtStart =
+      isPermanentSwap && current.routineSnapshotAtStart
+        ? {
+            ...current.routineSnapshotAtStart,
+            exerciseAssignments: current.routineSnapshotAtStart.exerciseAssignments.map((a) =>
+              a.id === routineExerciseId
+                ? { ...a, exerciseDefinitionId: performedExercise.id }
+                : a
+            ),
+          }
+        : current.routineSnapshotAtStart;
+
     const nextSession: ActiveSessionDraft = {
       ...current,
+      ...(nextRoutineSnapshotAtStart ? { routineSnapshotAtStart: nextRoutineSnapshotAtStart } : {}),
       ...(Object.keys(nextSubstitutions).length > 0
         ? { exerciseSubstitutions: nextSubstitutions }
         : { exerciseSubstitutions: undefined }),
@@ -555,8 +602,17 @@ export function useActiveSession() {
       ...(activeSession.programId !== undefined ? { programId: activeSession.programId } : {}),
       startTime: activeSession.startTime,
       ...(activeSession.routineSnapshot ? { routineSnapshot: activeSession.routineSnapshot } : {}),
+      ...(activeSession.routineSnapshotAtStart
+        ? { routineSnapshotAtStart: activeSession.routineSnapshotAtStart }
+        : {}),
     };
-  }, [activeSession?.routineId, activeSession?.programId, activeSession?.startTime, activeSession?.routineSnapshot]);
+  }, [
+    activeSession?.routineId,
+    activeSession?.programId,
+    activeSession?.startTime,
+    activeSession?.routineSnapshot,
+    activeSession?.routineSnapshotAtStart,
+  ]);
 
   return useMemo(() => ({
     activeSession,

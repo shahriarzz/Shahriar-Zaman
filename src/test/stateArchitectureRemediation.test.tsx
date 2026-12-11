@@ -10,6 +10,7 @@ import { initialNavigationState, navigationTransition } from '../state/app/navig
 import { ConfirmProvider, useConfirm } from '../context/ConfirmContext';
 import { useFitnessBackups } from '../hooks/useFitnessBackups';
 import * as backupDb from '../utils/fitnessBackupDb';
+import { makeTestAppState, makeTestExercise, makeTestProgram, makeTestRoutine } from './testFixtures';
 
 describe('State Architecture, Reliability & UX Audit Remediation Test Suite', () => {
   let container: HTMLDivElement;
@@ -37,10 +38,11 @@ describe('State Architecture, Reliability & UX Audit Remediation Test Suite', ()
   });
 
   const mockSnapshot: FitnessDatabaseSnapshot = {
-    exerciseDefinitions: [{ id: 'def_1', name: 'Bench Press', target: 'Chest' }],
-    workouts: [{ id: 'w_1', name: 'Push A', badge: 'DAY 1 · PUSH A', type: 'push', exercises: [], isCore: true, cycleDay: 1 }],
+    exerciseDefinitions: [makeTestExercise({ id: 'def_1', name: 'Bench Press', target: 'Chest' })],
+    programs: [makeTestProgram({ id: 'prog_1', name: 'Split', routineIds: ['w_1'] })],
+    routines: [makeTestRoutine({ id: 'w_1', name: 'Push A', badge: 'DAY 1 · PUSH A', type: 'push', exerciseAssignments: [] })],
     logs: {},
-    appState: { cycleStart: '2026-11-01' }
+    appState: makeTestAppState({ cycleStart: '2026-11-01' })
   };
 
   // P0.1: False-positive local persistence success fixes
@@ -309,9 +311,10 @@ describe('State Architecture, Reliability & UX Audit Remediation Test Suite', ()
         hookResult = useFitnessBackups({
           user: null,
           exerciseDefsRef: { current: [] },
-          workoutsRef: { current: [] },
+          programsRef: { current: [] },
+          routinesRef: { current: [] },
           logsRef: { current: {} },
-          appStateRef: { current: { cycleStart: '2026-11-01' } },
+          appStateRef: { current: makeTestAppState({ cycleStart: '2026-11-01' }) },
           commitFitnessSnapshot: mockCommitSnapshot
         });
         return null;

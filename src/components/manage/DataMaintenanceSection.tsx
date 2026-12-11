@@ -1,32 +1,15 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
-import {
-  Download,
-  Upload,
-  Save,
-  History,
-  ClipboardCopy,
-  Check,
-  RotateCcw,
-  Trash2,
-  Activity,
-  AlertTriangle,
-  FileSpreadsheet,
-} from 'lucide-react';
+import { Activity } from 'lucide-react';
 import { useFitness } from '../../context/FitnessContext';
 import { useConfirm } from '../../context/ConfirmContext';
 import { SessionLog, UnitSystem } from '../../types/fitness';
-import { BackupImportPreviewResult } from '../../hooks/useFitnessBackups';
 import { isCompletedSession } from '../../utils/fitnessCalculations';
 import { haptics } from '../../utils/haptics';
 import {
   Section,
   Button,
   Banner,
-  Badge,
-  Card,
-  SegmentedControl,
-  Textarea,
   Stack,
   Grid,
   TYPOGRAPHY,
@@ -36,17 +19,14 @@ import {
   CONTROL_HEIGHT,
 } from '../ui';
 import { cn } from '../../lib/utils';
+import { BackupExportSection } from './BackupExportSection';
+import { BackupImportDrawer, BackupImportSection, PendingImportState } from './BackupImportSection';
+import { RestorePointsSection } from './RestorePointsSection';
+import { DataResetSection } from './DataResetSection';
 
 interface BannerMessage {
   type: 'success' | 'destructive' | 'warning' | 'info';
   text: string;
-}
-
-interface PendingImportState {
-  sourceLabel: string;
-  rawJson: string;
-  importUnitSystem: UnitSystem;
-  preview: BackupImportPreviewResult;
 }
 
 export const DataMaintenanceSection: React.FC = () => {
@@ -73,7 +53,7 @@ export const DataMaintenanceSection: React.FC = () => {
     isBackupsLoading,
   } = useFitness();
   const { confirm } = useConfirm();
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = Boolean(useReducedMotion());
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
@@ -502,380 +482,65 @@ export const DataMaintenanceSection: React.FC = () => {
 
         {/* 2. BACKUP & EXPORT GROUP */}
         <Grid cols={1} colsMd={2} gap="md">
-          {/* Export */}
-          <div
-            className={cn(
-              'p-4 border flex flex-col justify-between items-start gap-4',
-              SURFACE.subtle,
-              BORDER.subtle,
-              RADIUS.card
-            )}
-          >
-            <div className="space-y-1">
-              <span className={cn(TYPOGRAPHY.eyebrow, 'text-zinc-400 block')}>Export</span>
-              <h4 className={cn(TYPOGRAPHY.label, 'text-zinc-200')}>Data Archives</h4>
-              <p className={TYPOGRAPHY.bodySecondary}>
-                Export full Schema v3 database JSON backups or download completed sets as spreadsheet-ready CSV in your display units.
-              </p>
-            </div>
+          <BackupExportSection
+            loadingAction={loadingAction}
+            copied={copied}
+            onExportJson={handleExport}
+            onExportCsv={handleExportCsv}
+            onCopyJson={handleCopyClipboard}
+          />
 
-            <div className="flex flex-col sm:flex-row gap-2 w-full flex-wrap">
-              <Button
-                variant="outline"
-                size="md"
-                loading={loadingAction === 'export'}
-                icon={<Download size={13} className="text-zinc-400" />}
-                onClick={handleExport}
-                className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[40px] sm:h-10 sm:min-w-0 flex-1')}
-              >
-                {loadingAction === 'export' ? 'Exporting...' : 'Download JSON'}
-              </Button>
-
-              <Button
-                variant="outline"
-                size="md"
-                loading={loadingAction === 'csv'}
-                icon={<FileSpreadsheet size={13} className="text-zinc-400" />}
-                onClick={handleExportCsv}
-                className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[40px] sm:h-10 sm:min-w-0 flex-1')}
-              >
-                {loadingAction === 'csv' ? 'Exporting...' : 'Export CSV'}
-              </Button>
-
-              <Button
-                variant="outline"
-                size="md"
-                loading={loadingAction === 'copy'}
-                icon={copied ? <Check size={13} className="text-emerald-400" /> : <ClipboardCopy size={13} />}
-                onClick={handleCopyClipboard}
-                className={cn(
-                  CONTROL_HEIGHT.touchTarget,
-                  'sm:min-h-[40px] sm:h-10 sm:min-w-0 whitespace-nowrap shrink-0'
-                )}
-              >
-                {copied ? 'Copied!' : 'Copy JSON'}
-              </Button>
-            </div>
-          </div>
-
-          {/* Import with Unit Declaration */}
-          <div
-            className={cn(
-              'p-4 border flex flex-col justify-between items-start gap-4',
-              SURFACE.subtle,
-              BORDER.subtle,
-              RADIUS.card
-            )}
-          >
-            <div className="space-y-2 w-full">
-              <span className={cn(TYPOGRAPHY.eyebrow, 'text-zinc-400 block')}>Import</span>
-              <h4 className={cn(TYPOGRAPHY.label, 'text-zinc-200')}>Safe Backup Preview & Restore</h4>
-              <p className={TYPOGRAPHY.bodySecondary}>
-                Backups are validated before replacing state. Choose the unit system of legacy backups so weights normalize accurately.
-              </p>
-
-              <div className="pt-1 space-y-1">
-                <span className={cn(TYPOGRAPHY.micro, 'text-zinc-400 block')}>
-                  Legacy Backup Weight Units
-                </span>
-                <SegmentedControl<UnitSystem>
-                  size="sm"
-                  value={importUnitSystem}
-                  onChange={(unit) => {
-                    setImportUnitSystem(unit);
-                    if (pendingImport) {
-                      const revalidated = validateBackupImport(pendingImport.rawJson, {
-                        importUnitSystem: unit,
-                      });
-                      setPendingImport({
-                        ...pendingImport,
-                        importUnitSystem: unit,
-                        preview: revalidated,
-                      });
-                    }
-                  }}
-                  accent="zinc"
-                  options={[
-                    { value: 'metric', label: 'Metric (kg)' },
-                    { value: 'imperial', label: 'Imperial (lbs)' },
-                  ]}
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-2 w-full">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".json"
-                onChange={handleFileUpload}
-                disabled={loadingAction === 'upload'}
-                className="hidden"
-                aria-hidden="true"
-              />
-              <Button
-                variant="secondary"
-                size="md"
-                fullWidth
-                loading={loadingAction === 'upload'}
-                icon={<Upload size={14} />}
-                onClick={() => fileInputRef.current?.click()}
-                className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[40px] sm:h-10 sm:min-w-0')}
-              >
-                {loadingAction === 'upload' ? 'Validating...' : 'Upload File'}
-              </Button>
-
-              <Button
-                variant="outline"
-                size="md"
-                onClick={() => setShowPasteBox(!showPasteBox)}
-                className={cn(
-                  CONTROL_HEIGHT.touchTarget,
-                  'sm:min-h-[40px] sm:h-10 sm:min-w-0 whitespace-nowrap shrink-0'
-                )}
-              >
-                {showPasteBox ? 'Close' : 'Paste JSON'}
-              </Button>
-            </div>
-          </div>
+          <BackupImportSection
+            fileInputRef={fileInputRef}
+            loadingAction={loadingAction}
+            showPasteBox={showPasteBox}
+            importUnitSystem={importUnitSystem}
+            pendingImport={pendingImport}
+            onChangeImportUnitSystem={(unit) => {
+              setImportUnitSystem(unit);
+              if (pendingImport) {
+                const revalidated = validateBackupImport(pendingImport.rawJson, {
+                  importUnitSystem: unit,
+                });
+                setPendingImport({
+                  ...pendingImport,
+                  importUnitSystem: unit,
+                  preview: revalidated,
+                });
+              }
+            }}
+            onFileUpload={handleFileUpload}
+            onTogglePasteBox={() => setShowPasteBox((prev) => !prev)}
+          />
         </Grid>
 
-        {/* Dynamic Paste Area */}
-        <AnimatePresence>
-          {showPasteBox && (
-            <motion.div
-              initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 10 }}
-              transition={shouldReduceMotion ? { duration: 0 } : undefined}
-              className={cn('p-4 border space-y-3', SURFACE.recessed, BORDER.standard, RADIUS.card)}
-            >
-              <Textarea
-                label="Raw Backup JSON Structure"
-                value={pastedJson}
-                onChange={(e) => setPastedJson(e.target.value)}
-                placeholder='Paste your backup JSON string here... (e.g., {"schemaVersion": 3, ...})'
-                rows={4}
-              />
-              <div className="flex justify-end gap-2">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setPastedJson('')}
-                  className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[32px] sm:min-w-0')}
-                >
-                  Clear
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={!pastedJson.trim()}
-                  onClick={handlePreviewPaste}
-                  className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[32px] sm:min-w-0')}
-                >
-                  Preview Import
-                </Button>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Dry-Run Import Validation Preview Card */}
-        {pendingImport && pendingImport.preview.summary && (
-          <Card variant="featured" padding="standard" className="space-y-3" data-testid="import-preview-card">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="space-y-0.5">
-                <span className={cn(TYPOGRAPHY.eyebrow, 'text-orange-400 block')}>
-                  Import Preview · {pendingImport.sourceLabel}
-                </span>
-                <h4 className="font-bold text-white text-sm">
-                  Schema v{pendingImport.preview.summary.sourceSchemaVersion} Backup Ready ({pendingImport.importUnitSystem})
-                </h4>
-              </div>
-              <Badge
-                label={`${pendingImport.preview.summary.logsCount} Sessions`}
-                color="orange"
-                variant="subtle"
-                size="sm"
-              />
-            </div>
-
-            <div className={cn(TYPOGRAPHY.label, 'text-zinc-300 flex flex-wrap gap-3 tabular-nums')}>
-              <span>{pendingImport.preview.summary.programsCount} Programs</span>
-              <span>·</span>
-              <span>{pendingImport.preview.summary.routinesCount} Routines</span>
-              <span>·</span>
-              <span>{pendingImport.preview.summary.exerciseDefinitionsCount} Exercises</span>
-              {pendingImport.preview.summary.archivedDefinitionsCount > 0 && (
-                <>
-                  <span>·</span>
-                  <span>{pendingImport.preview.summary.archivedDefinitionsCount} Archived</span>
-                </>
-              )}
-            </div>
-
-            {pendingImport.preview.summary.warnings.length > 0 && (
-              <Banner
-                variant="warning"
-                size="compact"
-                title="Import notices"
-                description={pendingImport.preview.summary.warnings.join(' · ')}
-              />
-            )}
-
-            <div className="flex justify-end gap-2">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setPendingImport(null)}
-                className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[32px] sm:min-w-0')}
-              >
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                loading={loadingAction === 'confirm_import'}
-                onClick={handleConfirmPendingImport}
-                className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[32px] sm:min-w-0')}
-              >
-                Confirm Import
-              </Button>
-            </div>
-          </Card>
-        )}
+        <BackupImportDrawer
+          showPasteBox={showPasteBox}
+          pastedJson={pastedJson}
+          pendingImport={pendingImport}
+          loadingAction={loadingAction}
+          shouldReduceMotion={shouldReduceMotion}
+          onChangePastedJson={setPastedJson}
+          onPreviewPaste={handlePreviewPaste}
+          onCancelPendingImport={() => setPendingImport(null)}
+          onConfirmPendingImport={handleConfirmPendingImport}
+        />
 
         {/* 3. RESTORE POINTS GROUP */}
-        <div className={cn('pt-5 border-t space-y-3', BORDER.subtle)}>
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="space-y-0.5">
-              <div className="flex items-center gap-2 flex-wrap">
-                <History size={14} className="text-zinc-400 shrink-0" />
-                <h4 className={cn(TYPOGRAPHY.label, 'text-zinc-200 font-bold')}>
-                  Restore Points
-                </h4>
-                <span className={cn(TYPOGRAPHY.eyebrow, 'text-zinc-400')}>
-                  Up to 8 snapshots
-                </span>
-              </div>
-              <p className={TYPOGRAPHY.bodySecondary}>
-                GainLog caches local savepoint snapshots before modifications or imports. You can also create manual checkpoints.
-              </p>
-            </div>
-
-            <Button
-              variant="secondary"
-              size="sm"
-              loading={loadingAction === 'savepoint'}
-              icon={<Save size={13} className="text-zinc-300" />}
-              onClick={handleCreateRestorePoint}
-              className={cn(
-                CONTROL_HEIGHT.touchTarget,
-                'sm:min-h-[32px] sm:min-w-0 shrink-0 self-start sm:self-auto'
-              )}
-            >
-              {loadingAction === 'savepoint' ? 'Saving...' : 'Create Savepoint'}
-            </Button>
-          </div>
-
-          <div
-            className={cn(
-              'max-h-56 overflow-y-auto custom-scrollbar border overflow-hidden',
-              SURFACE.recessed,
-              BORDER.subtle,
-              RADIUS.button
-            )}
-          >
-            {checkpointHistory.length === 0 ? (
-              <div className={cn('p-4 text-center text-zinc-400', TYPOGRAPHY.bodySecondary)}>
-                No restore points available.
-              </div>
-            ) : (
-              <div className={cn('divide-y', BORDER.subtle)}>
-                {checkpointHistory.map((b) => {
-                  const isRestoringThis = restoringTimestamp === b.timestamp;
-                  return (
-                    <div
-                      key={b.timestamp}
-                      className="p-3 flex items-center justify-between gap-3 text-left"
-                    >
-                      <div className="space-y-0.5 min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <Badge
-                            label={b.changeType}
-                            color="zinc"
-                            variant="subtle"
-                            size="sm"
-                          />
-                          <span className={cn(TYPOGRAPHY.caption, 'text-zinc-200 font-bold break-words')}>
-                            {b.desc}
-                          </span>
-                        </div>
-                        <div className={cn(TYPOGRAPHY.micro, 'text-zinc-400 tabular-nums')}>
-                          {new Date(b.timestamp).toLocaleString(undefined, {
-                            month: 'short',
-                            day: 'numeric',
-                            hour: 'numeric',
-                            minute: '2-digit',
-                            second: '2-digit',
-                          })}
-                        </div>
-                      </div>
-
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        loading={isRestoringThis}
-                        disabled={Boolean(restoringTimestamp && !isRestoringThis)}
-                        onClick={() => handleRestoreCheckpoint(b.timestamp, b.desc)}
-                        className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[32px] sm:min-w-0 shrink-0')}
-                      >
-                        {isRestoringThis ? 'Restoring...' : 'Restore'}
-                      </Button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
+        <RestorePointsSection
+          checkpointHistory={checkpointHistory}
+          loadingAction={loadingAction}
+          restoringTimestamp={restoringTimestamp}
+          onCreateSavepoint={handleCreateRestorePoint}
+          onRestoreCheckpoint={handleRestoreCheckpoint}
+        />
 
         {/* 4. TARGETED DANGER ZONE GROUP */}
-        <div className={cn('p-4 border border-red-500/25 bg-red-500/[0.03] space-y-3', RADIUS.card)}>
-          <div className="space-y-1">
-            <h4 className={cn(TYPOGRAPHY.eyebrow, 'text-red-400 font-bold flex items-center gap-1.5')}>
-              <AlertTriangle size={12} className="text-red-400 shrink-0" />
-              Danger Zone
-            </h4>
-            <p className={TYPOGRAPHY.bodySecondary}>
-              Restore factory programs & routines (preserving history and custom exercises) or permanently delete training logs.
-            </p>
-          </div>
-
-          <div className="flex flex-col sm:flex-row gap-3">
-            <Button
-              variant="outline"
-              size="md"
-              loading={loadingAction === 'reset_programs'}
-              icon={<RotateCcw size={14} />}
-              onClick={handleResetProgramsAndRoutines}
-              className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[40px] sm:h-10 sm:min-w-0')}
-            >
-              {loadingAction === 'reset_programs' ? 'Resetting...' : 'Reset Default Programs & Routines'}
-            </Button>
-
-            <Button
-              variant="destructive"
-              size="md"
-              loading={loadingAction === 'purge_logs'}
-              icon={<Trash2 size={14} />}
-              onClick={handlePurgeLogs}
-              className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[40px] sm:h-10 sm:min-w-0')}
-            >
-              {loadingAction === 'purge_logs' ? 'Deleting...' : 'Delete Training History'}
-            </Button>
-          </div>
-        </div>
+        <DataResetSection
+          loadingAction={loadingAction}
+          onResetProgramsAndRoutines={handleResetProgramsAndRoutines}
+          onPurgeLogs={handlePurgeLogs}
+        />
       </Stack>
     </Section>
   );

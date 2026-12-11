@@ -241,7 +241,7 @@ describe('Schema v3 Migration & Import Validation (WP1 / Phase 11 §36)', () => 
     spy.mockRestore();
   });
 
-  it('validates v3 imports strictly, rejects future versions & duplicate IDs, and handles imperial import units', () => {
+  it('validates v3 imports strictly, preserves canonical metric & programs=[], and converts imperial units only on pre-v3 imports', () => {
     expect(validateAndSanitizeFitnessData({ schemaVersion: CURRENT_SCHEMA_VERSION + 1 }).success).toBe(false);
 
     const dupIdsRes = validateAndSanitizeFitnessData({
@@ -258,24 +258,12 @@ describe('Schema v3 Migration & Import Validation (WP1 / Phase 11 §36)', () => 
     expect(dupIdsRes.success).toBe(false);
     expect(dupIdsRes.message).toContain('duplicate exercise definition ID');
 
-    const imperialImport = validateAndSanitizeFitnessData(
+    // Canonical v3 backups store kg canonically and MUST NOT double-convert even if importUnitSystem: 'imperial' is passed
+    const v3CanonicalImport = validateAndSanitizeFitnessData(
       {
         schemaVersion: 3,
         exerciseDefinitions: [INITIAL_EXERCISE_DEFINITIONS[0]],
-        programs: [
-          {
-            id: 'p1',
-            name: 'Imperial Split',
-            routineIds: ['r1'],
-            schedule: {
-              mode: 'rotation',
-              anchorDate: '2026-04-01',
-              cycleLength: 1,
-              slots: [{ position: 1, kind: 'routine', routineId: 'r1' }],
-            },
-            status: 'active',
-          },
-        ],
+        programs: [],
         routines: [
           {
             id: 'r1',
@@ -295,22 +283,62 @@ describe('Schema v3 Migration & Import Validation (WP1 / Phase 11 §36)', () => 
             complete: true,
             durationMinutes: 30,
             sets: {
-              r1__ex_0: [{ id: 's1', weight: '225', reps: '5', done: true }],
+              r1__ex_0: [{ id: 's1', weight: '100', reps: '5', done: true }],
             },
           },
         },
         appState: {
-          activeProgramId: 'p1',
+          activeProgramId: null,
           preferences: { unitSystem: 'imperial', defaultRestSeconds: 90, weightIncrementKg: 2.5 },
+          weightLog: { '2026-04-01': 80 },
+        },
+      },
+      { importUnitSystem: 'imperial' }
+    );
+
+    expect(v3CanonicalImport.success).toBe(true);
+    expect(v3CanonicalImport.data!.programs).toEqual([]);
+    expect(Number(v3CanonicalImport.data!.logs['l1'].sets['r1__ex_0'][0].weight)).toBe(100);
+    expect(v3CanonicalImport.data!.appState.weightLog!['2026-04-01']).toBe(80);
+
+    // Pre-v3 legacy backup WITH importUnitSystem: 'imperial' converts lbs -> canonical kg
+    const legacyImperialImport = validateAndSanitizeFitnessData(
+      {
+        schemaVersion: 2,
+        exerciseDefinitions: [INITIAL_EXERCISE_DEFINITIONS[0]],
+        workouts: [
+          {
+            id: 'w1',
+            name: 'Bench Day',
+            type: 'push',
+            cycleDay: 1,
+            isCore: true,
+            exercises: [{ exerciseDefinitionId: 'e1', sets: 3, reps: '5', rest: '90s' }],
+          },
+        ],
+        logs: {
+          l1: {
+            id: 'l1',
+            workoutId: 'w1',
+            date: '2026-04-01',
+            complete: true,
+            durationMinutes: 30,
+            sets: {
+              e1: [{ id: 's1', weight: '225', reps: '5', done: true }],
+            },
+          },
+        },
+        appState: {
+          cycleStart: '2026-04-01',
           weightLog: { '2026-04-01': 180 },
         },
       },
       { importUnitSystem: 'imperial' }
     );
 
-    expect(imperialImport.success).toBe(true);
-    const importedSetWeight = Number(imperialImport.data!.logs['l1'].sets['r1__ex_0'][0].weight);
+    expect(legacyImperialImport.success).toBe(true);
+    const importedSetWeight = Number(legacyImperialImport.data!.logs['l1'].sets['w1__ex_0'][0].weight);
     expect(importedSetWeight).toBeCloseTo(102.0583, 2);
-    expect(imperialImport.data!.appState.weightLog!['2026-04-01']).toBeCloseTo(81.65, 1);
+    expect(legacyImperialImport.data!.appState.weightLog!['2026-04-01']).toBeCloseTo(81.65, 1);
   });
 });
