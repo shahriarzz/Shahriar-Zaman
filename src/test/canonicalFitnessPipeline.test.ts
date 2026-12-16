@@ -32,8 +32,9 @@ import {
   resolveExercise,
   resolveWorkoutExercise
 } from '../utils/exerciseResolver';
-import { SessionLog, ExerciseDefinition, Workout } from '../types/fitness';
+import { SessionLog, ExerciseDefinition, Routine } from '../types/fitness';
 import { canonicalizeWorkoutExercise } from '../utils/fitnessMigration';
+import { makeTestExercise, makeTestRoutine, makeTestSessionLog } from './testFixtures';
 
 describe('Canonical Fitness Calculation & Index Pipeline', () => {
 
@@ -67,9 +68,9 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
     });
 
     it('calculates session volume ignoring incomplete sets', () => {
-      const log: SessionLog = {
+      const log: SessionLog = makeTestSessionLog({
         id: 'l1',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-08-10',
         complete: true,
         durationMinutes: 40,
@@ -80,7 +81,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
             { id: 's3', weight: '120', reps: '5', done: true }   // 600 kg
           ]
         }
-      };
+      });
 
       const sessionVolume = calculateSetsVolume(Object.values(log.sets).flat());
       expect(sessionVolume).toBe(1600);
@@ -88,22 +89,22 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
 
     it('calculates total volume lifted across multiple sessions in canonical index', () => {
       const logs: Record<string, SessionLog> = {
-        'l1': {
+        'l1': makeTestSessionLog({
           id: 'l1',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-10',
           complete: true,
           durationMinutes: 40,
           sets: { 'ex1': [{ id: 's1', weight: '100', reps: '10', done: true }] } // 1000
-        },
-        'l2': {
+        }),
+        'l2': makeTestSessionLog({
           id: 'l2',
-          workoutId: 'w2',
+          routineId: 'w2',
           date: '2026-08-11',
           complete: true,
           durationMinutes: 45,
           sets: { 'ex2': [{ id: 's2', weight: '200', reps: '5', done: true }] }  // 1000
-        }
+        })
       };
 
       const index = buildFitnessIndex(logs);
@@ -147,16 +148,16 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
   // -------------------------------------------------------------
   describe('3. Canonical FitnessIndex & Exercise Indexing', () => {
     const defs: ExerciseDefinition[] = [
-      { id: 'bench', name: 'Barbell Bench Press', target: 'Chest' },
-      { id: 'squat', name: 'Barbell Squat', target: 'Quads' },
-      { id: 'pullup', name: 'Pull Up', target: 'Lats' }
+      makeTestExercise({ id: 'bench', name: 'Barbell Bench Press', target: 'Chest', primaryMuscles: ['chest'] }),
+      makeTestExercise({ id: 'squat', name: 'Barbell Squat', target: 'Quads', primaryMuscles: ['quads'] }),
+      makeTestExercise({ id: 'pullup', name: 'Pull Up', target: 'Lats', primaryMuscles: ['lats'] })
     ];
     const defsMap = createExerciseDefinitionMap(defs);
 
     const logs: Record<string, SessionLog> = {
-      'l1': {
+      'l1': makeTestSessionLog({
         id: 'l1',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-08-01',
         complete: true,
         durationMinutes: 40,
@@ -166,10 +167,10 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
             { id: 's2', weight: '100', reps: '5', done: true } // e1RM: 116.7
           ]
         }
-      },
-      'l2': {
+      }),
+      'l2': makeTestSessionLog({
         id: 'l2',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-08-08',
         complete: true,
         durationMinutes: 45,
@@ -179,7 +180,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
             { id: 's4', weight: '110', reps: '1', done: true }  // max weight: 110, e1RM: 110
           ]
         }
-      }
+      })
     };
 
     it('builds canonical FitnessIndex with memoized exercise metrics', () => {
@@ -215,16 +216,16 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
   // -------------------------------------------------------------
   describe('4. Canonical Selectors & Derived Metrics', () => {
     const defs: ExerciseDefinition[] = [
-      { id: 'd1', name: 'Barbell Bench Press', target: 'Chest' },
-      { id: 'd2', name: 'Barbell Squat', target: 'Quads' },
-      { id: 'd3', name: 'Pull-Up', target: 'Lats' }
+      makeTestExercise({ id: 'd1', name: 'Barbell Bench Press', target: 'Chest', primaryMuscles: ['chest'] }),
+      makeTestExercise({ id: 'd2', name: 'Barbell Squat', target: 'Quads', primaryMuscles: ['quads'] }),
+      makeTestExercise({ id: 'd3', name: 'Pull-Up', target: 'Lats', primaryMuscles: ['lats'] })
     ];
     const defsMap = createExerciseDefinitionMap(defs);
 
     const logs: Record<string, SessionLog> = {
-      'l1': {
+      'l1': makeTestSessionLog({
         id: 'l1',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-08-01',
         complete: true,
         durationMinutes: 45,
@@ -232,10 +233,10 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
           'd1': [{ id: 's1', weight: '100', reps: '10', done: true }], // 1000 kg, e1RM 133.3
           'd2': [{ id: 's2', weight: '140', reps: '5', done: true }]   // 700 kg, e1RM 163.3
         }
-      },
-      'l2': {
+      }),
+      'l2': makeTestSessionLog({
         id: 'l2',
-        workoutId: 'w2',
+        routineId: 'w2',
         date: '2026-08-03',
         complete: true,
         durationMinutes: 50,
@@ -243,7 +244,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
           'd3': [{ id: 's3', weight: '0', reps: '12', done: true }],  // 0 kg (bodyweight)
           'd1': [{ id: 's4', weight: '105', reps: '8', done: true }]  // 840 kg, e1RM 133.0
         }
-      }
+      })
     };
 
     const index = buildFitnessIndex(logs, defsMap);
@@ -325,12 +326,12 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
   // -------------------------------------------------------------
   describe('5. Bodyweight & Zero-Weight Support', () => {
     it('indexes bodyweight exercises with weight 0 and tracks completed sets', () => {
-      const defs = [{ id: 'd_pullup', name: 'Pull Up', target: 'Lats' }];
+      const defs = [makeTestExercise({ id: 'd_pullup', name: 'Pull Up', target: 'Lats', primaryMuscles: ['lats'] })];
       const defsMap = createExerciseDefinitionMap(defs);
       const logs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'l_bw',
-          workoutId: 'w_pull',
+          routineId: 'w_pull',
           date: '2026-08-10',
           complete: true,
           durationMinutes: 30,
@@ -340,7 +341,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
               { id: 's2', weight: '', reps: '12', done: true }
             ]
           }
-        }
+        })
       ];
 
       const index = buildFitnessIndex(logs, defsMap);
@@ -371,9 +372,9 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
     it('indexes logs with orphaned exercise IDs without crashing or generating fake exercises', () => {
       const defsMap = createExerciseDefinitionMap([]);
       const logs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'l_orphan',
-          workoutId: 'w_custom',
+          routineId: 'w_custom',
           date: '2026-08-12',
           complete: true,
           durationMinutes: 35,
@@ -382,7 +383,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
               { id: 's1', weight: '80', reps: '10', done: true }
             ]
           }
-        }
+        })
       ];
 
       const index = buildFitnessIndex(logs, defsMap);
@@ -399,41 +400,39 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
   // -------------------------------------------------------------
   describe('7. Time-Range Analytics Selector', () => {
     const defs: ExerciseDefinition[] = [
-      { id: 'bench', name: 'Barbell Bench Press', target: 'Chest' },
-      { id: 'squat', name: 'Barbell Squat', target: 'Quads' }
+      makeTestExercise({ id: 'bench', name: 'Barbell Bench Press', target: 'Chest', primaryMuscles: ['chest'] }),
+      makeTestExercise({ id: 'squat', name: 'Barbell Squat', target: 'Quads', primaryMuscles: ['quads'] })
     ];
     const defsMap = createExerciseDefinitionMap(defs);
-    const workouts: Workout[] = [
-      { id: 'w1', name: 'Push', badge: 'Push', type: 'push', isCore: true, cycleDay: 1, exercises: [] },
-      { id: 'w2', name: 'Legs', badge: 'Legs', type: 'lower', isCore: true, cycleDay: 2, exercises: [] }
+    const routines: Routine[] = [
+      makeTestRoutine({ id: 'w1', name: 'Push', badge: 'Push', type: 'push', exerciseAssignments: [] }),
+      makeTestRoutine({ id: 'w2', name: 'Legs', badge: 'Legs', type: 'lower', exerciseAssignments: [] })
     ];
 
     const logs: SessionLog[] = [
-      {
+      makeTestSessionLog({
         id: 'l_old',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2025-01-01',
         complete: true,
         durationMinutes: 50,
         sets: { 'bench': [{ id: 's1', weight: '100', reps: '10', done: true }] }
-      },
-      {
+      }),
+      makeTestSessionLog({
         id: 'l_recent',
-        workoutId: 'w2',
+        routineId: 'w2',
         date: '2026-08-12',
         complete: true,
         durationMinutes: 45,
         sets: { 'squat': [{ id: 's2', weight: '140', reps: '5', done: true }] }
-      }
+      })
     ];
 
-    const workoutMap = new Map<string, Workout>();
-    const coreWorkoutByCycleDayMap = new Map<number, Workout>();
-    workouts.forEach(w => {
-      workoutMap.set(w.id, w);
-      if (w.isCore && typeof w.cycleDay === 'number') {
-        coreWorkoutByCycleDayMap.set(w.cycleDay, w);
-      }
+    const routineMap = new Map<string, Routine>();
+    const coreRoutineByCycleDayMap = new Map<number, Routine>();
+    routines.forEach((r, idx) => {
+      routineMap.set(r.id, r);
+      coreRoutineByCycleDayMap.set(idx + 1, r);
     });
 
     const index = buildFitnessIndex(logs, defsMap);
@@ -442,8 +441,8 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
       // 7d window should only include the recent log (Aug 2026)
       const analytics7d = selectTimeRangeAnalytics(
         index,
-        workoutMap,
-        coreWorkoutByCycleDayMap,
+        routineMap,
+        coreRoutineByCycleDayMap,
         '7d',
         '2026-08-01',
         'squat',
@@ -458,8 +457,8 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
       // 'all' window includes both
       const analyticsAll = selectTimeRangeAnalytics(
         index,
-        workoutMap,
-        coreWorkoutByCycleDayMap,
+        routineMap,
+        coreRoutineByCycleDayMap,
         'all',
         '2026-08-01',
         'bench',
@@ -472,9 +471,9 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
 
     it('ensures analytics operates over existing FitnessIndex without mutating or rebuilding it', () => {
       const initialIndexReference = index;
-      const analyticsA = selectTimeRangeAnalytics(index, workoutMap, coreWorkoutByCycleDayMap, '7d', '2026-08-01', 'squat', '2026-08-14');
-      const analyticsB = selectTimeRangeAnalytics(index, workoutMap, coreWorkoutByCycleDayMap, '30d', '2026-08-01', 'squat', '2026-08-14');
-      const analyticsC = selectTimeRangeAnalytics(index, workoutMap, coreWorkoutByCycleDayMap, 'all', '2026-08-01', 'bench', '2026-08-14');
+      const analyticsA = selectTimeRangeAnalytics(index, routineMap, coreRoutineByCycleDayMap, '7d', '2026-08-01', 'squat', '2026-08-14');
+      const analyticsB = selectTimeRangeAnalytics(index, routineMap, coreRoutineByCycleDayMap, '30d', '2026-08-01', 'squat', '2026-08-14');
+      const analyticsC = selectTimeRangeAnalytics(index, routineMap, coreRoutineByCycleDayMap, 'all', '2026-08-01', 'bench', '2026-08-14');
 
       // The canonical index reference remains identical and unmutated
       expect(index).toBe(initialIndexReference);
@@ -492,9 +491,9 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
   describe('8. Streaks & Cycle Calculations', () => {
     it('calculates current consecutive day streak correctly via canonical index', () => {
       const logs: SessionLog[] = [
-        { id: 'l1', workoutId: 'w1', date: '2026-08-13', complete: true, durationMinutes: 30, sets: {} },
-        { id: 'l2', workoutId: 'w2', date: '2026-08-12', complete: true, durationMinutes: 30, sets: {} },
-        { id: 'l3', workoutId: 'w3', date: '2026-08-11', complete: true, durationMinutes: 30, sets: {} }
+        makeTestSessionLog({ id: 'l1', routineId: 'w1', date: '2026-08-13', complete: true, durationMinutes: 30, sets: {} }),
+        makeTestSessionLog({ id: 'l2', routineId: 'w2', date: '2026-08-12', complete: true, durationMinutes: 30, sets: {} }),
+        makeTestSessionLog({ id: 'l3', routineId: 'w3', date: '2026-08-11', complete: true, durationMinutes: 30, sets: {} })
       ];
 
       const index = buildFitnessIndex(logs);
@@ -504,12 +503,12 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
 
     it('calculates longest historical streak across broken periods via canonical index', () => {
       const logs: SessionLog[] = [
-        { id: 'l1', workoutId: 'w1', date: '2026-01-01', complete: true, durationMinutes: 30, sets: {} },
-        { id: 'l2', workoutId: 'w1', date: '2026-01-02', complete: true, durationMinutes: 30, sets: {} },
-        { id: 'l3', workoutId: 'w1', date: '2026-01-03', complete: true, durationMinutes: 30, sets: {} },
-        { id: 'l4', workoutId: 'w1', date: '2026-01-04', complete: true, durationMinutes: 30, sets: {} },
-        { id: 'l5', workoutId: 'w1', date: '2026-02-01', complete: true, durationMinutes: 30, sets: {} },
-        { id: 'l6', workoutId: 'w1', date: '2026-02-02', complete: true, durationMinutes: 30, sets: {} }
+        makeTestSessionLog({ id: 'l1', routineId: 'w1', date: '2026-01-01', complete: true, durationMinutes: 30, sets: {} }),
+        makeTestSessionLog({ id: 'l2', routineId: 'w1', date: '2026-01-02', complete: true, durationMinutes: 30, sets: {} }),
+        makeTestSessionLog({ id: 'l3', routineId: 'w1', date: '2026-01-03', complete: true, durationMinutes: 30, sets: {} }),
+        makeTestSessionLog({ id: 'l4', routineId: 'w1', date: '2026-01-04', complete: true, durationMinutes: 30, sets: {} }),
+        makeTestSessionLog({ id: 'l5', routineId: 'w1', date: '2026-02-01', complete: true, durationMinutes: 30, sets: {} }),
+        makeTestSessionLog({ id: 'l6', routineId: 'w1', date: '2026-02-02', complete: true, durationMinutes: 30, sets: {} })
       ];
 
       const index = buildFitnessIndex(logs);
@@ -536,7 +535,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
     it('guarantees deterministic set IDs without random generation: normalize(raw) -> normalize(result) preserves identical IDs', () => {
       const rawWithoutIds = {
         id: 'sess-deterministic-1',
-        workoutId: 'w-1',
+        routineId: 'w-1',
         date: '2026-08-13',
         durationMinutes: 45,
         sets: {
@@ -569,7 +568,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
     it('sanitizes session logs ensuring positive duration and non-null sets map', () => {
       const raw = {
         id: 'sess-1',
-        workoutId: 'w-1',
+        routineId: 'w-1',
         date: '2026-08-13',
         durationMinutes: -15 as any,
         sets: {
@@ -588,12 +587,12 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
   describe('10. Canonical Load PR Rule Invariants & Evaluation', () => {
     it('computes expected PR from historical sets: 50x8, 50x10, 45x15 -> PR is 50x10', () => {
       const defMap = createExerciseDefinitionMap([
-        { id: 'ex_bench', name: 'Bench Press', target: 'Chest', equipment: 'Barbell' }
+        makeTestExercise({ id: 'ex_bench', name: 'Bench Press', target: 'Chest', primaryMuscles: ['chest'], equipment: ['barbell'] })
       ]);
       const logs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'log1',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-01',
           complete: true,
           durationMinutes: 45,
@@ -604,7 +603,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
               { id: 's3', weight: '45', reps: '15', done: true }
             ]
           }
-        }
+        })
       ];
 
       const index = buildFitnessIndex(logs, defMap);
@@ -628,12 +627,12 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
 
     it('resolves heaviest PR among equal weights to the set with maximum reps: 60x5 and 60x8 -> 60x8', () => {
       const defMap = createExerciseDefinitionMap([
-        { id: 'ex_squat', name: 'Squat', target: 'Quads', equipment: 'Barbell' }
+        makeTestExercise({ id: 'ex_squat', name: 'Squat', target: 'Quads', primaryMuscles: ['quads'], equipment: ['barbell'] })
       ]);
       const logs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'log1',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-01',
           complete: true,
           durationMinutes: 50,
@@ -643,7 +642,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
               { id: 's2', weight: '60', reps: '8', done: true }
             ]
           }
-        }
+        })
       ];
 
       const index = buildFitnessIndex(logs, defMap);
@@ -655,12 +654,12 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
 
     it('proves Weight PR and Best e1RM cannot overwrite each other (50x5 vs 52.5x1 regression)', () => {
       const defMap = createExerciseDefinitionMap([
-        { id: 'ex_press', name: 'Overhead Press', target: 'Shoulders', equipment: 'Barbell' }
+        makeTestExercise({ id: 'ex_press', name: 'Overhead Press', target: 'Shoulders', primaryMuscles: ['front_delts'], equipment: ['barbell'] })
       ]);
       const logs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'log1',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-01',
           complete: true,
           durationMinutes: 40,
@@ -669,10 +668,10 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
               { id: 's1', weight: '50', reps: '5', done: true } // e1RM = 50 * (1 + 5/30) = 58.3
             ]
           }
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'log2',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-05',
           complete: true,
           durationMinutes: 40,
@@ -681,7 +680,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
               { id: 's2', weight: '52.5', reps: '1', done: true } // e1RM = 52.5 * (1 + 1/30) = 54.3 (or 52.5 for 1 rep = 52.5)
             ]
           }
-        }
+        })
       ];
 
       const index = buildFitnessIndex(logs, defMap);
@@ -708,17 +707,17 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
     });
 
     it('calculates cycle day correctly using canonical selectNextCycleDay and selectCycleDayForDate', () => {
-      const workouts: Workout[] = [
-        { id: 'w1', name: 'Push', badge: 'Push', type: 'push', isCore: true, cycleDay: 1, exercises: [] },
-        { id: 'w2', name: 'Pull', badge: 'Pull', type: 'pull', isCore: true, cycleDay: 2, exercises: [] },
-        { id: 'w3', name: 'Legs', badge: 'Legs', type: 'lower', isCore: true, cycleDay: 3, exercises: [] },
-        { id: 'w4', name: 'Rest', badge: 'Rest', type: 'rest', isCore: true, cycleDay: 4, exercises: [] }
+      const routines: Routine[] = [
+        makeTestRoutine({ id: 'w1', name: 'Push', badge: 'Push', type: 'push', exerciseAssignments: [] }),
+        makeTestRoutine({ id: 'w2', name: 'Pull', badge: 'Pull', type: 'pull', exerciseAssignments: [] }),
+        makeTestRoutine({ id: 'w3', name: 'Legs', badge: 'Legs', type: 'lower', exerciseAssignments: [] }),
+        makeTestRoutine({ id: 'w4', name: 'Rest', badge: 'Rest', type: 'rest', exerciseAssignments: [] })
       ];
-      const workoutMap = new Map<string, Workout>();
-      workouts.forEach(w => workoutMap.set(w.id, w));
+      const routineMap = new Map<string, Routine>();
+      routines.forEach(w => routineMap.set(w.id, w));
 
       const logs: SessionLog[] = [
-        { id: 'l1', workoutId: 'w1', date: '2026-08-10', complete: true, durationMinutes: 45, sets: {} }
+        makeTestSessionLog({ id: 'l1', routineId: 'w1', date: '2026-08-10', complete: true, durationMinutes: 45, sets: {} })
       ];
       buildFitnessIndex(logs);
 
@@ -742,39 +741,39 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
   describe('11. Regression Tests for History Direction & Metric Consistency', () => {
     it('proves latest session is newest session and not oldest session', () => {
       const defMap = createExerciseDefinitionMap([
-        { id: 'ex_curl', name: 'Bicep Curl', target: 'Biceps', equipment: 'Dumbbell' }
+        makeTestExercise({ id: 'ex_curl', name: 'Bicep Curl', target: 'Biceps', primaryMuscles: ['biceps'], equipment: ['dumbbell'] })
       ]);
       const logs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'log_oldest',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-01',
           complete: true,
           durationMinutes: 40,
           sets: {
             ex_curl: [{ id: 's1', weight: '12', reps: '10', done: true }]
           }
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'log_middle',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-05',
           complete: true,
           durationMinutes: 40,
           sets: {
             ex_curl: [{ id: 's2', weight: '14', reps: '10', done: true }]
           }
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'log_newest',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-10',
           complete: true,
           durationMinutes: 40,
           sets: {
             ex_curl: [{ id: 's3', weight: '16', reps: '8', done: true }]
           }
-        }
+        })
       ];
 
       const index = buildFitnessIndex(logs, defMap);
@@ -813,9 +812,9 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
       // Incomplete session: 4 planned, 2 done
       // Combined date: plannedSetsByDate = 7, completedSetsByDate = 3 (only completed sessions count)
       const logs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'log_completed',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-12',
           complete: true,
           durationMinutes: 45,
@@ -826,10 +825,10 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
               { id: 's3', weight: '100', reps: '10', done: true }
             ]
           }
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'log_incomplete',
-          workoutId: 'w2',
+          routineId: 'w2',
           date: '2026-08-12',
           complete: false,
           durationMinutes: 20,
@@ -841,7 +840,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
               { id: 's7', weight: '80', reps: '8', done: false }
             ]
           }
-        }
+        })
       ];
 
       const index = buildFitnessIndex(logs);
@@ -851,26 +850,26 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
 
     it('volumeByDate obeys the completed-session invariant (1,000kg completed vs 10,000kg incomplete)', () => {
       const logs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'log_completed',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-15',
           complete: true,
           durationMinutes: 50,
           sets: {
             ex1: [{ id: 's1', weight: '100', reps: '10', done: true }] // 1,000 kg
           }
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'log_incomplete',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-16',
           complete: false,
           durationMinutes: 30,
           sets: {
             ex1: [{ id: 's2', weight: '1000', reps: '10', done: true }] // 10,000 kg unfinalized
           }
-        }
+        })
       ];
 
       const index = buildFitnessIndex(logs);
@@ -892,26 +891,26 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
 
     it('independently resolves WeightPRRecord vs E1RMPRRecord (100x5 e1RM 116.7 vs 110x1 e1RM 110)', () => {
       const logs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'log_rep_pr',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-01',
           complete: true,
           durationMinutes: 45,
           sets: {
             ex_bench: [{ id: 's1', weight: '100', reps: '5', done: true }] // 100x5 -> e1RM 116.7
           }
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'log_weight_pr',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-10',
           complete: true,
           durationMinutes: 45,
           sets: {
             ex_bench: [{ id: 's2', weight: '110', reps: '1', done: true }] // 110x1 -> e1RM 110
           }
-        }
+        })
       ];
 
       const index = buildFitnessIndex(logs);
@@ -938,16 +937,16 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
 
     it('assigns Uncategorized to orphan/unknown exercises and does not contaminate other muscle groups', () => {
       const logs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'log_orphan',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-20',
           complete: true,
           durationMinutes: 40,
           sets: {
             unknown_mystery_ex: [{ id: 's1', weight: '50', reps: '10', done: true }] // 500 kg
           }
-        }
+        })
       ];
 
       const index = buildFitnessIndex(logs);
@@ -965,9 +964,9 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
     // -------------------------------------------------------------
     it('P1: enforces WeightPRRecord and E1RMPRRecord canonical models, sorting weightPRs by weight rather than maxEpley', () => {
       const logs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'log_squat_heavy',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-01',
           complete: true,
           durationMinutes: 50,
@@ -977,10 +976,10 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
             // Bench: 100kg x 5 -> e1RM 116.7
             ex_bench: [{ id: 's2', weight: '100', reps: '5', done: true }]
           }
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'log_squat_reps',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-05',
           complete: true,
           durationMinutes: 50,
@@ -990,7 +989,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
             // Bench: 110kg x 1 -> e1RM 110 (higher weight, but lower e1RM than 116.7)
             ex_bench: [{ id: 's4', weight: '110', reps: '1', done: true }]
           }
-        }
+        })
       ];
 
       const index = buildFitnessIndex(logs);
@@ -1032,7 +1031,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
     // -------------------------------------------------------------
     it('P2: freshly created and resolved runtime workout objects only contain exerciseDefinitionId and not exerciseId', () => {
       const defs: ExerciseDefinition[] = [
-        { id: 'def_incline', name: 'Incline Bench Press', target: 'Upper Chest' }
+        makeTestExercise({ id: 'def_incline', name: 'Incline Bench Press', target: 'Upper Chest', primaryMuscles: ['chest'] })
       ];
 
       // Newly constructed workout exercise
@@ -1062,36 +1061,36 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
     // -------------------------------------------------------------
     it('P4: enforces newest-first history ordering: sessions[0] === latestSession and getHistoryForExercise()[0] === getLatestForExercise()', () => {
       const logs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'log_aug_01',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-01',
           complete: true,
           durationMinutes: 40,
           sets: {
             def_bench: [{ id: 's1', weight: '80', reps: '10', done: true }]
           }
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'log_aug_10',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-10',
           complete: true,
           durationMinutes: 45,
           sets: {
             def_bench: [{ id: 's2', weight: '85', reps: '10', done: true }]
           }
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'log_aug_20',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-20',
           complete: true,
           durationMinutes: 50,
           sets: {
             def_bench: [{ id: 's3', weight: '90', reps: '10', done: true }]
           }
-        }
+        })
       ];
 
       const index = buildFitnessIndex(logs);
@@ -1119,9 +1118,9 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
     // -------------------------------------------------------------
     it('P5: plannedSetsByDate intentionally preserves programmed sets from incomplete sessions, while completedSetsByDate includes only completed sessions', () => {
       const logs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'log_completed',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-15',
           complete: true,
           durationMinutes: 45,
@@ -1132,10 +1131,10 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
               { id: 's3', weight: '100', reps: '10', done: false }
             ]
           }
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'log_incomplete_planned',
-          workoutId: 'w2',
+          routineId: 'w2',
           date: '2026-08-15',
           complete: false,
           durationMinutes: 0,
@@ -1146,7 +1145,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
               { id: 's6', weight: '120', reps: '8', done: false }
             ]
           }
-        }
+        })
       ];
 
       const index = buildFitnessIndex(logs);
@@ -1162,28 +1161,28 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
     // -------------------------------------------------------------
     it('P6: Analytics-Safe Index fixture: incomplete session contributes zero to all analytics metrics while remaining intact in raw history', () => {
       const defs: ExerciseDefinition[] = [
-        { id: 'def_bench', name: 'Barbell Bench Press', target: 'Chest' },
-        { id: 'def_squat', name: 'Barbell Back Squat', target: 'Legs' }
+        makeTestExercise({ id: 'def_bench', name: 'Barbell Bench Press', target: 'Chest', primaryMuscles: ['chest'] }),
+        makeTestExercise({ id: 'def_squat', name: 'Barbell Back Squat', target: 'Legs', primaryMuscles: ['quads'] })
       ];
 
       const defsMap = createExerciseDefinitionMap(defs);
 
       // Session A: Completed session (100kg x 10 done)
-      const sessionCompleted: SessionLog = {
+      const sessionCompleted: SessionLog = makeTestSessionLog({
         id: 'session_completed_1',
-        workoutId: 'w_push',
+        routineId: 'w_push',
         date: '2026-08-10',
         complete: true,
         durationMinutes: 45,
         sets: {
           def_bench: [{ id: 's1', weight: '100', reps: '10', done: true }] // 1,000kg vol, e1RM 133.3
         }
-      };
+      });
 
       // Session B: Incomplete session (1000kg x 10 done, plus 2x 500kg x 10 squats done)
-      const sessionIncomplete: SessionLog = {
+      const sessionIncomplete: SessionLog = makeTestSessionLog({
         id: 'session_incomplete_2',
-        workoutId: 'w_heavy',
+        routineId: 'w_heavy',
         date: '2026-08-11',
         complete: false,
         durationMinutes: 120,
@@ -1194,7 +1193,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
             { id: 's4', weight: '500', reps: '10', done: true }  // 5,000kg vol
           ]
         }
-      };
+      });
 
       const index = buildFitnessIndex([sessionCompleted, sessionIncomplete], defsMap);
 
@@ -1271,9 +1270,9 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
       // Set 1: 100 kg x 5 -> e1RM = 100 * (1 + 5/30) = 116.67
       // Set 2: 110 kg x 1 -> e1RM = 110 * (1 + 1/30) = 113.67
       // Set 3 (undone): 150 kg x 10 -> done: false, must be ignored completely
-      const logCompleted: SessionLog = {
+      const logCompleted: SessionLog = makeTestSessionLog({
         id: 'log_bench_comparison',
-        workoutId: 'w_push',
+        routineId: 'w_push',
         date: '2026-08-20',
         complete: true,
         durationMinutes: 40,
@@ -1287,12 +1286,12 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
             { id: 's4', weight: '140', reps: '5', done: true }
           ]
         }
-      };
+      });
 
       // Incomplete session with higher weight (must NOT generate PRs)
-      const logIncomplete: SessionLog = {
+      const logIncomplete: SessionLog = makeTestSessionLog({
         id: 'log_incomplete_high_weight',
-        workoutId: 'w_push',
+        routineId: 'w_push',
         date: '2026-08-21',
         complete: false,
         durationMinutes: 30,
@@ -1301,7 +1300,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
             { id: 's5', weight: '200', reps: '5', done: true }
           ]
         }
-      };
+      });
 
       const index = buildFitnessIndex([logCompleted, logIncomplete]);
 
@@ -1350,16 +1349,16 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
       expect((canonicalExercise as any).exerciseId).toBeUndefined();
 
       // Build index and check PRs & Frequency canonical models
-      const log: SessionLog = {
+      const log: SessionLog = makeTestSessionLog({
         id: 'log_ohp',
-        workoutId: 'w_shoulders',
+        routineId: 'w_shoulders',
         date: '2026-08-25',
         complete: true,
         durationMinutes: 40,
         sets: {
           legacy_overhead_press: [{ id: 's1', weight: '60', reps: '8', done: true }]
         }
-      };
+      });
 
       const index = buildFitnessIndex([log]);
       const weightPR = selectExerciseWeightPR(index, 'legacy_overhead_press');
@@ -1379,9 +1378,9 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
     // P1: INCOMPLETE-SESSION REGRESSION (INSTRUCTION 24)
     // -------------------------------------------------------------
     it('P1 (Instruction 24): completed session (3 sets) vs incomplete session (4 programmed, 2 done) set accounting and analytics isolation', () => {
-      const logCompleted: SessionLog = {
+      const logCompleted: SessionLog = makeTestSessionLog({
         id: 'session_completed_3_sets',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-08-28',
         complete: true,
         durationMinutes: 45,
@@ -1392,11 +1391,11 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
             { id: 'c3', weight: '90', reps: '10', done: true }
           ]
         }
-      };
+      });
 
-      const logIncomplete: SessionLog = {
+      const logIncomplete: SessionLog = makeTestSessionLog({
         id: 'session_incomplete_4_sets',
-        workoutId: 'w2',
+        routineId: 'w2',
         date: '2026-08-28',
         complete: false,
         durationMinutes: 20,
@@ -1408,7 +1407,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
             { id: 'i4', weight: '120', reps: '8', done: false }
           ]
         }
-      };
+      });
 
       const index = buildFitnessIndex([logCompleted, logIncomplete]);
 
@@ -1435,36 +1434,36 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
     // -------------------------------------------------------------
     it('P1 (Instruction 28): three-session fixture preserves newest-first ordering (history[0]=new, history[1]=middle, history[2]=old, latest=new)', () => {
       const logs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'log_old',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-06-01',
           complete: true,
           durationMinutes: 40,
           sets: {
             def_deadlift: [{ id: 's_old', weight: '140', reps: '5', done: true }]
           }
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'log_middle',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-07-15',
           complete: true,
           durationMinutes: 45,
           sets: {
             def_deadlift: [{ id: 's_mid', weight: '150', reps: '5', done: true }]
           }
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'log_new',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-30',
           complete: true,
           durationMinutes: 50,
           sets: {
             def_deadlift: [{ id: 's_new', weight: '160', reps: '5', done: true }]
           }
-        }
+        })
       ];
 
       const index = buildFitnessIndex(logs);
@@ -1489,15 +1488,15 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
 
     it('P6 (A6 & D1): excludes non-external loadModes from barbell tonnage/e1RM/PR maps while indexing external repBandPRs', () => {
       const defs: ExerciseDefinition[] = [
-        { id: 'ex_bench', name: 'Bench Press', target: 'Chest', equipment: 'Barbell', loadMode: 'external' },
-        { id: 'ex_dip', name: 'Weighted Dips', target: 'Chest', equipment: 'Bodyweight', loadMode: 'added_load' },
-        { id: 'ex_assist', name: 'Assisted Pull-Up', target: 'Lats', equipment: 'Machine', loadMode: 'assistance' },
+        makeTestExercise({ id: 'ex_bench', name: 'Bench Press', target: 'Chest', primaryMuscles: ['chest'], equipment: ['barbell'], loadMode: 'external' }),
+        makeTestExercise({ id: 'ex_dip', name: 'Weighted Dips', target: 'Chest', primaryMuscles: ['chest'], equipment: ['bodyweight'], loadMode: 'added_load' }),
+        makeTestExercise({ id: 'ex_assist', name: 'Assisted Pull-Up', target: 'Lats', primaryMuscles: ['lats'], equipment: ['machine'], loadMode: 'assistance' }),
       ];
       const defsMap = createExerciseDefinitionMap(defs);
       const logs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'log-mixed-modes',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-20',
           complete: true,
           durationMinutes: 45,
@@ -1512,7 +1511,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
             ex_dip: [{ id: 's6', weight: '20', reps: '10', done: true }],
             ex_assist: [{ id: 's7', weight: '30', reps: '10', done: true }],
           },
-        },
+        }),
       ];
 
       const index = buildFitnessIndex(logs, defsMap, '2026-08-25');

@@ -17,12 +17,21 @@ import { normalizeActiveSession } from '../hooks/useActiveSession';
 import { createRoot, Root } from 'react-dom/client';
 import { act } from 'react';
 import { useFitnessLogs } from '../hooks/useFitnessLogs';
-import { AppState, Workout, SessionLog } from '../types/fitness';
+import {
+  AppState,
+  ExerciseDefinition,
+  Routine,
+  SessionLog,
+  TrainingProgram,
+} from '../types/fitness';
+import { DEFAULT_USER_PREFERENCES } from '../utils/unitConversion';
+import { makeTestAppState, makeTestRoutine, makeTestRoutineExercise } from './testFixtures';
 
 vi.mock('../services/fitnessFirestore', () => ({
   saveLog: vi.fn().mockResolvedValue(undefined),
   deleteLog: vi.fn().mockResolvedValue(undefined),
   saveAppState: vi.fn().mockResolvedValue(undefined),
+  saveProgram: vi.fn().mockResolvedValue(undefined),
   deleteLogsBatch: vi.fn().mockResolvedValue(undefined),
   deleteBodyWeightFields: vi.fn().mockResolvedValue(undefined)
 }));
@@ -53,7 +62,7 @@ describe('Issues #5, #6, #7, #10 — Sanitization, Bounds & Cycle-Anchor Sync', 
       expect(legacyCloud.weightLog?.['2026-08-04']).toEqual({ weight: 78.6, updatedAt: 0 });
 
       // When merged against an older local entry (updatedAt: 2000), legacy cloud entries inherit cloud AppState.updatedAt (5000) and win!
-      const olderLocal: AppState = {
+      const olderLocal: AppState = makeTestAppState({
         cycleStart: '2026-08-01',
         updatedAt: 2000,
         weightLog: {
@@ -61,7 +70,7 @@ describe('Issues #5, #6, #7, #10 — Sanitization, Bounds & Cycle-Anchor Sync', 
           '2026-08-03': { weight: 79.1, updatedAt: 2000 },
           '2026-08-04': { weight: 79.2, updatedAt: 2000 }
         }
-      };
+      });
 
       const { merged } = mergeAppState(olderLocal, legacyCloud);
       expect(normalizeWeightEntry(merged.weightLog?.['2026-08-02'], merged.updatedAt)?.weight).toBe(78.2);
@@ -111,7 +120,11 @@ describe('Issues #5, #6, #7, #10 — Sanitization, Bounds & Cycle-Anchor Sync', 
           appState: { cycleStart: '2026-08-01' }
         });
         expect(imported.success).toBe(true);
-        expect(imported.data?.workouts[0].isCore).toBe(false);
+        const importedSchedule = imported.data?.programs[0]?.schedule;
+        const scheduledAsCore =
+          importedSchedule?.mode === 'rotation' &&
+          importedSchedule.slots.some((s) => s.routineId === 'w1');
+        expect(scheduledAsCore).toBe(false);
 
         const active = normalizeActiveSession({
           workoutId: 'w1',
@@ -129,16 +142,18 @@ describe('Issues #5, #6, #7, #10 — Sanitization, Bounds & Cycle-Anchor Sync', 
       expect(sanitizeWorkout({ id: 'w1', name: 'Push', exercises: [], isCore: true }).isCore).toBe(true);
 
       // SessionView helpers strictly check === true
-      const fakeWorkout: Workout = {
+      const fakeRoutine: Routine = makeTestRoutine({
         id: 'w1',
         name: 'Push',
         badge: 'PUSH',
         type: 'push',
-        exercises: [{ exerciseDefinitionId: 'e1', sets: 1, reps: '8' }]
-      };
-      const fakeSets: any = { e1: [{ id: 's1', weight: '80', reps: '8', done: 'false' }] };
-      expect(getSessionSetCounts(fakeWorkout, fakeSets)).toEqual({ completedSets: 0, targetSets: 1 });
-      expect(areAllProgrammedSetsDone(fakeWorkout, fakeSets)).toBe(false);
+        exerciseAssignments: [
+          makeTestRoutineExercise({ id: 'a1', exerciseDefinitionId: 'e1', order: 0, prescribedSets: 1, prescribedReps: '8' })
+        ]
+      });
+      const fakeSets: any = { a1: [{ id: 's1', weight: '80', reps: '8', done: 'false' }] };
+      expect(getSessionSetCounts(fakeRoutine, fakeSets)).toEqual({ completedSets: 0, targetSets: 1 });
+      expect(areAllProgrammedSetsDone(fakeRoutine, fakeSets)).toBe(false);
     });
   });
 
@@ -171,7 +186,7 @@ describe('Issues #5, #6, #7, #10 — Sanitization, Bounds & Cycle-Anchor Sync', 
         appState: { cycleStart: '2026-08-01' }
       });
       expect(imported.success).toBe(true);
-      expect(imported.data?.workouts[0].exercises[0].sets).toBe(3);
+      expect(imported.data?.routines[0].exerciseAssignments[0].prescribedSets).toBe(3);
       expect(sanitizeWorkout({ id: 'w1', name: 'W', exercises: [{ exerciseDefinitionId: 'e1', sets: 250 }] }).exercises[0].sets).toBe(3);
     });
   });
@@ -179,15 +194,15 @@ describe('Issues #5, #6, #7, #10 — Sanitization, Bounds & Cycle-Anchor Sync', 
   describe('Issue #10 — Isolate cycleStart sync resolution from weightLog mutations', () => {
     it('prevents newer body-weight update on Device B from overwriting newer cycleStart from Device A', () => {
       // Device A updated cycleStart at T=2000
-      const cloudFromDeviceA: AppState = {
+      const cloudFromDeviceA: AppState = makeTestAppState({
         cycleStart: '2026-10-05',
         cycleStartUpdatedAt: 2000,
         weightLog: { '2026-10-10': { weight: 78.0, updatedAt: 1500 } },
         updatedAt: 2000
-      };
+      });
 
       // Device B had older cycleStart (T=1000), then logged body weight at T=3000
-      const localDeviceB: AppState = {
+      const localDeviceB: AppState = makeTestAppState({
         cycleStart: '2026-10-01',
         cycleStartUpdatedAt: 1000,
         weightLog: {
@@ -195,7 +210,7 @@ describe('Issues #5, #6, #7, #10 — Sanitization, Bounds & Cycle-Anchor Sync', 
           '2026-10-12': { weight: 77.6, updatedAt: 3000 }
         },
         updatedAt: 3000
-      };
+      });
 
       const { merged, needsUpload } = mergeAppState(localDeviceB, cloudFromDeviceA);
       // Newer cycleStart from Device A wins even though Device B's AppState.updatedAt is higher (3000 > 2000)
@@ -211,17 +226,21 @@ describe('Issues #5, #6, #7, #10 — Sanitization, Bounds & Cycle-Anchor Sync', 
       const appStateRef = {
         current: {
           cycleStart: '2026-10-01',
+          activeProgramId: 'program-default',
+          preferences: DEFAULT_USER_PREFERENCES,
           updatedAt: 1000,
           weightLog: {}
         } as AppState
       };
       const logsRef = { current: {} as Record<string, SessionLog> };
-      const workoutsRef = { current: [] as Workout[] };
+      const programsRef = { current: [] as TrainingProgram[] };
+      const routinesRef = { current: [] as Routine[] };
+      const exerciseDefsRef = { current: [] as ExerciseDefinition[] };
       const commitFitnessSnapshot = vi.fn((partial: any) => {
         if (partial.appState) appStateRef.current = partial.appState;
         return { success: true, snapshot: {} as any };
       });
-      const pushAutoBackup = vi.fn().mockResolvedValue(undefined);
+      const pushAutoBackup = vi.fn().mockResolvedValue({ success: true });
       const setSyncStatus = vi.fn();
       const setSyncError = vi.fn();
 
@@ -231,7 +250,9 @@ describe('Issues #5, #6, #7, #10 — Sanitization, Bounds & Cycle-Anchor Sync', 
           user: null,
           logsRef,
           appStateRef,
-          workoutsRef,
+          programsRef,
+          routinesRef,
+          exerciseDefsRef,
           commitFitnessSnapshot,
           pushAutoBackup,
           setSyncStatus,

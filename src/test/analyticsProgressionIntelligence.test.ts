@@ -21,65 +21,78 @@ import {
 } from '../utils/exerciseResolver';
 import { loadInitialFitnessData, readCanonicalSnapshotEnvelope } from '../utils/fitnessMigration';
 import { INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
-import { ExerciseDefinition, SessionLog, Workout } from '../types/fitness';
+import { ExerciseDefinition, LegacyWorkout, Routine, SessionLog } from '../types/fitness';
+import {
+  makeTestExercise,
+  makeTestRoutine,
+  makeTestRoutineExercise,
+  makeTestSessionLog,
+} from './testFixtures';
 
 describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load Modes', () => {
   const defs: ExerciseDefinition[] = [
-    {
+    makeTestExercise({
       id: 'bench',
       name: 'Barbell Bench Press',
       target: 'Chest',
-      equipment: 'Barbell',
+      primaryMuscles: ['chest'],
+      equipment: ['barbell'],
       loadMode: 'external',
       movementPattern: 'horizontal_push',
-    },
-    {
+    }),
+    makeTestExercise({
       id: 'row',
       name: 'Barbell Row',
       target: 'Back',
-      equipment: 'Barbell',
+      primaryMuscles: ['upper_back'],
+      equipment: ['barbell'],
       loadMode: 'external',
       movementPattern: 'horizontal_pull',
-    },
-    {
+    }),
+    makeTestExercise({
       id: 'squat',
       name: 'Barbell Back Squat',
       target: 'Quads',
-      equipment: 'Barbell',
+      primaryMuscles: ['quads'],
+      equipment: ['barbell'],
       loadMode: 'external',
       movementPattern: 'squat',
-    },
-    {
+    }),
+    makeTestExercise({
       id: 'pullup_bw',
       name: 'Pull-Ups',
       target: 'Lats',
-      equipment: 'Bodyweight',
+      primaryMuscles: ['lats'],
+      equipment: ['bodyweight'],
       loadMode: 'bodyweight',
       movementPattern: 'vertical_pull',
-    },
-    {
+    }),
+    makeTestExercise({
       id: 'dip_added',
       name: 'Weighted Dips',
       target: 'Chest',
-      equipment: 'Bodyweight',
+      primaryMuscles: ['chest'],
+      equipment: ['bodyweight'],
       loadMode: 'added_load',
       movementPattern: 'vertical_push',
-    },
-    {
+    }),
+    makeTestExercise({
       id: 'assist_pullup',
       name: 'Assisted Pull-Up Machine',
       target: 'Lats',
-      equipment: 'Machine',
+      primaryMuscles: ['lats'],
+      equipment: ['machine'],
       loadMode: 'assistance',
       movementPattern: 'vertical_pull',
-    },
-    {
+    }),
+    makeTestExercise({
       id: 'unclassified_move',
       name: 'Custom Farmer Conditioning',
       target: 'Core',
-      equipment: 'Other',
+      primaryMuscles: ['core'],
+      equipment: ['other'],
       loadMode: 'external',
-    },
+    }),
   ];
   const defsMap = createExerciseDefinitionMap(defs);
 
@@ -90,9 +103,9 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
   it('D1 & D2: tracks rep-band PRs (1-5/6-10/11-15/16-20) and non-external progressions with rep-aware added_load evaluation', () => {
     const today = '2026-10-15';
     const logs: SessionLog[] = [
-      {
+      makeTestSessionLog({
         id: 'sess-1',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-10-01',
         complete: true,
         durationMinutes: 45,
@@ -108,10 +121,10 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
           dip_added: [{ id: 'd1', weight: '15', reps: '8', done: true }],
           assist_pullup: [{ id: 'a1', weight: '40', reps: '10', done: true }],
         },
-      },
-      {
+      }),
+      makeTestSessionLog({
         id: 'sess-2',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-10-12',
         complete: true,
         durationMinutes: 45,
@@ -120,7 +133,7 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
           dip_added: [{ id: 'd2', weight: '20', reps: '8', done: true }],
           assist_pullup: [{ id: 'a2', weight: '35', reps: '10', done: true }], // lower assistance at matched 10 reps = progress!
         },
-      },
+      }),
     ];
 
     const index = buildFitnessIndex(logs, defsMap, today);
@@ -150,22 +163,22 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
 
     // Rep-aware added_load tradeoff: heavier added weight with FEWER reps is NOT unconditionally improved
     const tradeoffLogs: SessionLog[] = [
-      {
+      makeTestSessionLog({
         id: 't1',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-10-01',
         complete: true,
         durationMinutes: 30,
         sets: { dip_added: [{ id: 'td1', weight: '15', reps: '10', done: true }] },
-      },
-      {
+      }),
+      makeTestSessionLog({
         id: 't2',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-10-12',
         complete: true,
         durationMinutes: 30,
         sets: { dip_added: [{ id: 'td2', weight: '20', reps: '5', done: true }] },
-      },
+      }),
     ];
     const tradeoffIndex = buildFitnessIndex(tradeoffLogs, defsMap, today);
     const tradeoffProg = selectNonExternalExerciseProgressions(tradeoffIndex, '30d', today)
@@ -174,26 +187,25 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
     expect(tradeoffProg.progressDeltaLabel).toBe('+5kg added (5 vs 10 reps)');
 
     // SessionView runtime volume & PR calculation respects explicit loadMode
-    const sampleWorkout: Workout = {
+    const sampleRoutine: Routine = makeTestRoutine({
       id: 'w1',
       name: 'Mixed',
       badge: 'Mix',
       type: 'custom',
-      isCore: false,
-      exercises: [
-        { exerciseDefinitionId: 'bench', sets: 1, reps: '5' },
-        { exerciseDefinitionId: 'dip_added', sets: 1, reps: '8' },
-        { exerciseDefinitionId: 'assist_pullup', sets: 1, reps: '10' },
+      exerciseAssignments: [
+        makeTestRoutineExercise({ id: 'assign_bench', exerciseDefinitionId: 'bench', order: 0, prescribedSets: 1, prescribedReps: '5' }),
+        makeTestRoutineExercise({ id: 'assign_dip', exerciseDefinitionId: 'dip_added', order: 1, prescribedSets: 1, prescribedReps: '8' }),
+        makeTestRoutineExercise({ id: 'assign_assist', exerciseDefinitionId: 'assist_pullup', order: 2, prescribedSets: 1, prescribedReps: '10' }),
       ],
-    };
+    });
     const runtimeSets = {
-      bench: [{ id: 'rb', weight: '110', reps: '5', done: true }],
-      dip_added: [{ id: 'rd', weight: '25', reps: '8', done: true }],
-      assist_pullup: [{ id: 'ra', weight: '30', reps: '10', done: true }],
+      assign_bench: [{ id: 'rb', weight: '110', reps: '5', done: true }],
+      assign_dip: [{ id: 'rd', weight: '25', reps: '8', done: true }],
+      assign_assist: [{ id: 'ra', weight: '30', reps: '10', done: true }],
     };
-    expect(computeSessionVolumeByLoadMode(sampleWorkout, runtimeSets, defs)).toBe(550);
+    expect(computeSessionVolumeByLoadMode(sampleRoutine, runtimeSets, defs)).toBe(550);
     const runtimePRs = calculateSessionPRs({
-      workout: sampleWorkout,
+      routine: sampleRoutine,
       sessionSets: runtimeSets,
       exerciseDefinitions: defs,
       getWeightPRForExercise: (id) => index.weightPRsMap.get(id) || null,
@@ -205,9 +217,9 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
   it('D3: computes 10-pattern + unclassified balance and limits Push/Pull & Horizontal/Vertical strictly to upper-body sets', () => {
     const today = '2026-10-15';
     const logs: SessionLog[] = [
-      {
+      makeTestSessionLog({
         id: 'mp-1',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-10-10',
         complete: true,
         durationMinutes: 50,
@@ -218,7 +230,7 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
           squat: [{ id: '5', weight: '120', reps: '5', done: true }, { id: '6', weight: '120', reps: '5', done: true }], // 2 squat (must NOT enter push/pull!)
           unclassified_move: [{ id: '7', weight: '40', reps: '10', done: true }], // 1 unclassified
         },
-      },
+      }),
     ];
     const index = buildFitnessIndex(logs, defsMap, today);
     const mp = selectMovementPatternBalance(index, '2026-10-01', today);
@@ -244,9 +256,9 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
   it('D6, D7 & C9: triggers pattern alerts (without weekly targets) and produces deduplicated unified performance insights', () => {
     const today = '2026-10-28';
     const logs: SessionLog[] = [
-      {
+      makeTestSessionLog({
         id: 'prior-1',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-09-20',
         complete: true,
         durationMinutes: 40,
@@ -254,34 +266,34 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
           bench: [{ id: 'pb', weight: '90', reps: '5', done: true }],
           row: [{ id: 'pr', weight: '70', reps: '8', done: true }],
         },
-      },
-      {
+      }),
+      makeTestSessionLog({
         id: 'w1',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-09-30',
         complete: true,
         durationMinutes: 40,
         sets: { bench: [{ id: 's1', weight: '95', reps: '5', done: true }] },
-      },
-      {
+      }),
+      makeTestSessionLog({
         id: 'w2',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-10-07',
         complete: true,
         durationMinutes: 40,
         sets: { bench: [{ id: 's2', weight: '97.5', reps: '5', done: true }] },
-      },
-      {
+      }),
+      makeTestSessionLog({
         id: 'w3',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-10-14',
         complete: true,
         durationMinutes: 40,
         sets: { bench: [{ id: 's3', weight: '100', reps: '5', done: true }] },
-      },
-      {
+      }),
+      makeTestSessionLog({
         id: 'w4',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-10-21',
         complete: true,
         durationMinutes: 45,
@@ -289,7 +301,7 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
           squat: [{ id: 'sq4', weight: '130', reps: '5', done: true }],
           row: [{ id: 'rw4', weight: '80', reps: '8', done: true }],
         },
-      },
+      }),
     ];
 
     const index = buildFitnessIndex(logs, defsMap, today);
@@ -346,7 +358,7 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
   it('backfills built-in exercise movementPattern & loadMode across all 6 cases and remains idempotent without overwriting logs/workouts/lifecycle markers', () => {
     const builtInE1 = INITIAL_EXERCISE_DEFINITIONS.find((d) => d.id === 'e1')!;
     const builtInE3 = INITIAL_EXERCISE_DEFINITIONS.find((d) => d.id === 'e3')!;
-    const legacyDefs: ExerciseDefinition[] = [
+    const legacyDefs = [
       // 1. Unmodified built-in missing movementPattern & loadMode -> should backfill from canonical INITIAL_EXERCISE_DEFINITIONS
       { id: builtInE1.id, name: builtInE1.name, target: builtInE1.target, equipment: builtInE1.equipment },
       // 2. Renamed built-in -> must NOT inherit defaults for the original movement
@@ -359,7 +371,7 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
       { id: 'cust_1', name: 'Sled Drag', target: 'Quads', equipment: 'Other' },
       // 5b. Custom exercise with explicit user-assigned pattern -> preserved
       { id: 'cust_2', name: 'Farmer Carry', target: 'Forearms', equipment: 'Dumbbell', movementPattern: 'carry', loadMode: 'external' },
-    ];
+    ] as unknown as ExerciseDefinition[];
 
     const backfilled = backfillBuiltInExerciseDefinitions(legacyDefs, INITIAL_EXERCISE_DEFINITIONS);
     expect(backfilled.changed).toBe(true);
@@ -377,8 +389,8 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
     expect(applyBuiltInExerciseDefaults(legacyDefs[2], INITIAL_EXERCISE_DEFINITIONS).def.movementPattern).toBeUndefined();
     expect(resolveMovementPattern(legacyDefs[4])).toBe('unclassified');
 
-    // 6. End-to-end loadInitialFitnessData repeated calls are idempotent & preserve logs/workouts/appState/lifecycle markers
-    const preservedWorkout: Workout = {
+    // 6. End-to-end loadInitialFitnessData repeated calls are idempotent & preserve logs/routines/appState/lifecycle markers
+    const preservedWorkout: LegacyWorkout = {
       id: 'w-custom-keep',
       name: 'Preserved Custom',
       badge: 'Keep',
@@ -386,7 +398,7 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
       isCore: false,
       exercises: [{ exerciseDefinitionId: 'e1', sets: 3, reps: '8' }],
     };
-    const preservedLog: SessionLog = {
+    const preservedLog = {
       id: 'log-keep-1',
       workoutId: 'w-custom-keep',
       date: '2026-10-05',
@@ -415,8 +427,8 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
     expect(loadedFirst.defs.find((d) => d.id === 'e1')?.movementPattern).toBe(builtInE1.movementPattern);
     expect(loadedFirst.defs.find((d) => d.id === 'e2')?.movementPattern).toBeUndefined();
     expect(loadedFirst.defs.find((d) => d.id === builtInE3.id)?.movementPattern).toBeUndefined();
-    expect(loadedFirst.workouts).toHaveLength(1);
-    expect(loadedFirst.workouts[0].id).toBe('w-custom-keep');
+    expect(loadedFirst.routines).toHaveLength(1);
+    expect(loadedFirst.routines[0].id).toBe('w-custom-keep');
     expect(loadedFirst.logs['log-keep-1']?.durationMinutes).toBe(42);
     expect(loadedFirst.appState.cycleStart).toBe('2026-10-01');
     const envelope = readCanonicalSnapshotEnvelope();
@@ -437,9 +449,9 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
     expect(emptyMp.coveragePercent).toBeNull();
 
     // Case 2: All unclassified sets -> coveragePercent 0, unclassifiedSets === totalEligibleSets
-    const unclassLogs: SessionLog[] = [{
+    const unclassLogs: SessionLog[] = [makeTestSessionLog({
       id: 'u-only',
-      workoutId: 'w1',
+      routineId: 'w1',
       date: '2026-10-10',
       complete: true,
       durationMinutes: 25,
@@ -449,7 +461,7 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
           { id: 'u2', weight: '40', reps: '10', done: true },
         ],
       },
-    }];
+    })];
     const unclassMp = selectMovementPatternBalance(buildFitnessIndex(unclassLogs, defsMap, today), '2026-10-01', today);
     expect(unclassMp.totalEligibleSets).toBe(2);
     expect(unclassMp.classifiedSets).toBe(0);
@@ -457,9 +469,9 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
     expect(unclassMp.coveragePercent).toBe(0);
 
     // Case 3: Mixed classified + unclassified -> invariant classifiedSets + unclassifiedSets === totalEligibleSets
-    const mixedLogs: SessionLog[] = [{
+    const mixedLogs: SessionLog[] = [makeTestSessionLog({
       id: 'mix',
-      workoutId: 'w1',
+      routineId: 'w1',
       date: '2026-10-10',
       complete: true,
       durationMinutes: 30,
@@ -471,7 +483,7 @@ describe('Analytics Progression Intelligence, Movement Patterns, Backfill & Load
           { id: 'm4', weight: '40', reps: '10', done: true },
         ],
       },
-    }];
+    })];
     const mixedMp = selectMovementPatternBalance(buildFitnessIndex(mixedLogs, defsMap, today), '2026-10-01', today);
     expect(mixedMp.totalEligibleSets).toBe(4);
     expect(mixedMp.classifiedSets).toBe(1);

@@ -12,76 +12,91 @@ import {
 } from '../utils/trainingIntelligence';
 import { buildFitnessIndex } from '../utils/fitnessDerivedSelectors';
 import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
-import { Workout, SessionLog, ExerciseDefinition } from '../types/fitness';
+import { Routine, SessionLog, ExerciseDefinition, TrainingProgram } from '../types/fitness';
+import {
+  makeTestExercise,
+  makeTestRoutine,
+  makeTestRoutineExercise,
+  makeTestProgram,
+  makeTestSessionLog,
+} from './testFixtures';
 
-const createTestLog = (partial: Partial<SessionLog> & { id: string; workoutId: string; date: string; complete: true; sets: SessionLog['sets'] }): SessionLog => ({
-  durationMinutes: 45,
-  ...partial
-});
+const createTestLog = (
+  partial: Partial<SessionLog> & { id: string; routineId: string; date: string; complete: true; sets: SessionLog['sets'] }
+): SessionLog =>
+  makeTestSessionLog({
+    durationMinutes: 45,
+    ...partial,
+  });
 
 describe('Training Intelligence Canonical Invariants Suite', () => {
   const definitions: ExerciseDefinition[] = [
-    { id: 'bench', name: 'Barbell Bench Press', target: 'Chest', equipment: 'Barbell' },
-    { id: 'squat', name: 'Barbell Squat', target: 'Quads', equipment: 'Barbell' },
-    { id: 'deadlift', name: 'Barbell Deadlift', target: 'Back', equipment: 'Barbell' }
+    makeTestExercise({ id: 'bench', name: 'Barbell Bench Press', primaryMuscles: ['chest'], equipment: ['barbell'] }),
+    makeTestExercise({ id: 'squat', name: 'Barbell Squat', primaryMuscles: ['quads'], equipment: ['barbell'] }),
+    makeTestExercise({ id: 'deadlift', name: 'Barbell Deadlift', primaryMuscles: ['upper_back'], equipment: ['barbell'] }),
   ];
   const defsMap = createExerciseDefinitionMap(definitions);
 
-  const coreWorkouts: Workout[] = [
-    {
+  const routines: Routine[] = [
+    makeTestRoutine({
       id: 'wo_push',
       name: 'Push Routine',
       type: 'push',
       badge: 'Day 1',
-      cycleDay: 1,
-      isCore: true,
-      exercises: [{ exerciseDefinitionId: 'bench', sets: 3, reps: '8-12' }]
-    },
-    {
+      exerciseAssignments: [makeTestRoutineExercise({ id: 'a-push', exerciseDefinitionId: 'bench', order: 0, prescribedSets: 3, prescribedReps: '8-12' })],
+    }),
+    makeTestRoutine({
       id: 'wo_legs',
       name: 'Leg Routine',
       type: 'lower',
       badge: 'Day 2',
-      cycleDay: 2,
-      isCore: true,
-      exercises: [{ exerciseDefinitionId: 'squat', sets: 3, reps: '8-12' }]
-    },
-    {
+      exerciseAssignments: [makeTestRoutineExercise({ id: 'a-legs', exerciseDefinitionId: 'squat', order: 0, prescribedSets: 3, prescribedReps: '8-12' })],
+    }),
+    makeTestRoutine({
       id: 'wo_pull',
       name: 'Pull Routine',
       type: 'pull',
       badge: 'Day 3',
-      cycleDay: 3,
-      isCore: true,
-      exercises: [{ exerciseDefinitionId: 'deadlift', sets: 3, reps: '5' }]
-    },
-    {
+      exerciseAssignments: [makeTestRoutineExercise({ id: 'a-pull', exerciseDefinitionId: 'deadlift', order: 0, prescribedSets: 3, prescribedReps: '5' })],
+    }),
+    makeTestRoutine({
       id: 'wo_custom',
       name: 'Bonus Arms',
       type: 'custom',
       badge: 'Bonus',
-      isCore: false,
-      exercises: []
-    }
+      exerciseAssignments: [],
+    }),
   ];
+  const routineMap = new Map<string, Routine>(routines.map((r) => [r.id, r]));
 
-  const coreWorkoutByCycleDayMap = new Map<number, Workout>();
-  coreWorkouts.forEach(w => {
-    if (w.isCore && w.cycleDay !== undefined) {
-      coreWorkoutByCycleDayMap.set(w.cycleDay, w);
-    }
-  });
+  const makeCoreProgram = (anchorDate: string): TrainingProgram =>
+    makeTestProgram({
+      id: 'prog-intel',
+      routineIds: routines.map((r) => r.id),
+      schedule: {
+        mode: 'rotation',
+        cycleLength: 3,
+        anchorDate,
+        progressionMode: 'carry_forward',
+        slots: [
+          { position: 1, kind: 'routine', routineId: 'wo_push' },
+          { position: 2, kind: 'routine', routineId: 'wo_legs' },
+          { position: 3, kind: 'routine', routineId: 'wo_pull' },
+        ],
+      },
+    });
 
   // 1. Scheduled vs. Bonus classification
   it('correctly distinguishes scheduled core workout completions from bonus workouts', () => {
     const cycleStart = '2026-08-01'; // Day 1 scheduled on 2026-08-01
+    const activeProgram = makeCoreProgram(cycleStart);
     const testNow = new Date(2026, 7, 2, 12, 0, 0); // 2026-08-02
 
     // Scenario A: Completed a bonus workout on Day 1 instead of the scheduled Day 1 core workout
     const logsBonusOnly: SessionLog[] = [
       createTestLog({
         id: 'log_bonus',
-        workoutId: 'wo_custom', // Bonus workout, NOT wo_push!
+        routineId: 'wo_custom', // Bonus workout, NOT wo_push!
         date: '2026-08-01',
         complete: true,
         sets: {
@@ -93,8 +108,8 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
     const indexBonus = buildFitnessIndex(logsBonusOnly, defsMap);
     const adherenceBonus = calculateAdherence({
       index: indexBonus,
-      coreWorkoutByCycleDayMap,
-      cycleStart,
+      activeProgram,
+      routines: routineMap,
       startDate: '2026-08-01',
       endDate: '2026-08-01',
       now: testNow
@@ -110,7 +125,7 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
     const logsScheduled: SessionLog[] = [
       createTestLog({
         id: 'log_scheduled',
-        workoutId: 'wo_push', // Matches expectedWo.id!
+        routineId: 'wo_push', // Matches expected routine id!
         date: '2026-08-01',
         complete: true,
         sets: {
@@ -122,8 +137,8 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
     const indexScheduled = buildFitnessIndex(logsScheduled, defsMap);
     const adherenceScheduled = calculateAdherence({
       index: indexScheduled,
-      coreWorkoutByCycleDayMap,
-      cycleStart,
+      activeProgram,
+      routines: routineMap,
       startDate: '2026-08-01',
       endDate: '2026-08-01',
       now: testNow
@@ -139,13 +154,14 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
   it('does not penalize adherence for pending workouts scheduled today and returns Unavailable when baseline is insufficient', () => {
     // Today is cycleStart: Day 1 is scheduled TODAY, but not yet worked out
     const cycleStart = '2026-08-05';
+    const activeProgram = makeCoreProgram(cycleStart);
     const testNow = new Date(2026, 7, 5, 9, 0, 0); // 2026-08-05 morning, no logs yet
 
     const emptyIndex = buildFitnessIndex([], defsMap);
     const adherence = calculateAdherence({
       index: emptyIndex,
-      coreWorkoutByCycleDayMap,
-      cycleStart,
+      activeProgram,
+      routines: routineMap,
       startDate: '2026-08-05',
       endDate: '2026-08-05',
       now: testNow
@@ -174,19 +190,20 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
   it('treats logs before cycleStart neutrally without projecting current cycle days into the past', () => {
     // Cycle started on 2026-08-10, but user logged earlier workouts on 2026-08-01 and 2026-08-02
     const cycleStart = '2026-08-10';
+    const activeProgram = makeCoreProgram(cycleStart);
     const testNow = new Date(2026, 7, 12, 12, 0, 0); // 2026-08-12
 
     const historicalLogs: SessionLog[] = [
       createTestLog({
         id: 'hist_1',
-        workoutId: 'wo_custom',
+        routineId: 'wo_custom',
         date: '2026-08-01',
         complete: true,
         sets: { bench: [{ id: 's1', weight: '80', reps: '10', done: true }] }
       }),
       createTestLog({
         id: 'hist_2',
-        workoutId: 'wo_push',
+        routineId: 'wo_push',
         date: '2026-08-10', // Scheduled Day 1
         complete: true,
         sets: { bench: [{ id: 's2', weight: '85', reps: '10', done: true }] }
@@ -196,8 +213,8 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
     const index = buildFitnessIndex(historicalLogs, defsMap);
     const adherence = calculateAdherence({
       index,
-      coreWorkoutByCycleDayMap,
-      cycleStart,
+      activeProgram,
+      routines: routineMap,
       startDate: '2026-08-01',
       endDate: '2026-08-11',
       now: testNow
@@ -216,7 +233,7 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
       // Previous range: 2026-07-01 to 2026-07-31
       createTestLog({
         id: 'p1',
-        workoutId: 'wo_push',
+        routineId: 'wo_push',
         date: '2026-07-10',
         complete: true,
         sets: {
@@ -226,7 +243,7 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
       // Current range: 2026-08-01 to 2026-08-31
       createTestLog({
         id: 'c1',
-        workoutId: 'wo_push',
+        routineId: 'wo_push',
         date: '2026-08-10',
         complete: true,
         sets: {
@@ -266,15 +283,15 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
   it('deduplicates weight and e1RM PR established on the same set into a single canonical PR event and ignores non-external lifts', () => {
     const mixedDefs = createExerciseDefinitionMap([
       ...definitions,
-      { id: 'pullup', name: 'Pull-Ups', target: 'Lats', equipment: 'Bodyweight', loadMode: 'bodyweight' },
-      { id: 'dip_added', name: 'Weighted Dips', target: 'Chest', equipment: 'Bodyweight', loadMode: 'added_load' },
-      { id: 'assist_pullup', name: 'Assisted Pull-Up', target: 'Lats', equipment: 'Machine', loadMode: 'assistance' }
+      makeTestExercise({ id: 'pullup', name: 'Pull-Ups', primaryMuscles: ['lats'], equipment: ['bodyweight'], loadMode: 'bodyweight' }),
+      makeTestExercise({ id: 'dip_added', name: 'Weighted Dips', primaryMuscles: ['chest'], equipment: ['bodyweight'], loadMode: 'added_load' }),
+      makeTestExercise({ id: 'assist_pullup', name: 'Assisted Pull-Up', primaryMuscles: ['lats'], equipment: ['machine'], loadMode: 'assistance' })
     ]);
 
     const logs: SessionLog[] = [
       createTestLog({
         id: 'log1',
-        workoutId: 'wo_push',
+        routineId: 'wo_push',
         date: '2026-08-05',
         complete: true,
         sets: {
@@ -320,10 +337,10 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
 
     // Only adherence + completion + 2 other non-strength components -> sum <= 0.70 < 0.85 => score must remain null
     const logsNoStrength: SessionLog[] = [
-      createTestLog({ id: 'w1', workoutId: 'wo_push', date: '2026-08-05', complete: true, sets: { bench: [{ id: 's1', weight: '100', reps: '8', done: true }, { id: 's2', weight: '100', reps: '8', done: true }, { id: 's3', weight: '100', reps: '8', done: true }] } }),
-      createTestLog({ id: 'w2', workoutId: 'wo_push', date: '2026-08-12', complete: true, sets: { bench: [{ id: 's4', weight: '100', reps: '8', done: true }, { id: 's5', weight: '100', reps: '8', done: true }, { id: 's6', weight: '100', reps: '8', done: true }] } }),
-      createTestLog({ id: 'w3', workoutId: 'wo_push', date: '2026-08-19', complete: true, sets: { squat: [{ id: 's7', weight: '120', reps: '8', done: true }, { id: 's8', weight: '120', reps: '8', done: true }, { id: 's9', weight: '120', reps: '8', done: true }] } }),
-      createTestLog({ id: 'w4', workoutId: 'wo_push', date: '2026-08-26', complete: true, sets: { deadlift: [{ id: 's10', weight: '140', reps: '5', done: true }] } })
+      createTestLog({ id: 'w1', routineId: 'wo_push', date: '2026-08-05', complete: true, sets: { bench: [{ id: 's1', weight: '100', reps: '8', done: true }, { id: 's2', weight: '100', reps: '8', done: true }, { id: 's3', weight: '100', reps: '8', done: true }] } }),
+      createTestLog({ id: 'w2', routineId: 'wo_push', date: '2026-08-12', complete: true, sets: { bench: [{ id: 's4', weight: '100', reps: '8', done: true }, { id: 's5', weight: '100', reps: '8', done: true }, { id: 's6', weight: '100', reps: '8', done: true }] } }),
+      createTestLog({ id: 'w3', routineId: 'wo_push', date: '2026-08-19', complete: true, sets: { squat: [{ id: 's7', weight: '120', reps: '8', done: true }, { id: 's8', weight: '120', reps: '8', done: true }, { id: 's9', weight: '120', reps: '8', done: true }] } }),
+      createTestLog({ id: 'w4', routineId: 'wo_push', date: '2026-08-26', complete: true, sets: { deadlift: [{ id: 's10', weight: '140', reps: '5', done: true }] } })
     ];
     const indexNoStrength = buildFitnessIndex(logsNoStrength, defsMap, testNow);
     const unavailablePerf = calculatePerformanceScore({
@@ -375,25 +392,26 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
   // 7. Training streak & frequency
   it('computes training streaks and frequency across rolling intervals', () => {
     const testNow = new Date(2026, 7, 10, 12, 0, 0); // 2026-08-10
+    const activeProgram = makeCoreProgram('2026-08-08');
 
     const logs: SessionLog[] = [
       createTestLog({
         id: 's1',
-        workoutId: 'wo_push',
+        routineId: 'wo_push',
         date: '2026-08-08',
         complete: true,
         sets: { bench: [{ id: '1', weight: '100', reps: '5', done: true }] }
       }),
       createTestLog({
         id: 's2',
-        workoutId: 'wo_legs',
+        routineId: 'wo_legs',
         date: '2026-08-09',
         complete: true,
         sets: { squat: [{ id: '2', weight: '120', reps: '5', done: true }] }
       }),
       createTestLog({
         id: 's3',
-        workoutId: 'wo_pull',
+        routineId: 'wo_pull',
         date: '2026-08-10',
         complete: true,
         sets: { deadlift: [{ id: '3', weight: '140', reps: '5', done: true }] }
@@ -403,8 +421,8 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
     const index = buildFitnessIndex(logs, defsMap);
     const streak = calculateTrainingStreak({
       index,
-      coreWorkoutByCycleDayMap,
-      cycleStart: '2026-08-08',
+      activeProgram,
+      routines: routineMap,
       now: testNow
     });
 
@@ -425,11 +443,12 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
   it('returns score: null and status: "Unavailable" for empty datasets instead of "0 / Struggling"', () => {
     const testNow = new Date(2026, 7, 1, 12, 0, 0);
     const emptyIndex = buildFitnessIndex([], defsMap);
+    const activeProgram = makeCoreProgram('2026-08-01');
 
     const adherence = calculateAdherence({
       index: emptyIndex,
-      coreWorkoutByCycleDayMap,
-      cycleStart: '2026-08-01',
+      activeProgram,
+      routines: routineMap,
       startDate: '2026-08-01',
       endDate: '2026-08-01',
       now: testNow
@@ -450,18 +469,33 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
   it('correctly calculates adherence when 8 past workouts completed and today is pending (100% adherence, 8 evaluated)', () => {
     // Cycle starts on 2026-08-01. Over 9 days: 8 past days have completed core workouts, day 9 (today) is scheduled but pending
     const testNow = new Date(2026, 7, 9, 9, 0, 0); // 2026-08-09 morning
-    const eightDayWorkoutMap = new Map<number, Workout>();
+    const eightDayRoutines = new Map<string, Routine>();
+    const slots = [];
     for (let day = 1; day <= 8; day++) {
-      eightDayWorkoutMap.set(day, {
-        id: `wo_day_${day}`,
-        name: `Day ${day} Routine`,
-        type: 'push',
-        badge: `Day ${day}`,
-        cycleDay: day,
-        isCore: true,
-        exercises: [{ exerciseDefinitionId: 'bench', sets: 3, reps: '10' }]
-      });
+      const id = `wo_day_${day}`;
+      eightDayRoutines.set(
+        id,
+        makeTestRoutine({
+          id,
+          name: `Day ${day} Routine`,
+          type: 'push',
+          badge: `Day ${day}`,
+          exerciseAssignments: [makeTestRoutineExercise({ id: `a-day-${day}`, exerciseDefinitionId: 'bench', order: 0, prescribedSets: 3, prescribedReps: '10' })],
+        })
+      );
+      slots.push({ position: day, kind: 'routine' as const, routineId: id });
     }
+    const eightDayProgram = makeTestProgram({
+      id: 'prog-8day',
+      routineIds: Array.from(eightDayRoutines.keys()),
+      schedule: {
+        mode: 'rotation',
+        cycleLength: 8,
+        anchorDate: '2026-08-01',
+        progressionMode: 'carry_forward',
+        slots,
+      },
+    });
 
     const logs: SessionLog[] = [];
     const dates = [
@@ -472,7 +506,7 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
     dates.forEach((date, i) => {
       logs.push(createTestLog({
         id: `log_${date}`,
-        workoutId: `wo_day_${i + 1}`,
+        routineId: `wo_day_${i + 1}`,
         date,
         complete: true,
         sets: { bench: [{ id: 's1', weight: '80', reps: '10', done: true }] }
@@ -482,8 +516,8 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
     const index = buildFitnessIndex(logs, defsMap);
     const adherence = calculateAdherence({
       index,
-      coreWorkoutByCycleDayMap: eightDayWorkoutMap,
-      cycleStart: '2026-08-01',
+      activeProgram: eightDayProgram,
+      routines: eightDayRoutines,
       startDate: '2026-08-01',
       endDate: '2026-08-09',
       now: testNow
@@ -500,20 +534,21 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
   // 10. Regression test: Pre-cycleStart streak fallback resets on gap days
   it('resets streak on gap days prior to cycleStart without fabricating continuous streak', () => {
     const cycleStart = '2026-08-10';
+    const activeProgram = makeCoreProgram(cycleStart);
     const testNow = new Date(2026, 7, 10, 8, 0, 0); // 2026-08-10 before workout
 
     // User logged on 2026-08-06 and 2026-08-07, but rest/gap on 2026-08-08 and 2026-08-09
     const logs: SessionLog[] = [
       createTestLog({
         id: 'l1',
-        workoutId: 'wo_custom',
+        routineId: 'wo_custom',
         date: '2026-08-06',
         complete: true,
         sets: { bench: [{ id: 's1', weight: '80', reps: '10', done: true }] }
       }),
       createTestLog({
         id: 'l2',
-        workoutId: 'wo_custom',
+        routineId: 'wo_custom',
         date: '2026-08-07',
         complete: true,
         sets: { bench: [{ id: 's2', weight: '80', reps: '10', done: true }] }
@@ -523,8 +558,8 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
     const index = buildFitnessIndex(logs, defsMap);
     const streak = calculateTrainingStreak({
       index,
-      coreWorkoutByCycleDayMap,
-      cycleStart,
+      activeProgram,
+      routines: routineMap,
       now: testNow
     });
 
@@ -544,35 +579,35 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
     const logs: SessionLog[] = [
       createTestLog({
         id: 'ex1_prev',
-        workoutId: 'wo_push',
+        routineId: 'wo_push',
         date: '2026-08-08',
         complete: true,
         sets: { bench: [{ id: 's1', weight: '100', reps: '5', done: true }] }
       }),
       createTestLog({
         id: 'ex1_latest',
-        workoutId: 'wo_push',
+        routineId: 'wo_push',
         date: '2026-08-18',
         complete: true,
         sets: { bench: [{ id: 's2', weight: '105', reps: '5', done: true }] }
       }),
       createTestLog({
         id: 'ex2_old',
-        workoutId: 'wo_legs',
+        routineId: 'wo_legs',
         date: '2026-07-19',
         complete: true,
         sets: { squat: [{ id: 's3', weight: '120', reps: '5', done: true }] }
       }),
       createTestLog({
         id: 'ex3_ancient_prev',
-        workoutId: 'wo_pull',
+        routineId: 'wo_pull',
         date: '2026-04-20',
         complete: true,
         sets: { deadlift: [{ id: 's4', weight: '140', reps: '5', done: true }] }
       }),
       createTestLog({
         id: 'ex3_latest',
-        workoutId: 'wo_pull',
+        routineId: 'wo_pull',
         date: '2026-08-18',
         complete: true,
         sets: { deadlift: [{ id: 's5', weight: '145', reps: '5', done: true }] }
@@ -607,15 +642,15 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
     // Add 2 more valid weighted exercises (+5% within 28d and <=90d gap) -> reaches minPrevPairSamples = 3, still excluding squat & deadlift
     const richDefsMap = createExerciseDefinitionMap([
       ...definitions,
-      { id: 'ohp', name: 'Overhead Press', target: 'Shoulders', equipment: 'Barbell' },
-      { id: 'row', name: 'Barbell Row', target: 'Back', equipment: 'Barbell' }
+      makeTestExercise({ id: 'ohp', name: 'Overhead Press', primaryMuscles: ['front_delts'], equipment: ['barbell'] }),
+      makeTestExercise({ id: 'row', name: 'Barbell Row', primaryMuscles: ['upper_back'], equipment: ['barbell'] })
     ]);
     const logsWithThreeValid = [
       ...logs,
-      createTestLog({ id: 'ohp_prev', workoutId: 'wo_push', date: '2026-08-08', complete: true, sets: { ohp: [{ id: 'o1', weight: '60', reps: '5', done: true }] } }),
-      createTestLog({ id: 'ohp_latest', workoutId: 'wo_push', date: '2026-08-18', complete: true, sets: { ohp: [{ id: 'o2', weight: '65', reps: '5', done: true }] } }),
-      createTestLog({ id: 'row_prev', workoutId: 'wo_pull', date: '2026-08-08', complete: true, sets: { row: [{ id: 'r1', weight: '80', reps: '5', done: true }] } }),
-      createTestLog({ id: 'row_latest', workoutId: 'wo_pull', date: '2026-08-18', complete: true, sets: { row: [{ id: 'r2', weight: '85', reps: '5', done: true }] } })
+      createTestLog({ id: 'ohp_prev', routineId: 'wo_push', date: '2026-08-08', complete: true, sets: { ohp: [{ id: 'o1', weight: '60', reps: '5', done: true }] } }),
+      createTestLog({ id: 'ohp_latest', routineId: 'wo_push', date: '2026-08-18', complete: true, sets: { ohp: [{ id: 'o2', weight: '65', reps: '5', done: true }] } }),
+      createTestLog({ id: 'row_prev', routineId: 'wo_pull', date: '2026-08-08', complete: true, sets: { row: [{ id: 'r1', weight: '80', reps: '5', done: true }] } }),
+      createTestLog({ id: 'row_latest', routineId: 'wo_pull', date: '2026-08-18', complete: true, sets: { row: [{ id: 'r2', weight: '85', reps: '5', done: true }] } })
     ];
     const indexFull = buildFitnessIndex(logsWithThreeValid, richDefsMap);
     const perfFull = calculatePerformanceScore({
@@ -644,21 +679,21 @@ describe('Training Intelligence Canonical Invariants Suite', () => {
     const logs: SessionLog[] = [
       createTestLog({
         id: 'l1',
-        workoutId: 'wo_push',
+        routineId: 'wo_push',
         date: '2026-08-05',
         complete: true,
         sets: { bench: [{ id: 's1', weight: '100', reps: '10', done: true }] } // 1000 kg
       }),
       createTestLog({
         id: 'l2',
-        workoutId: 'wo_legs',
+        routineId: 'wo_legs',
         date: '2026-08-20',
         complete: true,
         sets: { squat: [{ id: 's2', weight: '150', reps: '10', done: true }] } // 1500 kg
       }),
       createTestLog({
         id: 'l3_next_month',
-        workoutId: 'wo_pull',
+        routineId: 'wo_pull',
         date: '2026-09-01',
         complete: true,
         sets: { deadlift: [{ id: 's3', weight: '200', reps: '5', done: true }] } // 1000 kg

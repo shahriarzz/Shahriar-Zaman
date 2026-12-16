@@ -23,7 +23,7 @@ import { PrivacyPolicyModal } from '../components/manage/PrivacyPolicyModal';
 import { SessionView, areAllProgrammedSetsDone, getSessionSetCounts } from '../components/SessionView';
 import { ActiveSessionProvider } from '../context/ActiveSessionContext';
 import { ConfirmProvider } from '../context/ConfirmContext';
-import { FitnessContext, FitnessContextType } from '../context/FitnessContext';
+import { FitnessContext } from '../context/FitnessContext';
 import { FitnessDerivedContext } from '../context/FitnessDerivedContext';
 import * as useDashboardDataModule from '../hooks/useDashboardData';
 import * as useAnalyticsDataModule from '../hooks/useAnalyticsData';
@@ -50,7 +50,6 @@ import { Routine } from '../types/fitness';
 import { buildProgramScheduleResolver } from '../utils/programSchedule';
 import {
   createMockFitnessContext,
-  makeTestAppState,
   makeTestExercise,
   makeTestProgram,
   makeTestRoutine,
@@ -115,6 +114,7 @@ function createAnalyticsFixture(overrides: {
   const idx = buildFitnessIndex({});
   const workloadContext = selectMuscleWorkloadContext(idx, '2026-10-26');
   return {
+    activeProgram: createInitialProgram('2026-10-01'),
     coreWorkoutByCycleDayMap: new Map(),
     priorityExercises: [{ id: 'ex-bench', name: 'Barbell Bench Press', target: 'Chest' }],
     active1RMExerciseId: 'ex-bench',
@@ -379,16 +379,33 @@ describe('Targeted UI Refinement Regression Suite', () => {
   });
 
   describe('3. Calendar Selection & Today Semantics & Important State Badges', () => {
-    const calWorkouts: Workout[] = [
-      { id: 'wo-push', name: 'Push Protocol', badge: 'PUSH', type: 'push', isCore: true, cycleDay: 1, exercises: [] },
+    const calRoutines: Routine[] = [
+      makeTestRoutine({ id: 'wo-push', name: 'Push Protocol', badge: 'PUSH', type: 'push', exerciseAssignments: [] }),
     ];
-    const calWorkoutMap = new Map(calWorkouts.map((w) => [w.id, w]));
-    const calCoreMap = new Map(calWorkouts.map((w) => [w.cycleDay, w]));
+    const calRoutineMap = new Map(calRoutines.map((w) => [w.id, w]));
+    const calCoreMap = new Map([[1, calRoutines[0]]]);
+    const calProgram = makeTestProgram({
+      id: 'prog-cal-today',
+      routineIds: ['wo-push'],
+      schedule: {
+        mode: 'rotation',
+        anchorDate: '2026-10-15',
+        cycleLength: 1,
+        slots: [{ position: 1, kind: 'routine', routineId: 'wo-push' }],
+        progressionMode: 'carry_forward',
+      },
+    });
     const calLogsMap = new Map<string, any[]>([
-      ['2026-10-15', [{ id: 'log-today', workoutId: 'wo-push', date: '2026-10-15', complete: true, sets: { 'ex-1': [{ weight: '100', reps: '5', done: true }] }, durationMinutes: 45 }]],
+      ['2026-10-15', [makeTestSessionLog({ id: 'log-today', routineId: 'wo-push', routineSnapshot: { name: 'Push Protocol', type: 'push' }, date: '2026-10-15', complete: true, sets: { 'ex-1': [{ id: 's1', weight: '100', reps: '5', done: true }] }, durationMinutes: 45 })]],
     ]);
 
     it('uses brand orange/neutral styling for selected & today dates, emerald for completed state, and size="md" on TODAY', () => {
+      const calResolver = buildProgramScheduleResolver({
+        program: calProgram,
+        routines: calRoutineMap,
+        logsByDate: calLogsMap,
+        referenceToday: new Date('2026-10-15T12:00:00Z'),
+      });
       vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue({
         currentDate: new Date('2026-10-15T12:00:00Z'),
         todayStr: '2026-10-15',
@@ -398,7 +415,9 @@ describe('Targeted UI Refinement Regression Suite', () => {
           completedSetsByDate: { '2026-10-15': 1 },
           plannedSetsByDate: { '2026-10-15': 1 },
         } as any,
-        workoutMap: calWorkoutMap,
+        activeProgram: calProgram,
+        programScheduleResolver: calResolver,
+        routineMap: calRoutineMap,
         coreWorkoutByCycleDayMap: calCoreMap,
         getCycleDayForDate: () => 1,
         resolveExerciseMeta: () => ({ name: 'Bench Press', target: 'Chest' }),
@@ -406,7 +425,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
 
       act(() => {
         root.render(
-          <FitnessContext.Provider value={{ workouts: calWorkouts } as any}>
+          <FitnessContext.Provider value={createMockFitnessContext({ routines: calRoutines, activeProgram: calProgram, programs: [calProgram] })}>
             <Calendar />
           </FitnessContext.Provider>
         );
@@ -845,16 +864,14 @@ describe('Targeted UI Refinement Regression Suite', () => {
         todayDayState: null,
         todayRoutine: INITIAL_ROUTINES[0],
         nextScheduledSession: null,
+        nextUpcomingSession: null,
         stats: { totalWeight: 10000 },
         trainingStreak: { currentStreak: 2, longestStreak: 4, streakStartDate: '2026-10-10', streakEndDate: '2026-10-12' },
         trainingFrequency: { sessionsPerWeek: 3.5, completedSessions: 10, previousSessions: 9, change: 0.5, sessionsChange: 1 },
         strengthTrend: { percentChange: null, currentValue: 0, previousValue: 0, comparableExercises: 0, confidence: 'low', exerciseBreakdown: [] },
         unfinishedSession: null,
-        todayWorkout: INITIAL_ROUTINES[0],
-        currentCycleDay: 1,
-        hasWorkouts: true,
+        hasRoutines: true,
         routines: INITIAL_ROUTINES,
-        workouts: INITIAL_ROUTINES,
         resetDefaultProgramsAndRoutines: vi.fn(),
         weightSummary: {
           currentWeight: denseSorted[denseSorted.length - 1][1],
@@ -879,7 +896,6 @@ describe('Targeted UI Refinement Regression Suite', () => {
         },
         isTodayCompleted: false,
         todayCompletedSummary: null,
-        nextScheduledWorkout: null,
         adherence: {
           rate: 1,
           percent: 100,
@@ -894,18 +910,19 @@ describe('Targeted UI Refinement Regression Suite', () => {
         },
         clearActiveSession: vi.fn(),
         resetToCycleDay1: vi.fn(),
-        reloadInitialWorkouts: vi.fn(),
       });
 
       act(() => {
         root.render(
-          <FitnessContext.Provider value={{ workouts: INITIAL_WORKOUTS } as any}>
+          <FitnessContext.Provider value={createMockFitnessContext({ routines: INITIAL_ROUTINES })}>
             <FitnessDerivedContext.Provider
               value={{
                 currentDate: new Date('2026-10-12T12:00:00Z'),
                 todayStr: '2026-10-12',
                 index: { logsByDate: new Map(), volumeByDate: {}, completedSetsByDate: {}, plannedSetsByDate: {} },
-                workoutMap: new Map(),
+                routineMap: new Map(),
+                programScheduleResolver: null,
+                activeProgram: null,
                 coreWorkoutByCycleDayMap: new Map(),
                 getCycleDayForDate: () => 1,
                 resolveExerciseMeta: () => null,
@@ -1465,11 +1482,12 @@ describe('Targeted UI Refinement Regression Suite', () => {
       expect(saveButtonsProg).toHaveLength(1);
       expect(container.textContent).not.toContain('Save Exercise');
 
-      // Render in Global Library mode (no routine) so name input is editable and inline validation triggers cleanly
+      // Render in Global Library mode (no routine) with fresh mount key so name input is editable and inline validation triggers cleanly
       act(() => {
         root.render(
           <ConfirmProvider>
             <ExerciseEditor
+              key="global-mode"
               definition={def}
               assignment={null}
               routine={null}
@@ -2137,7 +2155,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
 
       // Prior Equal Window Comparisons collapsed by default; expands on click
       expect(container.textContent).toContain('Prior Equal Window Comparisons (30D)');
-      expect(container.textContent).not.toContain('e1RM: 110kg → 116.7kg');
+      expect(container.textContent).not.toContain('e1RM: 110 kg → 116.7 kg');
       const showCompBtn = Array.from(container.querySelectorAll('button')).find((b) =>
         b.textContent?.includes('Show Comparisons (1)')
       ) as HTMLButtonElement;
@@ -2145,7 +2163,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
       act(() => {
         showCompBtn.click();
       });
-      expect(container.textContent).toContain('e1RM: 110kg → 116.7kg');
+      expect(container.textContent).toContain('e1RM: 110 kg → 116.7 kg');
 
       // MovementPatternBalance shows explicit unclassified count beside coverage badge even while collapsed
       expect(container.textContent).toContain('Pattern coverage: 70% (7/10 sets)');

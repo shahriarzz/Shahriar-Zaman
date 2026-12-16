@@ -5,16 +5,17 @@ import {
 } from '../utils/fitnessDerivedSelectors';
 import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
 import { ExerciseDefinition, SessionLog } from '../types/fitness';
+import { makeTestExercise, makeTestSessionLog } from './testFixtures';
 
 describe('Weekly Training Trends & Category Attribution (Phases C1–C7, C12)', () => {
   const defs: ExerciseDefinition[] = [
-    { id: 'ex_chest', name: 'Barbell Bench Press', target: 'Chest', equipment: 'Barbell', loadMode: 'external' },
-    { id: 'ex_back', name: 'Barbell Row', target: 'Back', equipment: 'Barbell', loadMode: 'external' },
-    { id: 'ex_legs', name: 'Barbell Squat', target: 'Quads', equipment: 'Barbell', loadMode: 'external' },
-    { id: 'ex_shoulders', name: 'Overhead Press', target: 'Shoulders', equipment: 'Barbell', loadMode: 'external' },
-    { id: 'ex_biceps', name: 'Barbell Curl', target: 'Biceps', equipment: 'Barbell', loadMode: 'external' },
-    { id: 'ex_triceps', name: 'Skullcrusher', target: 'Triceps', equipment: 'Barbell', loadMode: 'external' },
-    { id: 'ex_mystery', name: 'Mystery Conditioning', target: 'Conditioning', equipment: 'Sled', loadMode: 'external' },
+    makeTestExercise({ id: 'ex_chest', name: 'Barbell Bench Press', target: 'Chest', primaryMuscles: ['chest'], equipment: ['barbell'], loadMode: 'external' }),
+    makeTestExercise({ id: 'ex_back', name: 'Barbell Row', target: 'Back', primaryMuscles: ['upper_back'], equipment: ['barbell'], loadMode: 'external' }),
+    makeTestExercise({ id: 'ex_legs', name: 'Barbell Squat', target: 'Quads', primaryMuscles: ['quads'], equipment: ['barbell'], loadMode: 'external' }),
+    makeTestExercise({ id: 'ex_shoulders', name: 'Overhead Press', target: 'Shoulders', primaryMuscles: ['front_delts'], equipment: ['barbell'], loadMode: 'external' }),
+    makeTestExercise({ id: 'ex_biceps', name: 'Barbell Curl', target: 'Biceps', primaryMuscles: ['biceps'], equipment: ['barbell'], loadMode: 'external' }),
+    makeTestExercise({ id: 'ex_triceps', name: 'Skullcrusher', target: 'Triceps', primaryMuscles: ['triceps'], equipment: ['barbell'], loadMode: 'external' }),
+    makeTestExercise({ id: 'ex_mystery', name: 'Mystery Conditioning', target: 'Conditioning', primaryMuscles: [], secondaryMuscles: [], equipment: ['other'], customEquipment: 'Sled', loadMode: 'external' }),
   ];
   const defsMap = createExerciseDefinitionMap(defs);
 
@@ -28,47 +29,47 @@ describe('Weekly Training Trends & Category Attribution (Phases C1–C7, C12)', 
     // Week 5: Oct 19-Oct 25 (partial current week)
     const today = '2026-10-21';
     const logs: SessionLog[] = [
-      {
+      makeTestSessionLog({
         id: 'l-sep24',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-09-24',
         complete: true,
         durationMinutes: 40,
         sets: { ex_chest: [{ id: 's1', weight: '100', reps: '10', done: true }] },
-      },
-      {
+      }),
+      makeTestSessionLog({
         id: 'l-sep29',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-09-29',
         complete: true,
         durationMinutes: 45,
         sets: { ex_chest: [{ id: 's2', weight: '100', reps: '10', done: true }] },
-      },
+      }),
       // Zero activity in Oct 05-Oct 11
-      {
+      makeTestSessionLog({
         id: 'l-oct14',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-10-14',
         complete: true,
         durationMinutes: 50,
         sets: { ex_chest: [{ id: 's3', weight: '100', reps: '10', done: true }] },
-      },
-      {
+      }),
+      makeTestSessionLog({
         id: 'l-oct20',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-10-20',
         complete: true,
         durationMinutes: 35,
         sets: { ex_chest: [{ id: 's4', weight: '100', reps: '10', done: true }] },
-      },
-      {
+      }),
+      makeTestSessionLog({
         id: 'l-future',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-10-24',
         complete: true,
         durationMinutes: 35,
         sets: { ex_chest: [{ id: 's5', weight: '500', reps: '10', done: true }] },
-      },
+      }),
     ];
 
     const index = buildFitnessIndex(logs, defsMap, today);
@@ -110,9 +111,9 @@ describe('Weekly Training Trends & Category Attribution (Phases C1–C7, C12)', 
   it('C12: groups >5 active primary categories into top 4 + Other preserving totals while keeping multi-muscle WSE separate', () => {
     const today = '2026-10-18'; // Sunday -> full Mon-Sun week Oct 12..18
     const logs: SessionLog[] = [
-      {
+      makeTestSessionLog({
         id: 'l-six-cats',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-10-14',
         complete: true,
         durationMinutes: 60,
@@ -125,7 +126,7 @@ describe('Weekly Training Trends & Category Attribution (Phases C1–C7, C12)', 
           ex_triceps: [{ id: 'tr1', weight: '30', reps: '10', done: true }],   // 300
           ex_mystery: [{ id: 'm1', weight: '20', reps: '10', done: true }],    // 200 Uncategorized (unclassified WSE!)
         },
-      },
+      }),
     ];
 
     const index = buildFitnessIndex(logs, defsMap, today);

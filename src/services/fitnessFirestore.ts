@@ -105,6 +105,13 @@ export async function deleteProgram(uid: string, id: string): Promise<void> {
   await deleteDoc(ref);
 }
 
+export async function deleteProgramsBatch(uid: string, programIds: string[]): Promise<void> {
+  const colRef = collection(db, 'users', uid, 'programs');
+  await commitBatchOperations(programIds, (batch, id) => {
+    batch.delete(doc(colRef, id));
+  });
+}
+
 export async function getPrograms(uid: string): Promise<TrainingProgram[]> {
   const colRef = collection(db, 'users', uid, 'programs');
   const snap = await getDocs(colRef);
@@ -145,6 +152,13 @@ export async function saveRoutinesBatch(uid: string, routines: Routine[]): Promi
 export async function deleteRoutine(uid: string, id: string): Promise<void> {
   const ref = doc(db, 'users', uid, 'routines', id);
   await deleteDoc(ref);
+}
+
+export async function deleteRoutinesBatch(uid: string, routineIds: string[]): Promise<void> {
+  const colRef = collection(db, 'users', uid, 'routines');
+  await commitBatchOperations(routineIds, (batch, id) => {
+    batch.delete(doc(colRef, id));
+  });
 }
 
 export async function getRoutines(uid: string): Promise<Routine[]> {

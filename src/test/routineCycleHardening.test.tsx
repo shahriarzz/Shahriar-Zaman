@@ -13,8 +13,21 @@ vi.mock('motion/react', async () => {
     useReducedMotion: () => mockForceReducedMotion ?? actual.useReducedMotion(),
   };
 });
-import { Workout, ExerciseDefinition, CURRENT_SCHEMA_VERSION } from '../types/fitness';
-import { INITIAL_WORKOUTS, INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
+import {
+  ACTIVE_SESSION_DRAFT_VERSION,
+  CURRENT_SCHEMA_VERSION,
+  ExerciseDefinition,
+  LegacyWorkout,
+  Routine,
+  SessionLog,
+  TrainingProgram,
+} from '../types/fitness';
+import {
+  createInitialProgram,
+  INITIAL_EXERCISE_DEFINITIONS,
+  INITIAL_PROGRAM_SLOTS,
+  INITIAL_ROUTINES,
+} from '../types/initialData';
 import {
   getCycleDay,
   getAdjustedCycleStart,
@@ -40,13 +53,48 @@ import { FitnessContext, FitnessContextType } from '../context/FitnessContext';
 import { ActiveSessionProvider } from '../context/ActiveSessionContext';
 import { FitnessDerivedProvider, FitnessDerivedContext } from '../context/FitnessDerivedContext';
 import { ConfirmContext } from '../context/ConfirmContext';
+import {
+  makeTestAppState,
+  makeTestProgram,
+  makeTestRoutine,
+  makeTestSessionLog,
+} from './testFixtures';
 
 describe('Routine Cycle Verification and Regression Hardening', () => {
-  const initialWorkouts: Workout[] = INITIAL_WORKOUTS;
+  const initialRoutines: Routine[] = INITIAL_ROUTINES;
   const initialDefs: ExerciseDefinition[] = INITIAL_EXERCISE_DEFINITIONS;
   const defsMap = createExerciseDefinitionMap(initialDefs);
 
+  const initialLegacyWorkouts: LegacyWorkout[] = INITIAL_PROGRAM_SLOTS.map((slot) => {
+    const routine = initialRoutines.find(r => r.id === slot.routineId);
+    return {
+      id: routine?.id || `rest-${slot.position}`,
+      name: routine?.name || slot.label || 'Recovery Day',
+      type: routine?.type || 'rest',
+      badge: routine?.badge || `DAY ${slot.position}`,
+      cycleDay: slot.position,
+      isCore: true,
+      restNotes: routine?.restNotes,
+      ...(routine?.cardio ? { cardio: routine.cardio } : {}),
+      exercises: (routine?.exerciseAssignments || []).map(a => ({
+        exerciseDefinitionId: a.exerciseDefinitionId,
+        sets: a.prescribedSets,
+        reps: a.prescribedReps,
+        rest: `${a.restSeconds}s`,
+        note: a.note,
+        tags: a.tags,
+      })),
+    };
+  });
+
   function createMockFitnessContext(overrides: Partial<FitnessContextType> = {}): FitnessContextType {
+    const cycleAnchor = overrides.appState?.cycleStart ?? dk();
+    const defaultProg = createInitialProgram(isValidCalendarDate(cycleAnchor) ? cycleAnchor : dk());
+    const programs = overrides.programs ?? [defaultProg];
+    const activeProg = overrides.activeProgram !== undefined
+      ? overrides.activeProgram
+      : programs.find(p => p.id === (overrides.appState?.activeProgramId ?? defaultProg.id)) ?? defaultProg;
+
     return {
       user: null,
       loading: false,
@@ -59,19 +107,42 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       accountResetError: null,
       retryAccountReset: vi.fn().mockResolvedValue({ success: true }),
       exerciseDefinitions: initialDefs,
-      workouts: initialWorkouts,
+      programs,
+      routines: initialRoutines,
+      activeProgram: activeProg,
       logs: {},
-      appState: { cycleStart: dk() },
+      appState: makeTestAppState({ cycleStart: cycleAnchor, activeProgramId: activeProg?.id ?? null }),
+      migrationWarnings: [],
+      dismissMigrationWarnings: vi.fn(),
       databaseLifecycleState: { phase: 'ready' },
       retryStorageCommit: vi.fn().mockReturnValue({ success: true }),
       addExerciseDefinition: vi.fn(),
       updateExerciseDefinition: vi.fn(),
-      deleteExerciseDefinition: vi.fn(),
-      setWorkouts: vi.fn(),
-      assignExerciseToWorkout: vi.fn(),
-      removeExerciseFromWorkout: vi.fn(),
-      updateWorkoutExerciseProgramming: vi.fn(),
-      deleteWorkout: vi.fn(),
+      archiveExerciseDefinition: vi.fn(),
+      unarchiveExerciseDefinition: vi.fn(),
+      permanentlyDeleteUnusedExerciseDefinition: vi.fn().mockResolvedValue({ success: true }),
+      createProgram: vi.fn(),
+      updateProgram: vi.fn(),
+      duplicateProgram: vi.fn().mockResolvedValue(null),
+      archiveProgram: vi.fn(),
+      restoreProgram: vi.fn(),
+      setActiveProgram: vi.fn().mockResolvedValue({ success: true }),
+      updateProgramSchedule: vi.fn().mockResolvedValue({ success: true }),
+      createRoutine: vi.fn(),
+      setRoutines: vi.fn(),
+      updateRoutine: vi.fn(),
+      duplicateRoutine: vi.fn().mockResolvedValue(null),
+      archiveRoutine: vi.fn(),
+      restoreRoutine: vi.fn(),
+      reorderRoutines: vi.fn(),
+      assignExerciseToRoutine: vi.fn().mockResolvedValue(null),
+      removeExerciseFromRoutine: vi.fn(),
+      reorderRoutineExercises: vi.fn(),
+      updateRoutineExercise: vi.fn(),
+      groupRoutineExercisesSuperset: vi.fn().mockResolvedValue(null),
+      ungroupRoutineExerciseSuperset: vi.fn(),
+      updateUserPreferences: vi.fn().mockResolvedValue({ success: true }),
+      resetDefaultProgramsAndRoutines: vi.fn().mockResolvedValue(undefined),
       addLog: vi.fn().mockResolvedValue({ success: true, localPersisted: true, cloudPersisted: false, cloudAttempted: false }),
       deleteLog: vi.fn(),
       resetLogs: vi.fn(),
@@ -80,9 +151,10 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         success: true,
         snapshot: {
           exerciseDefinitions: partial.exerciseDefinitions ?? initialDefs,
-          workouts: partial.workouts ?? initialWorkouts,
+          programs: partial.programs ?? programs,
+          routines: partial.routines ?? initialRoutines,
           logs: partial.logs ?? {},
-          appState: partial.appState ?? { cycleStart: dk() }
+          appState: partial.appState ?? makeTestAppState({ cycleStart: cycleAnchor })
         }
       })),
       activeSession: null,
@@ -97,6 +169,8 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       restoreAutoBackup: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'restored_locally' }),
       createManualBackup: vi.fn().mockResolvedValue({ success: true, message: '' }),
       exportBackup: vi.fn().mockReturnValue('{}'),
+      exportHistoryCsv: vi.fn().mockReturnValue(''),
+      validateBackupImport: vi.fn().mockReturnValue({ success: true }),
       importBackup: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'restored_locally' }),
       retryPendingCloudSync: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'fully_synced' }),
       isBackupsLoading: false,
@@ -108,13 +182,13 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
 
   describe('P1 — Core Workout Map Validation & Order-Independent Fallback', () => {
     it('1. Valid 8-day core workouts assemble clean map with isValid: true and 0 errors', () => {
-      const result = buildValidatedCoreWorkoutMap(initialWorkouts);
+      const result = buildValidatedCoreWorkoutMap(initialLegacyWorkouts);
       expect(result.isValid).toBe(true);
       expect(result.errors).toHaveLength(0);
       expect(result.coreWorkoutByCycleDayMap.size).toBe(CYCLE_LENGTH);
 
       for (let day = 1; day <= CYCLE_LENGTH; day++) {
-        const wo = result.coreWorkoutByCycleDayMap.get(day);
+        const wo = result.coreWorkoutByCycleDayMap.get(day) as LegacyWorkout;
         expect(wo).toBeDefined();
         expect(wo?.cycleDay).toBe(day);
         expect(wo?.isCore).toBe(true);
@@ -122,8 +196,8 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
     });
 
     it('2. Duplicate Day 1 with default routine first resolves Day 1 to canonical push-a', () => {
-      const defaultFirst: Workout[] = [
-        ...initialWorkouts,
+      const defaultFirst: LegacyWorkout[] = [
+        ...initialLegacyWorkouts,
         {
           id: 'custom-push-dupe',
           name: 'Custom Competing Push',
@@ -139,13 +213,13 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       expect(result.isValid).toBe(false);
       expect(result.errors.some(e => e.includes('Duplicate core workout cycleDay 1'))).toBe(true);
 
-      const resolvedDay1 = result.coreWorkoutByCycleDayMap.get(1);
+      const resolvedDay1 = result.coreWorkoutByCycleDayMap.get(1) as LegacyWorkout;
       expect(resolvedDay1?.id).toBe('push-a');
       expect(resolvedDay1?.isCore).toBe(true);
     });
 
     it('3. Duplicate Day 1 with custom routine first resolves Day 1 to canonical push-a', () => {
-      const customFirst: Workout[] = [
+      const customFirst: LegacyWorkout[] = [
         {
           id: 'custom-push-dupe',
           name: 'Custom Competing Push',
@@ -155,7 +229,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
           isCore: true,
           exercises: []
         },
-        ...initialWorkouts
+        ...initialLegacyWorkouts
       ];
 
       const result = buildValidatedCoreWorkoutMap(customFirst);
@@ -163,13 +237,13 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       expect(result.errors.some(e => e.includes('Duplicate core workout cycleDay 1'))).toBe(true);
 
       // Deterministic fallback contract: MUST NOT select custom-push-dupe merely because it was first in array!
-      const resolvedDay1 = result.coreWorkoutByCycleDayMap.get(1);
+      const resolvedDay1 = result.coreWorkoutByCycleDayMap.get(1) as LegacyWorkout;
       expect(resolvedDay1?.id).toBe('push-a');
       expect(resolvedDay1?.isCore).toBe(true);
     });
 
     it('4. Duplicate Day 1 with two conflicting custom entries resolves Day 1 to canonical push-a regardless of order', () => {
-      const customA: Workout = {
+      const customA: LegacyWorkout = {
         id: 'custom-a',
         name: 'Custom Push A',
         type: 'push',
@@ -178,7 +252,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         isCore: true,
         exercises: []
       };
-      const customB: Workout = {
+      const customB: LegacyWorkout = {
         id: 'custom-b',
         name: 'Custom Push B',
         type: 'push',
@@ -188,7 +262,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         exercises: []
       };
 
-      const others = initialWorkouts.filter(w => w.cycleDay !== 1);
+      const others = initialLegacyWorkouts.filter(w => w.cycleDay !== 1);
 
       // Order 1: customA before customB
       const resultOrder1 = buildValidatedCoreWorkoutMap([customA, customB, ...others]);
@@ -202,7 +276,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
     });
 
     it('5. Valid customized Day 2 is preserved when Day 1 is duplicated', () => {
-      const customDay2: Workout = {
+      const customDay2: LegacyWorkout = {
         id: 'pull-a-custom',
         name: 'Heavy Pull Specialized',
         type: 'pull',
@@ -212,8 +286,8 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         exercises: []
       };
 
-      const workoutsWithDupeDay1AndCustomDay2: Workout[] = [
-        ...initialWorkouts.filter(w => w.cycleDay !== 2),
+      const workoutsWithDupeDay1AndCustomDay2: LegacyWorkout[] = [
+        ...initialLegacyWorkouts.filter(w => w.cycleDay !== 2),
         customDay2,
         {
           id: 'competing-day-1',
@@ -236,7 +310,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
     });
 
     it('6. Detects invalid cycleDay (out of bounds or non-integer) and provides safe initial fallback', () => {
-      const invalidWorkouts: Workout[] = initialWorkouts.map(w => {
+      const invalidWorkouts: LegacyWorkout[] = initialLegacyWorkouts.map(w => {
         if (w.cycleDay === 3) {
           return { ...w, cycleDay: 9 as any }; // Out of bounds
         }
@@ -255,8 +329,8 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
     });
 
     it('7. Keeps bonus workouts strictly outside the core-day mapping using strict isCore === true', () => {
-      const workoutsWithBonus: Workout[] = [
-        ...initialWorkouts,
+      const workoutsWithBonus: LegacyWorkout[] = [
+        ...initialLegacyWorkouts,
         {
           id: 'date-night-bonus',
           name: 'Date Night Mobility',
@@ -279,11 +353,11 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
 
       const result = buildValidatedCoreWorkoutMap(workoutsWithBonus);
       expect(result.coreWorkoutByCycleDayMap.get(1)?.id).toBe('push-a');
-      expect(result.coreWorkoutByCycleDayMap.get(1)?.isCore).toBe(true);
+      expect((result.coreWorkoutByCycleDayMap.get(1) as LegacyWorkout)?.isCore).toBe(true);
     });
 
     it('8. Detects missing cycle days and restores safe initial fallback', () => {
-      const strippedWorkouts = initialWorkouts.filter(w => w.cycleDay !== 5 && w.cycleDay !== 6);
+      const strippedWorkouts = initialLegacyWorkouts.filter(w => w.cycleDay !== 5 && w.cycleDay !== 6);
       const result = buildValidatedCoreWorkoutMap(strippedWorkouts);
 
       expect(result.isValid).toBe(false);
@@ -335,14 +409,16 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
     });
 
     it('3. loadInitialFitnessData repairs invalid anchor in canonical snapshot once to storage', () => {
+      const initialProgram = createInitialProgram('2026-02-31');
       const invalidSnapshot = {
         schemaVersion: CURRENT_SCHEMA_VERSION,
         timestamp: 1000,
         data: {
           exerciseDefinitions: initialDefs,
-          workouts: initialWorkouts,
+          programs: [initialProgram],
+          routines: initialRoutines,
           logs: {},
-          appState: { cycleStart: '2026-02-31' } // Impossible calendar date!
+          appState: makeTestAppState({ cycleStart: '2026-02-31', activeProgramId: initialProgram.id }) // Impossible calendar date!
         }
       };
 
@@ -369,14 +445,16 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
 
     it('4. loadInitialFitnessData preserves valid anchor without resetting cycle', () => {
       const validAnchor = '2026-05-10';
+      const initialProgram = createInitialProgram(validAnchor);
       const validSnapshot = {
         schemaVersion: CURRENT_SCHEMA_VERSION,
         timestamp: 1000,
         data: {
           exerciseDefinitions: initialDefs,
-          workouts: initialWorkouts,
+          programs: [initialProgram],
+          routines: initialRoutines,
           logs: {},
-          appState: { cycleStart: validAnchor }
+          appState: makeTestAppState({ cycleStart: validAnchor, activeProgramId: initialProgram.id })
         }
       };
 
@@ -388,7 +466,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
     });
   });
 
-  describe('P1 — CycleEditor Core vs Bonus Classification Regression Suite', () => {
+  describe('P1 — CycleEditor Schedule Slot & Validation Regression Suite', () => {
     let container: HTMLDivElement;
     let root: Root;
 
@@ -405,262 +483,139 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       container.remove();
     });
 
-    it('1. A bonus workout with isCore: false and cycleDay: 1 appears only in the bonus section', async () => {
-      const bonusWithCycleDay: Workout = {
+    it('1. Unscheduled bonus routines remain outside the 8-day rotation schedule slots', async () => {
+      const bonusRoutine = makeTestRoutine({
         id: 'date-night-bonus',
         name: 'Date Night Mobility Protocol',
         type: 'date',
         badge: 'BONUS',
-        isCore: false,
-        cycleDay: 1, // Accidental cycleDay assignment
-        exercises: []
-      };
-
-      const workoutList: Workout[] = [...initialWorkouts, bonusWithCycleDay];
+        exerciseAssignments: []
+      });
+      const program = createInitialProgram('2026-10-01');
+      const routineList: Routine[] = [...initialRoutines, bonusRoutine];
+      const ctx = createMockFitnessContext({ programs: [program], routines: routineList });
 
       await act(async () => {
         root.render(
-          <CycleEditor workouts={workoutList} onSelectWorkout={vi.fn()} />
+          <FitnessContext.Provider value={ctx}>
+            <CycleEditor program={program} routines={routineList} onSelectRoutine={vi.fn()} />
+          </FitnessContext.Provider>
         );
       });
 
-      // Bonus section must exist
-      expect(container.textContent).toContain('Bonus & Auxiliary Protocols');
-      expect(container.textContent).toContain('Date Night Mobility Protocol');
-
-      // Malformed section must NOT exist for clean bonus workouts
-      expect(container.querySelector('[data-testid="malformed-core-section"]')).toBeNull();
-
-      // The 8-day progression section must show exactly 8 core days (Day 1..8)
-      // and Day 1 must be Push Day A, NOT Date Night Mobility Protocol!
       const cycleSlots = container.querySelectorAll('[data-testid^="cycle-slot-"]');
       expect(cycleSlots).toHaveLength(CYCLE_LENGTH);
       expect(cycleSlots[0].textContent).toContain('Push Day A');
       expect(cycleSlots[0].textContent).not.toContain('Date Night Mobility Protocol');
     });
 
-    it('2. Duplicate Day 1: editor renders exactly 8 sequential slots (1..8) with canonical fallback for Day 1, and shows both competing workouts in Needs Review section for repair', async () => {
-      const dupe1: Workout = {
-        id: 'custom-push-dupe-1',
-        name: 'Custom Push Alpha',
+    it('2. Surfaces validation warning when a rotation slot references a missing or archived routine', async () => {
+      const archivedRoutine = makeTestRoutine({
+        id: 'archived-push',
+        name: 'Archived Push',
         type: 'push',
-        badge: 'DAY 1 · ALPHA',
-        cycleDay: 1,
-        isCore: true,
-        exercises: []
+        status: 'archived',
+        exerciseAssignments: []
+      });
+      const baseProgram = createInitialProgram('2026-10-01');
+      const brokenProgram: TrainingProgram = {
+        ...baseProgram,
+        schedule: {
+          mode: 'rotation',
+          anchorDate: '2026-10-01',
+          cycleLength: 8,
+          progressionMode: 'carry_forward',
+          slots: [
+            { position: 1, kind: 'routine', routineId: 'archived-push' },
+            ...(baseProgram.schedule.mode === 'rotation' ? baseProgram.schedule.slots.slice(1) : []),
+          ],
+        },
       };
-      const dupe2: Workout = {
-        id: 'custom-push-dupe-2',
-        name: 'Custom Push Beta',
-        type: 'push',
-        badge: 'DAY 1 · BETA',
-        cycleDay: 1,
-        isCore: true,
-        exercises: []
-      };
-
-      // Workouts with duplicate Day 1 replacing default Day 1
-      const withoutDay1 = initialWorkouts.filter(w => w.cycleDay !== 1);
-      const workoutsWithDuplicates = [...withoutDay1, dupe1, dupe2];
+      const routines = [...initialRoutines, archivedRoutine];
+      const ctx = createMockFitnessContext({ programs: [brokenProgram], routines });
 
       await act(async () => {
         root.render(
-          <CycleEditor workouts={workoutsWithDuplicates} onSelectWorkout={vi.fn()} />
+          <FitnessContext.Provider value={ctx}>
+            <CycleEditor program={brokenProgram} routines={routines} onSelectRoutine={vi.fn()} />
+          </FitnessContext.Provider>
         );
       });
 
-      // Exactly 8 cycle slots rendered in ascending order
+      expect(container.textContent).toContain('Schedule validation warnings');
       const cycleSlots = container.querySelectorAll('[data-testid^="cycle-slot-"]');
       expect(cycleSlots).toHaveLength(CYCLE_LENGTH);
-
-      // Slot 1 resolves via deterministic fallback to initial Push Day A
-      const slot1 = container.querySelector('[data-testid="cycle-slot-1"]')!;
-      expect(slot1.textContent).toContain('Push Day A');
-      expect(slot1.textContent).toContain('Fallback');
-
-      // Both duplicate core workouts are surfaced in the Needs Review repair section
-      const repairSection = container.querySelector('[data-testid="malformed-core-section"]')!;
-      expect(repairSection).not.toBeNull();
-      expect(repairSection.textContent).toContain('Needs Review / Inactive Core Routines');
-      expect(repairSection.querySelector('[data-testid="malformed-workout-custom-push-dupe-1"]')).not.toBeNull();
-      expect(repairSection.querySelector('[data-testid="malformed-workout-custom-push-dupe-2"]')).not.toBeNull();
-      expect(repairSection.textContent).toContain('DUPLICATE DAY 1');
     });
 
-    it('3. Missing core days: editor still displays all 8 sequential slots (1..8) with missing day resolving via canonical fallback', async () => {
-      // Remove Day 3 (Hybrid Day A)
-      const missingDay3Workouts = initialWorkouts.filter(w => w.cycleDay !== 3);
-
-      await act(async () => {
-        root.render(
-          <CycleEditor workouts={missingDay3Workouts} onSelectWorkout={vi.fn()} />
-        );
-      });
-
-      // Exactly 8 cycle slots rendered
-      const cycleSlots = container.querySelectorAll('[data-testid^="cycle-slot-"]');
-      expect(cycleSlots).toHaveLength(CYCLE_LENGTH);
-
-      // Slot 3 resolves via canonical fallback
-      const slot3 = container.querySelector('[data-testid="cycle-slot-3"]')!;
-      expect(slot3.textContent).toContain('Hybrid Day A');
-      expect(slot3.textContent).toContain('Fallback');
-    });
-
-    it('4. Invalid core day values (null, 0, 9, 2.5 fractional): excluded from cycle slots and displayed in Needs Review section with tap to edit', async () => {
-      const invalidWorkouts: Workout[] = [
-        {
-          id: 'invalid-null-day',
-          name: 'Core Workout Null Day',
-          type: 'custom',
-          badge: 'CORE',
-          isCore: true,
-          cycleDay: null,
-          exercises: []
-        },
-        {
-          id: 'invalid-zero-day',
-          name: 'Core Workout Day Zero',
-          type: 'custom',
-          badge: 'CORE',
-          isCore: true,
-          cycleDay: 0,
-          exercises: []
-        },
-        {
-          id: 'invalid-day-9',
-          name: 'Core Workout Day Nine',
-          type: 'custom',
-          badge: 'CORE',
-          isCore: true,
-          cycleDay: 9,
-          exercises: []
-        },
-        {
-          id: 'invalid-fractional-day',
-          name: 'Core Workout Day Two Point Five',
-          type: 'custom',
-          badge: 'CORE',
-          isCore: true,
-          cycleDay: 2.5,
-          exercises: []
-        }
-      ];
-
-      const fullList = [...initialWorkouts, ...invalidWorkouts];
-
-      await act(async () => {
-        root.render(
-          <CycleEditor workouts={fullList} onSelectWorkout={vi.fn()} />
-        );
-      });
-
-      // The 8-day progression section must remain exactly 8 items (1..8)
-      const cycleSlots = container.querySelectorAll('[data-testid^="cycle-slot-"]');
-      expect(cycleSlots).toHaveLength(CYCLE_LENGTH);
-
-      // None of the invalid workouts appear as numbered cycle slots
-      invalidWorkouts.forEach(iw => {
-        const matchingInCycle = Array.from(cycleSlots).find(slot => slot.textContent?.includes(iw.name));
-        expect(matchingInCycle).toBeUndefined();
-      });
-
-      // All 4 invalid core workouts appear in Needs Review section
-      const repairSection = container.querySelector('[data-testid="malformed-core-section"]')!;
-      expect(repairSection).not.toBeNull();
-      invalidWorkouts.forEach(iw => {
-        const item = repairSection.querySelector(`[data-testid="malformed-workout-${iw.id}"]`);
-        expect(item).not.toBeNull();
-        expect(item?.textContent).toContain(iw.name);
-      });
-    });
-
-    it('5. Valid core workouts appear in strictly ascending order from Day 1 through Day 8 with customizations preserved', async () => {
-      // Create a valid customized Day 2 workout
-      const customPull: Workout = {
+    it('3. Renders valid rotation slots in ascending order from Day 1 through Day 8 with customizations preserved', async () => {
+      const customPull = makeTestRoutine({
         id: 'custom-pull-day-2',
         name: 'Custom Hypertrophy Pull',
         type: 'pull',
         badge: 'DAY 2 · PULL',
-        cycleDay: 2,
-        isCore: true,
-        exercises: []
+        exerciseAssignments: []
+      });
+      const baseProgram = createInitialProgram('2026-10-01');
+      const customProgram: TrainingProgram = {
+        ...baseProgram,
+        schedule: {
+          mode: 'rotation',
+          anchorDate: '2026-10-01',
+          cycleLength: 8,
+          progressionMode: 'carry_forward',
+          slots: (baseProgram.schedule.mode === 'rotation' ? baseProgram.schedule.slots : []).map((s) =>
+            s.position === 2 ? { ...s, routineId: 'custom-pull-day-2' } : s
+          ),
+        },
       };
-
-      // Shuffled array order with custom Day 2
-      const modified = initialWorkouts.filter(w => w.cycleDay !== 2);
-      const shuffled = [customPull, ...modified].reverse();
+      const routines = [customPull, ...initialRoutines];
+      const ctx = createMockFitnessContext({ programs: [customProgram], routines });
 
       await act(async () => {
         root.render(
-          <CycleEditor workouts={shuffled} onSelectWorkout={vi.fn()} />
+          <FitnessContext.Provider value={ctx}>
+            <CycleEditor program={customProgram} routines={routines} onSelectRoutine={vi.fn()} />
+          </FitnessContext.Provider>
         );
       });
 
       const cycleSlots = container.querySelectorAll('[data-testid^="cycle-slot-"]');
       expect(cycleSlots).toHaveLength(CYCLE_LENGTH);
 
-      // Verify ascending day order
       const dayNumbers = Array.from(cycleSlots).map(el =>
         el.querySelector('.font-display')?.textContent?.trim()
       );
       expect(dayNumbers).toEqual(['1', '2', '3', '4', '5', '6', '7', '8']);
 
-      // Slot 2 must preserve the user's valid custom routine
       const slot2 = container.querySelector('[data-testid="cycle-slot-2"]')!;
       expect(slot2.textContent).toContain('Custom Hypertrophy Pull');
-      // No fallback indicator on valid user customization
-      expect(slot2.textContent).not.toContain('Fallback');
     });
 
-    it('6. Ordinary bonus workouts without a cycle-day assignment remain visible in auxiliary section', async () => {
-      const auxiliaryWorkout: Workout = {
-        id: 'core-conditioning',
-        name: 'Auxiliary Core Protocol',
-        type: 'custom',
-        badge: 'AUX',
-        isCore: false,
-        cycleDay: null,
-        exercises: []
-      };
+    it('4. Clicking Open Routine on a scheduled slot invokes onSelectRoutine with its routine ID', async () => {
+      const onSelectRoutine = vi.fn();
+      const program = createInitialProgram('2026-10-01');
+      const ctx = createMockFitnessContext({ programs: [program], routines: initialRoutines });
 
       await act(async () => {
         root.render(
-          <CycleEditor workouts={[...initialWorkouts, auxiliaryWorkout]} onSelectWorkout={vi.fn()} />
+          <FitnessContext.Provider value={ctx}>
+            <CycleEditor program={program} routines={initialRoutines} onSelectRoutine={onSelectRoutine} />
+          </FitnessContext.Provider>
         );
       });
 
-      expect(container.textContent).toContain('Bonus & Auxiliary Protocols');
-      expect(container.textContent).toContain('Auxiliary Core Protocol');
-    });
-
-    it('7. Clicking a malformed core workout in Needs Review invokes onSelectWorkout with its ID for user repair', async () => {
-      const onSelectWorkout = vi.fn();
-      const malformedWorkout: Workout = {
-        id: 'repairable-workout-9',
-        name: 'Repairable Core Routine',
-        type: 'custom',
-        badge: 'DAY 9',
-        isCore: true,
-        cycleDay: 9,
-        exercises: []
-      };
+      const slot1 = container.querySelector('[data-testid="cycle-slot-1"]')!;
+      const openBtn = Array.from(slot1.querySelectorAll('button')).find(
+        b => b.textContent?.includes('Open Routine')
+      ) as HTMLButtonElement;
+      expect(openBtn).toBeDefined();
 
       await act(async () => {
-        root.render(
-          <CycleEditor workouts={[...initialWorkouts, malformedWorkout]} onSelectWorkout={onSelectWorkout} />
-        );
+        openBtn.click();
       });
 
-      const repairCard = container.querySelector('[data-testid="malformed-workout-repairable-workout-9"]') as HTMLElement;
-      expect(repairCard).not.toBeNull();
-
-      await act(async () => {
-        repairCard.click();
-      });
-
-      expect(onSelectWorkout).toHaveBeenCalledTimes(1);
-      expect(onSelectWorkout).toHaveBeenCalledWith('repairable-workout-9');
+      expect(onSelectRoutine).toHaveBeenCalledTimes(1);
+      expect(onSelectRoutine).toHaveBeenCalledWith('push-a');
     });
   });
 
@@ -681,7 +636,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       container.remove();
     });
 
-    it('Scenario 1: Complete expected core workout: log persisted, anchor aligned, draft cleared in order', async () => {
+    it('Scenario 1: Complete expected core workout: log persisted, anchor untouched, draft cleared in order', async () => {
       const today = dk();
       const callOrder: string[] = [];
       const mockAddLog = vi.fn().mockImplementation(async () => {
@@ -695,12 +650,8 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         callOrder.push('clearActiveSession');
       });
 
-      const pushAWorkout = initialWorkouts.find(w => w.id === 'push-a')!;
-      expect(pushAWorkout.cycleDay).toBe(1);
-
-      // Scheduled Day 1 matches active workout Day 1
       const contextValue = createMockFitnessContext({
-        appState: { cycleStart: today },
+        appState: makeTestAppState({ cycleStart: today }),
         addLog: mockAddLog,
         updateCycleStart: mockUpdateCycleStart,
         clearActiveSession: mockClearActiveSession
@@ -716,6 +667,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
                 {
                   index: derivedIndex,
                   getLatestForExercise: () => null,
+                  getLatestForAssignment: () => null,
                   getWeightPRForExercise: () => null,
                   getE1RMPRForExercise: () => null,
                   getHistoryForExercise: () => []
@@ -723,7 +675,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
               }
             >
               <ConfirmContext.Provider value={{ confirm: vi.fn().mockResolvedValue(true) }}>
-                <SessionView workoutId="push-a" onExit={vi.fn()} />
+                <SessionView routineId="push-a" onExit={vi.fn()} />
               </ConfirmContext.Provider>
             </FitnessDerivedContext.Provider>
           </FitnessContext.Provider>
@@ -746,15 +698,10 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         confirmBtn!.click();
       });
 
-      // Verify transaction sequence:
-      // 1. Log persisted
       expect(mockAddLog).toHaveBeenCalledTimes(1);
-      // 2. Realignment NOT called because scheduledDay === activeWorkout.cycleDay
       expect(mockUpdateCycleStart).not.toHaveBeenCalled();
-      // 3. Active session cleared
       expect(mockClearActiveSession).toHaveBeenCalledTimes(1);
       expect(callOrder).toEqual(['addLog', 'clearActiveSession']);
-      // 4. Session cleared / summary view rendered
       expect(container.textContent).toContain('Session Cleared');
     });
 
@@ -772,9 +719,8 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         callOrder.push('clearActiveSession');
       });
 
-      // Missing/empty cycleStart when user completes Day 5
       const contextValue = createMockFitnessContext({
-        appState: { cycleStart: '' },
+        appState: makeTestAppState({ cycleStart: '' }),
         addLog: mockAddLog,
         updateCycleStart: mockUpdateCycleStart,
         clearActiveSession: mockClearActiveSession
@@ -790,6 +736,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
                 {
                   index: derivedIndex,
                   getLatestForExercise: () => null,
+                  getLatestForAssignment: () => null,
                   getWeightPRForExercise: () => null,
                   getE1RMPRForExercise: () => null,
                   getHistoryForExercise: () => []
@@ -797,7 +744,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
               }
             >
               <ConfirmContext.Provider value={{ confirm: vi.fn().mockResolvedValue(true) }}>
-                <SessionView workoutId="push-b" onExit={vi.fn()} />
+                <SessionView routineId="push-b" onExit={vi.fn()} />
               </ConfirmContext.Provider>
             </FitnessDerivedContext.Provider>
           </FitnessContext.Provider>
@@ -825,8 +772,6 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       const expectedAdjustedAnchor = getAdjustedCycleStart(5, today);
       expect(mockUpdateCycleStart).toHaveBeenCalledWith(expectedAdjustedAnchor);
       expect(mockClearActiveSession).toHaveBeenCalledTimes(1);
-
-      // Verify exact sequence: addLog -> updateCycleStart -> clearActiveSession
       expect(callOrder).toEqual(['addLog', 'updateCycleStart', 'clearActiveSession']);
     });
 
@@ -836,9 +781,8 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       const mockUpdateCycleStart = vi.fn().mockResolvedValue(undefined);
       const mockClearActiveSession = vi.fn();
 
-      // Scheduled Day 1, user completes Day 5 while a valid cycleStart is already anchored
       const contextValue = createMockFitnessContext({
-        appState: { cycleStart: today },
+        appState: makeTestAppState({ cycleStart: today }),
         addLog: mockAddLog,
         updateCycleStart: mockUpdateCycleStart,
         clearActiveSession: mockClearActiveSession
@@ -854,6 +798,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
                 {
                   index: derivedIndex,
                   getLatestForExercise: () => null,
+                  getLatestForAssignment: () => null,
                   getWeightPRForExercise: () => null,
                   getE1RMPRForExercise: () => null,
                   getHistoryForExercise: () => []
@@ -861,7 +806,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
               }
             >
               <ConfirmContext.Provider value={{ confirm: vi.fn().mockResolvedValue(true) }}>
-                <SessionView workoutId="push-b" onExit={vi.fn()} />
+                <SessionView routineId="push-b" onExit={vi.fn()} />
               </ConfirmContext.Provider>
             </FitnessDerivedContext.Provider>
           </FitnessContext.Provider>
@@ -895,19 +840,17 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       const mockUpdateCycleStart = vi.fn().mockResolvedValue(undefined);
       const mockClearActiveSession = vi.fn();
 
-      const bonusWorkout: Workout = {
+      const bonusRoutine = makeTestRoutine({
         id: 'bonus-mobility',
         name: 'Bonus Mobility Protocol',
         badge: 'BONUS',
         type: 'date',
-        isCore: false,
-        cycleDay: 1, // Bonus workout with accidental cycleDay
-        exercises: []
-      };
+        exerciseAssignments: []
+      });
 
       const contextValue = createMockFitnessContext({
-        workouts: [...initialWorkouts, bonusWorkout],
-        appState: { cycleStart: today },
+        routines: [...initialRoutines, bonusRoutine],
+        appState: makeTestAppState({ cycleStart: today }),
         addLog: mockAddLog,
         updateCycleStart: mockUpdateCycleStart,
         clearActiveSession: mockClearActiveSession
@@ -923,6 +866,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
                 {
                   index: derivedIndex,
                   getLatestForExercise: () => null,
+                  getLatestForAssignment: () => null,
                   getWeightPRForExercise: () => null,
                   getE1RMPRForExercise: () => null,
                   getHistoryForExercise: () => []
@@ -930,7 +874,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
               }
             >
               <ConfirmContext.Provider value={{ confirm: vi.fn().mockResolvedValue(true) }}>
-                <SessionView workoutId="bonus-mobility" onExit={vi.fn()} />
+                <SessionView routineId="bonus-mobility" onExit={vi.fn()} />
               </ConfirmContext.Provider>
             </FitnessDerivedContext.Provider>
           </FitnessContext.Provider>
@@ -946,7 +890,6 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       });
 
       expect(mockAddLog).toHaveBeenCalledTimes(1);
-      // Bonus workout MUST NEVER alter cycleStart!
       expect(mockUpdateCycleStart).not.toHaveBeenCalled();
       expect(mockClearActiveSession).toHaveBeenCalledTimes(1);
     });
@@ -958,7 +901,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       const mockClearActiveSession = vi.fn();
 
       const contextValue = createMockFitnessContext({
-        appState: { cycleStart: today },
+        appState: makeTestAppState({ cycleStart: today }),
         addLog: mockAddLog,
         updateCycleStart: mockUpdateCycleStart,
         clearActiveSession: mockClearActiveSession
@@ -974,6 +917,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
                 {
                   index: derivedIndex,
                   getLatestForExercise: () => null,
+                  getLatestForAssignment: () => null,
                   getWeightPRForExercise: () => null,
                   getE1RMPRForExercise: () => null,
                   getHistoryForExercise: () => []
@@ -981,7 +925,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
               }
             >
               <ConfirmContext.Provider value={{ confirm: vi.fn().mockResolvedValue(true) }}>
-                <SessionView workoutId="push-b" onExit={vi.fn()} />
+                <SessionView routineId="push-b" onExit={vi.fn()} />
               </ConfirmContext.Provider>
             </FitnessDerivedContext.Provider>
           </FitnessContext.Provider>
@@ -1005,30 +949,20 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       });
 
       expect(mockAddLog).toHaveBeenCalledTimes(1);
-      // Because persistence failed:
-      // 1. updateCycleStart must NOT have been called
       expect(mockUpdateCycleStart).not.toHaveBeenCalled();
-      // 2. clearActiveSession must NOT have been called
       expect(mockClearActiveSession).not.toHaveBeenCalled();
-      // 3. Completion summary must NOT be shown
       expect(container.textContent).not.toContain('Session Cleared');
-      // 4. Active session screen remains rendered and interactive
       expect(finishBtn).toBeDefined();
     });
 
     it('Failure Contract: updateCycleStart absorbs cloud failure internally while local update succeeds', async () => {
       const today = dk();
-      // As implemented in useFitnessLogs.ts: updateCycleStart updates local appState and catches cloud errors,
-      // resolving cleanly so callers proceed with session completion offline-first.
-      const mockAddLog = vi.fn().mockResolvedValue({ success: true, localPersisted: true, cloudSynced: true });
-      const mockUpdateCycleStart = vi.fn().mockImplementation(async () => {
-        // Simulates local state update succeeding while cloud sync is queued/failed
-        return Promise.resolve();
-      });
+      const mockAddLog = vi.fn().mockResolvedValue({ success: true, localPersisted: true, cloudPersisted: true, cloudAttempted: true });
+      const mockUpdateCycleStart = vi.fn().mockImplementation(async () => Promise.resolve());
       const mockClearActiveSession = vi.fn();
 
       const contextValue = createMockFitnessContext({
-        appState: { cycleStart: '' },
+        appState: makeTestAppState({ cycleStart: '' }),
         addLog: mockAddLog,
         updateCycleStart: mockUpdateCycleStart,
         clearActiveSession: mockClearActiveSession
@@ -1044,6 +978,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
                 {
                   index: derivedIndex,
                   getLatestForExercise: () => null,
+                  getLatestForAssignment: () => null,
                   getWeightPRForExercise: () => null,
                   getE1RMPRForExercise: () => null,
                   getHistoryForExercise: () => []
@@ -1051,7 +986,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
               }
             >
               <ConfirmContext.Provider value={{ confirm: vi.fn().mockResolvedValue(true) }}>
-                <SessionView workoutId="push-b" onExit={vi.fn()} />
+                <SessionView routineId="push-b" onExit={vi.fn()} />
               </ConfirmContext.Provider>
             </FitnessDerivedContext.Provider>
           </FitnessContext.Provider>
@@ -1082,15 +1017,18 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
 
     it('Scenario 8: Idempotent completion retry after updateCycleStart failure does not create a second log', async () => {
       const today = dk();
-      const recordedLogs: Record<string, any> = {};
+      const recordedLogs: Record<string, SessionLog> = {};
       let currentActiveSession: any = {
-        workoutId: 'push-b',
+        draftSchemaVersion: ACTIVE_SESSION_DRAFT_VERSION,
+        routineId: 'push-b',
+        routineSnapshot: { name: 'Push Day B', type: 'push' },
+        exerciseSnapshots: {},
         startTime: Date.now() - 60000,
-        sets: {},
+        sessionSets: {},
       };
       let failCycleUpdate = true;
 
-      const mockAddLog = vi.fn().mockImplementation(async (id: string, log: any) => {
+      const mockAddLog = vi.fn().mockImplementation(async (id: string, log: SessionLog) => {
         recordedLogs[id] = log;
         return { success: true, localPersisted: true, cloudPersisted: false, cloudAttempted: false };
       });
@@ -1107,7 +1045,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
 
       const renderSession = async () => {
         const contextValue = createMockFitnessContext({
-          appState: { cycleStart: '' },
+          appState: makeTestAppState({ cycleStart: '' }),
           logs: { ...recordedLogs },
           activeSession: currentActiveSession,
           addLog: mockAddLog,
@@ -1123,6 +1061,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
                   {
                     index: derivedIndex,
                     getLatestForExercise: () => null,
+                    getLatestForAssignment: () => null,
                     getWeightPRForExercise: () => null,
                     getE1RMPRForExercise: () => null,
                     getHistoryForExercise: () => []
@@ -1130,7 +1069,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
                 }
               >
                 <ConfirmContext.Provider value={{ confirm: vi.fn().mockResolvedValue(true) }}>
-                  <SessionView workoutId="push-b" onExit={vi.fn()} />
+                  <SessionView routineId="push-b" onExit={vi.fn()} />
                 </ConfirmContext.Provider>
               </FitnessDerivedContext.Provider>
             </FitnessContext.Provider>
@@ -1203,16 +1142,19 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       try {
         const today = dk();
         localStorage.clear();
-        const pushAWorkout = initialWorkouts.find(w => w.id === 'push-a')!;
-        const firstExDefId = pushAWorkout.exercises[0].exerciseDefinitionId;
-        const programmedTotalSets = pushAWorkout.exercises.reduce((sum, ex) => sum + (ex.sets || 0), 0);
+        const pushARoutine = initialRoutines.find(r => r.id === 'push-a')!;
+        const firstAssignmentId = pushARoutine.exerciseAssignments[0].id;
+        const programmedTotalSets = pushARoutine.exerciseAssignments.reduce((sum, ex) => sum + (ex.prescribedSets || 0), 0);
 
         // Seed active draft with 2 completed sets (100x8 = 800, 120x5 = 600 => total 1400 kg)
         localStorage.setItem('gl_active_session', JSON.stringify({
-          workoutId: 'push-a',
+          draftSchemaVersion: ACTIVE_SESSION_DRAFT_VERSION,
+          routineId: 'push-a',
+          routineSnapshot: { name: pushARoutine.name, type: pushARoutine.type, badge: pushARoutine.badge },
+          exerciseSnapshots: {},
           startTime: Date.now() - 120000,
           sessionSets: {
-            [firstExDefId]: [
+            [firstAssignmentId]: [
               { id: 's1', weight: '100', reps: '8', done: true },
               { id: 's2', weight: '120', reps: '5', done: true }
             ]
@@ -1220,7 +1162,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         }));
 
         const contextValue = createMockFitnessContext({
-          appState: { cycleStart: today },
+          appState: makeTestAppState({ cycleStart: today }),
           addLog: vi.fn().mockResolvedValue({ success: true, localPersisted: true, cloudPersisted: false, cloudAttempted: false }),
         });
 
@@ -1235,6 +1177,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
                     {
                       index: derivedIndex,
                       getLatestForExercise: () => null,
+                      getLatestForAssignment: () => null,
                       getWeightPRForExercise: () => null,
                       getE1RMPRForExercise: () => null,
                       getHistoryForExercise: () => []
@@ -1242,7 +1185,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
                   }
                 >
                   <ConfirmContext.Provider value={{ confirm: vi.fn().mockResolvedValue(true) }}>
-                    <SessionView workoutId="push-a" onExit={vi.fn()} />
+                    <SessionView routineId="push-a" onExit={vi.fn()} />
                   </ConfirmContext.Provider>
                 </FitnessDerivedContext.Provider>
               </ActiveSessionProvider>
@@ -1303,7 +1246,9 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       return (
         <div>
           <span data-testid="todayStr">{derived.todayStr}</span>
-          <span data-testid="nextCycleDay">{derived.nextCycleDay}</span>
+          <span data-testid="nextCycleDay">
+            {derived.todayDayState?.effectivePosition ?? derived.todayDayState?.schedulePosition ?? ''}
+          </span>
         </div>
       );
     };
@@ -1313,11 +1258,14 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       vi.setSystemTime(initialDate);
 
       const cycleStart = '2026-10-01'; // Day 1 on 2026-10-01
-      const logs = {
-        'log-1': { id: 'log-1', workoutId: 'push-a', date: '2026-10-01', complete: true, durationMinutes: 45, sets: {} },
-        'log-2': { id: 'log-2', workoutId: 'pull-a', date: '2026-10-02', complete: true, durationMinutes: 45, sets: {} }
+      const logs: Record<string, SessionLog> = {
+        'log-1': makeTestSessionLog({ id: 'log-1', routineId: 'push-a', date: '2026-10-01', complete: true, durationMinutes: 45, sets: {} }),
+        'log-2': makeTestSessionLog({ id: 'log-2', routineId: 'pull-a', date: '2026-10-02', complete: true, durationMinutes: 45, sets: {} })
       };
-      const contextValue = createMockFitnessContext({ appState: { cycleStart }, logs });
+      const contextValue = createMockFitnessContext({
+        appState: makeTestAppState({ cycleStart }),
+        logs
+      });
 
       await act(async () => {
         root.render(
@@ -1364,7 +1312,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
     it('Scenario 8b: Midnight rollover carries forward incomplete workout when missed', async () => {
       vi.setSystemTime(new Date(2026, 9, 1, 23, 59, 58));
       const contextValue = createMockFitnessContext({
-        appState: { cycleStart: '2026-10-01' },
+        appState: makeTestAppState({ cycleStart: '2026-10-01' }),
         logs: {} // Day 1 not completed
       });
 
@@ -1419,11 +1367,11 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       vi.setSystemTime(new Date(2026, 9, 4, 10, 0, 0));
 
       const contextValue = createMockFitnessContext({
-        appState: { cycleStart },
+        appState: makeTestAppState({ cycleStart }),
         logs: {
-          'l1': { id: 'l1', workoutId: 'push-a', date: '2026-10-01', complete: true, durationMinutes: 45, sets: {} },
-          'l2': { id: 'l2', workoutId: 'pull-a', date: '2026-10-02', complete: true, durationMinutes: 45, sets: {} },
-          'l3': { id: 'l3', workoutId: 'hybrid-a', date: '2026-10-03', complete: true, durationMinutes: 45, sets: {} }
+          'l1': makeTestSessionLog({ id: 'l1', routineId: 'push-a', date: '2026-10-01', complete: true, durationMinutes: 45, sets: {} }),
+          'l2': makeTestSessionLog({ id: 'l2', routineId: 'pull-a', date: '2026-10-02', complete: true, durationMinutes: 45, sets: {} }),
+          'l3': makeTestSessionLog({ id: 'l3', routineId: 'hybrid-a', date: '2026-10-03', complete: true, durationMinutes: 45, sets: {} })
         }
       });
 
@@ -1440,13 +1388,13 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         );
       });
 
-      // Verify Dashboard reflects Day 4 Rest Protocol (no duplicated DAY 4 · REST badge)
+      // Verify Dashboard reflects Day 4 Rest Protocol
       expect(container.textContent).toContain('DAY 4 / 8');
       expect(container.textContent).not.toContain('DAY 4 · REST');
       expect(container.textContent).toContain('Recovery Day');
       expect(container.textContent).toContain('Rest Day');
 
-      // 2. Render Calendar surface and click Day 4 cell to verify identical workout resolution
+      // 2. Render Calendar surface and click Day 4 cell to verify identical protocol card
       act(() => {
         root.unmount();
       });
@@ -1466,7 +1414,6 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
 
       expect(container.textContent).toContain('Schedule & Consistency');
 
-      // Click the Day 4 cell in Calendar grid to inspect the resolved protocol card
       const day4Btn = container.querySelector('[data-testid="calendar-day-2026-10-04"]') as HTMLElement;
       expect(day4Btn).not.toBeNull();
 
@@ -1475,8 +1422,8 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         vi.advanceTimersByTime(50);
       });
 
-      // Calendar preview card confirms identical Recovery Day identity
-      expect(container.textContent).toContain('Rest & Adaptation Protocol');
+      expect(container.textContent).toContain('Recovery Day');
+      expect(container.textContent).toContain('SCHEDULED REST');
     });
 
     it('2. Day 4 -> Day 5: Push B appears automatically without a recovery-day log on both Dashboard and Calendar', async () => {
@@ -1484,12 +1431,11 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       vi.setSystemTime(new Date(2026, 9, 5, 10, 0, 0));
 
       const contextValue = createMockFitnessContext({
-        appState: { cycleStart },
+        appState: makeTestAppState({ cycleStart }),
         logs: {
-          'l1': { id: 'l1', workoutId: 'push-a', date: '2026-10-01', complete: true, durationMinutes: 45, sets: {} },
-          'l2': { id: 'l2', workoutId: 'pull-a', date: '2026-10-02', complete: true, durationMinutes: 45, sets: {} },
-          'l3': { id: 'l3', workoutId: 'hybrid-a', date: '2026-10-03', complete: true, durationMinutes: 45, sets: {} }
-          // No log on 2026-10-04 Recovery Day
+          'l1': makeTestSessionLog({ id: 'l1', routineId: 'push-a', date: '2026-10-01', complete: true, durationMinutes: 45, sets: {} }),
+          'l2': makeTestSessionLog({ id: 'l2', routineId: 'pull-a', date: '2026-10-02', complete: true, durationMinutes: 45, sets: {} }),
+          'l3': makeTestSessionLog({ id: 'l3', routineId: 'hybrid-a', date: '2026-10-03', complete: true, durationMinutes: 45, sets: {} })
         }
       });
 
@@ -1505,13 +1451,10 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         );
       });
 
-      // Day 5 Push B automatically appears on Dashboard
       expect(container.textContent).toContain('DAY 5 / 8');
-      expect(container.textContent).toContain('PUSH B');
       expect(container.textContent).toContain('Push Day B');
       expect(container.textContent).toContain('Start Session');
 
-      // Render Calendar on Day 5 and click Day 5 cell
       act(() => {
         root.unmount();
       });
@@ -1537,9 +1480,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         vi.advanceTimersByTime(50);
       });
 
-      // Calendar resolves identical Push Day B routine
-      expect(container.textContent).toContain('Push Day B');
-      expect(container.textContent).toContain('DAY 5 · PUSH B');
+      expect(container.textContent).toContain('TODAY: Push Day B');
     });
 
     it('3. Day 8 -> Day 1: Push A appears automatically without a Day 8 log on both surfaces', async () => {
@@ -1547,15 +1488,14 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       vi.setSystemTime(new Date(2026, 9, 9, 10, 0, 0));
 
       const contextValue = createMockFitnessContext({
-        appState: { cycleStart },
+        appState: makeTestAppState({ cycleStart }),
         logs: {
-          'l1': { id: 'l1', workoutId: 'push-a', date: '2026-10-01', complete: true, durationMinutes: 45, sets: {} },
-          'l2': { id: 'l2', workoutId: 'pull-a', date: '2026-10-02', complete: true, durationMinutes: 45, sets: {} },
-          'l3': { id: 'l3', workoutId: 'hybrid-a', date: '2026-10-03', complete: true, durationMinutes: 45, sets: {} },
-          'l5': { id: 'l5', workoutId: 'push-b', date: '2026-10-05', complete: true, durationMinutes: 45, sets: {} },
-          'l6': { id: 'l6', workoutId: 'pull-b', date: '2026-10-06', complete: true, durationMinutes: 45, sets: {} },
-          'l7': { id: 'l7', workoutId: 'hybrid-b', date: '2026-10-07', complete: true, durationMinutes: 45, sets: {} }
-          // No log on 2026-10-08 Recovery Day
+          'l1': makeTestSessionLog({ id: 'l1', routineId: 'push-a', date: '2026-10-01', complete: true, durationMinutes: 45, sets: {} }),
+          'l2': makeTestSessionLog({ id: 'l2', routineId: 'pull-a', date: '2026-10-02', complete: true, durationMinutes: 45, sets: {} }),
+          'l3': makeTestSessionLog({ id: 'l3', routineId: 'hybrid-a', date: '2026-10-03', complete: true, durationMinutes: 45, sets: {} }),
+          'l5': makeTestSessionLog({ id: 'l5', routineId: 'push-b', date: '2026-10-05', complete: true, durationMinutes: 45, sets: {} }),
+          'l6': makeTestSessionLog({ id: 'l6', routineId: 'pull-b', date: '2026-10-06', complete: true, durationMinutes: 45, sets: {} }),
+          'l7': makeTestSessionLog({ id: 'l7', routineId: 'hybrid-b', date: '2026-10-07', complete: true, durationMinutes: 45, sets: {} })
         }
       });
 
@@ -1572,10 +1512,8 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       });
 
       expect(container.textContent).toContain('DAY 1 / 8');
-      expect(container.textContent).toContain('PUSH A');
       expect(container.textContent).toContain('Push Day A');
 
-      // Render Calendar on Day 9 (Day 1 of next cycle)
       act(() => {
         root.unmount();
       });
@@ -1601,17 +1539,15 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         vi.advanceTimersByTime(50);
       });
 
-      expect(container.textContent).toContain('Push Day A');
-      expect(container.textContent).toContain('DAY 1 · PUSH A');
+      expect(container.textContent).toContain('TODAY: Push Day A');
     });
 
     it('4. Missed core training days carry forward incomplete core workout across Dashboard & Calendar without jumping ahead', async () => {
       const cycleStart = '2026-10-01';
-      // Missed 2026-10-01 and 2026-10-02 with zero logs -> on 2026-10-03 Push Day A must carry forward
       vi.setSystemTime(new Date(2026, 9, 3, 10, 0, 0));
 
       const contextValue = createMockFitnessContext({
-        appState: { cycleStart },
+        appState: makeTestAppState({ cycleStart }),
         logs: {}
       });
 
@@ -1628,10 +1564,8 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       });
 
       expect(container.textContent).toContain('DAY 1 / 8');
-      expect(container.textContent).toContain('PUSH A');
       expect(container.textContent).toContain('Push Day A');
 
-      // Calendar verifies 2026-10-03 TODAY is Push Day A and past 2026-10-01 was MISSED Push Day A
       act(() => {
         root.unmount();
       });
@@ -1665,26 +1599,36 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       expect(container.textContent).toContain('MISSED: Push Day A');
     });
 
-    it('5. Duplicate Day 1 in workouts library resolves through deterministic fallback on both surfaces', async () => {
-      const cycleStart = '2026-10-01'; // Day 1
+    it('5. Custom program slot overrides resolve consistently on both Dashboard and Calendar', async () => {
+      const cycleStart = '2026-10-01';
       vi.setSystemTime(new Date(2026, 9, 1, 10, 0, 0));
 
-      const duplicateWorkouts: Workout[] = [
-        {
-          id: 'custom-push-competing',
-          name: 'Competing Push Day',
-          type: 'push',
-          badge: 'DAY 1 · COMPETING',
-          cycleDay: 1,
-          isCore: true,
-          exercises: []
+      const customPush = makeTestRoutine({
+        id: 'custom-push-competing',
+        name: 'Custom Strength Push',
+        type: 'push',
+        badge: 'DAY 1 · CUSTOM',
+        exerciseAssignments: []
+      });
+      const baseProg = createInitialProgram(cycleStart);
+      const customProg = makeTestProgram({
+        ...baseProg,
+        routineIds: ['custom-push-competing', ...baseProg.routineIds.slice(1)],
+        schedule: {
+          mode: 'rotation',
+          anchorDate: cycleStart,
+          cycleLength: 8,
+          progressionMode: 'carry_forward',
+          slots: (baseProg.schedule.mode === 'rotation' ? baseProg.schedule.slots : []).map((s) =>
+            s.position === 1 ? { ...s, routineId: 'custom-push-competing' } : s
+          ),
         },
-        ...initialWorkouts
-      ];
+      });
 
       const contextValue = createMockFitnessContext({
-        workouts: duplicateWorkouts,
-        appState: { cycleStart }
+        programs: [customProg],
+        routines: [customPush, ...initialRoutines],
+        appState: makeTestAppState({ cycleStart, activeProgramId: customProg.id })
       });
 
       await act(async () => {
@@ -1699,13 +1643,9 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         );
       });
 
-      // Deterministic fallback resolves to canonical Push Day A on Dashboard
       expect(container.textContent).toContain('DAY 1 / 8');
-      expect(container.textContent).toContain('PUSH A');
-      expect(container.textContent).toContain('Push Day A');
-      expect(container.textContent).not.toContain('Competing Push Day');
+      expect(container.textContent).toContain('Custom Strength Push');
 
-      // Verify Calendar also resolves to canonical Push Day A fallback
       act(() => {
         root.unmount();
       });
@@ -1731,23 +1671,20 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         vi.advanceTimersByTime(50);
       });
 
-      expect(container.textContent).toContain('Push Day A');
-      expect(container.textContent).toContain('DAY 1 · PUSH A');
-      expect(container.textContent).not.toContain('Competing Push Day');
+      expect(container.textContent).toContain('TODAY: Custom Strength Push');
     });
 
-    it('6. Missing core day (Day 3 missing) resolves to canonical Hybrid Day A on both surfaces', async () => {
+    it('6. Missing routine reference on Day 3 renders Schedule Out of Sync cleanly without crashing', async () => {
       const cycleStart = '2026-10-01';
-      // 2026-10-03 is Day 3 after completing Days 1 & 2
       vi.setSystemTime(new Date(2026, 9, 3, 10, 0, 0));
 
-      const withoutDay3 = initialWorkouts.filter(w => w.cycleDay !== 3);
+      const withoutDay3 = initialRoutines.filter(r => r.id !== 'hybrid-a');
       const contextValue = createMockFitnessContext({
-        workouts: withoutDay3,
-        appState: { cycleStart },
+        routines: withoutDay3,
+        appState: makeTestAppState({ cycleStart }),
         logs: {
-          'l1': { id: 'l1', workoutId: 'push-a', date: '2026-10-01', complete: true, durationMinutes: 45, sets: {} },
-          'l2': { id: 'l2', workoutId: 'pull-a', date: '2026-10-02', complete: true, durationMinutes: 45, sets: {} }
+          'l1': makeTestSessionLog({ id: 'l1', routineId: 'push-a', date: '2026-10-01', complete: true, durationMinutes: 45, sets: {} }),
+          'l2': makeTestSessionLog({ id: 'l2', routineId: 'pull-a', date: '2026-10-02', complete: true, durationMinutes: 45, sets: {} })
         }
       });
 
@@ -1763,52 +1700,20 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         );
       });
 
-      // Dashboard shows canonical Hybrid Day A fallback
-      expect(container.textContent).toContain('DAY 3 / 8');
-      expect(container.textContent).toContain('HYBRID A');
-      expect(container.textContent).toContain('Hybrid Day A');
-
-      // Calendar shows identical fallback
-      act(() => {
-        root.unmount();
-      });
-      container = document.createElement('div');
-      document.body.appendChild(container);
-      root = createRoot(container);
-
-      await act(async () => {
-        root.render(
-          <FitnessContext.Provider value={contextValue}>
-            <FitnessDerivedProvider>
-              <Calendar onNavigateToHistory={vi.fn()} />
-            </FitnessDerivedProvider>
-          </FitnessContext.Provider>
-        );
-      });
-
-      const day3Btn = container.querySelector('[data-testid="calendar-day-2026-10-03"]') as HTMLElement;
-      expect(day3Btn).not.toBeNull();
-
-      await act(async () => {
-        day3Btn.click();
-        vi.advanceTimersByTime(50);
-      });
-
-      expect(container.textContent).toContain('Hybrid Day A');
-      expect(container.textContent).toContain('DAY 3 · HYBRID A');
+      expect(container.textContent).toContain('Schedule Out of Sync');
     });
 
     it('7. Completing carried-forward Push A via SessionView persists log WITHOUT shifting cycleStart', async () => {
-      const cycleStart = '2026-10-01'; // Day 1 was yesterday
-      vi.setSystemTime(new Date(2026, 9, 2, 10, 0, 0)); // Today is 2026-10-02
+      const cycleStart = '2026-10-01';
+      vi.setSystemTime(new Date(2026, 9, 2, 10, 0, 0));
 
       const mockAddLog = vi.fn().mockResolvedValue({ success: true, localPersisted: true, cloudPersisted: false, cloudAttempted: false });
       const mockUpdateCycleStart = vi.fn().mockResolvedValue(undefined);
       const mockClearActiveSession = vi.fn();
 
       const contextValue = createMockFitnessContext({
-        appState: { cycleStart },
-        logs: {}, // Push A missed on 2026-10-01
+        appState: makeTestAppState({ cycleStart }),
+        logs: {},
         addLog: mockAddLog,
         updateCycleStart: mockUpdateCycleStart,
         clearActiveSession: mockClearActiveSession
@@ -1819,7 +1724,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
           <FitnessContext.Provider value={contextValue}>
             <FitnessDerivedProvider>
               <ConfirmContext.Provider value={{ confirm: vi.fn().mockResolvedValue(true) }}>
-                <SessionView workoutId="push-a" onExit={vi.fn()} />
+                <SessionView routineId="push-a" onExit={vi.fn()} />
               </ConfirmContext.Provider>
             </FitnessDerivedProvider>
           </FitnessContext.Provider>
@@ -1843,7 +1748,6 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         confirmBtn!.click();
       });
 
-      // Push A matches the carried-forward expectation -> no cycleStart overwrite
       expect(mockAddLog).toHaveBeenCalledTimes(1);
       expect(mockUpdateCycleStart).not.toHaveBeenCalled();
       expect(mockClearActiveSession).toHaveBeenCalledTimes(1);
@@ -1851,18 +1755,18 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
 
     it('8. Completing out-of-order Push B via SessionView preserves valid cycleStart and advances tomorrow to Pull B across Dashboard & Calendar', async () => {
       const initialCycleStart = '2026-10-01';
-      vi.setSystemTime(new Date(2026, 9, 2, 10, 0, 0)); // 2026-10-02 after missing Day 1
+      vi.setSystemTime(new Date(2026, 9, 2, 10, 0, 0));
 
-      const recordedLogs: Record<string, any> = {};
+      const recordedLogs: Record<string, SessionLog> = {};
 
-      const mockAddLog = vi.fn().mockImplementation(async (id: string, log: any) => {
+      const mockAddLog = vi.fn().mockImplementation(async (id: string, log: SessionLog) => {
         recordedLogs[id] = log;
         return { success: true, localPersisted: true, cloudPersisted: false, cloudAttempted: false };
       });
       const mockUpdateCycleStart = vi.fn().mockResolvedValue(undefined);
 
       const sessionContext = createMockFitnessContext({
-        appState: { cycleStart: initialCycleStart },
+        appState: makeTestAppState({ cycleStart: initialCycleStart }),
         logs: {},
         addLog: mockAddLog,
         updateCycleStart: mockUpdateCycleStart,
@@ -1874,7 +1778,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
           <FitnessContext.Provider value={sessionContext}>
             <FitnessDerivedProvider>
               <ConfirmContext.Provider value={{ confirm: vi.fn().mockResolvedValue(true) }}>
-                <SessionView workoutId="push-b" onExit={vi.fn()} />
+                <SessionView routineId="push-b" onExit={vi.fn()} />
               </ConfirmContext.Provider>
             </FitnessDerivedProvider>
           </FitnessContext.Provider>
@@ -1899,13 +1803,12 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       });
 
       expect(mockAddLog).toHaveBeenCalledTimes(1);
-      // Valid cycleStart must NOT be rewritten so historical Adherence / Calendar days stay intact
       expect(mockUpdateCycleStart).not.toHaveBeenCalled();
 
-      // Advance to next calendar day (2026-10-03): both Dashboard & Calendar resolve Day 6 (Pull B) while preserving original cycleStart
+      // Advance to next calendar day (2026-10-03): both Dashboard & Calendar resolve Day 6 (Pull B)
       vi.setSystemTime(new Date(2026, 9, 3, 10, 0, 0));
       const nextDayContext = createMockFitnessContext({
-        appState: { cycleStart: initialCycleStart },
+        appState: makeTestAppState({ cycleStart: initialCycleStart }),
         logs: { ...recordedLogs }
       });
 
@@ -1929,7 +1832,6 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       });
 
       expect(container.textContent).toContain('DAY 6 / 8');
-      expect(container.textContent).toContain('PULL B');
       expect(container.textContent).toContain('Pull Day B');
 
       act(() => {
@@ -1949,7 +1851,6 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
         );
       });
 
-      // Historical Day 1 (2026-10-01) stays preserved as Day 1 (Push Day A) rather than overwritten
       const day1Btn = container.querySelector('[data-testid="calendar-day-2026-10-01"]') as HTMLElement;
       expect(day1Btn).not.toBeNull();
       await act(async () => {
@@ -1970,14 +1871,14 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
   });
 
   describe('Cycle Progression & Date Boundary Scenarios', () => {
-    const { coreWorkoutByCycleDayMap } = buildValidatedCoreWorkoutMap(initialWorkouts);
+    const { coreWorkoutByCycleDayMap } = buildValidatedCoreWorkoutMap(initialLegacyWorkouts);
 
     it('Scenario 4: Open app on Day 4 without a log after completing Days 1–3, then advance reference date to Day 5: Push B selected', () => {
       const cycleStart = '2026-10-01';
       const logs = [
-        { id: 'l1', workoutId: 'push-a', date: '2026-10-01', complete: true, durationMinutes: 45, sets: {} },
-        { id: 'l2', workoutId: 'pull-a', date: '2026-10-02', complete: true, durationMinutes: 45, sets: {} },
-        { id: 'l3', workoutId: 'hybrid-a', date: '2026-10-03', complete: true, durationMinutes: 45, sets: {} }
+        makeTestSessionLog({ id: 'l1', routineId: 'push-a', date: '2026-10-01', complete: true, durationMinutes: 45, sets: {} }),
+        makeTestSessionLog({ id: 'l2', routineId: 'pull-a', date: '2026-10-02', complete: true, durationMinutes: 45, sets: {} }),
+        makeTestSessionLog({ id: 'l3', routineId: 'hybrid-a', date: '2026-10-03', complete: true, durationMinutes: 45, sets: {} })
       ];
       const idx4 = buildFitnessIndex(logs, defsMap, '2026-10-04');
       const day4 = selectNextCycleDay(cycleStart, '2026-10-04', idx4, coreWorkoutByCycleDayMap);
@@ -1985,7 +1886,6 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       const day4Workout = selectCoreWorkoutForCycleDay(coreWorkoutByCycleDayMap, day4);
       expect(day4Workout?.badge).toBe('DAY 4 · REST');
 
-      // Zero logs recorded on Day 4. Advance reference date to Day 5
       const idx5 = buildFitnessIndex(logs, defsMap, '2026-10-05');
       const day5 = selectNextCycleDay(cycleStart, '2026-10-05', idx5, coreWorkoutByCycleDayMap);
       expect(day5).toBe(5);
@@ -1997,12 +1897,12 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
     it('Scenario 5: Open app on Day 8 without a log after completing Days 1–7, then advance to next date: Push A selected', () => {
       const cycleStart = '2026-10-01';
       const logs = [
-        { id: 'l1', workoutId: 'push-a', date: '2026-10-01', complete: true, durationMinutes: 45, sets: {} },
-        { id: 'l2', workoutId: 'pull-a', date: '2026-10-02', complete: true, durationMinutes: 45, sets: {} },
-        { id: 'l3', workoutId: 'hybrid-a', date: '2026-10-03', complete: true, durationMinutes: 45, sets: {} },
-        { id: 'l5', workoutId: 'push-b', date: '2026-10-05', complete: true, durationMinutes: 45, sets: {} },
-        { id: 'l6', workoutId: 'pull-b', date: '2026-10-06', complete: true, durationMinutes: 45, sets: {} },
-        { id: 'l7', workoutId: 'hybrid-b', date: '2026-10-07', complete: true, durationMinutes: 45, sets: {} }
+        makeTestSessionLog({ id: 'l1', routineId: 'push-a', date: '2026-10-01', complete: true, durationMinutes: 45, sets: {} }),
+        makeTestSessionLog({ id: 'l2', routineId: 'pull-a', date: '2026-10-02', complete: true, durationMinutes: 45, sets: {} }),
+        makeTestSessionLog({ id: 'l3', routineId: 'hybrid-a', date: '2026-10-03', complete: true, durationMinutes: 45, sets: {} }),
+        makeTestSessionLog({ id: 'l5', routineId: 'push-b', date: '2026-10-05', complete: true, durationMinutes: 45, sets: {} }),
+        makeTestSessionLog({ id: 'l6', routineId: 'pull-b', date: '2026-10-06', complete: true, durationMinutes: 45, sets: {} }),
+        makeTestSessionLog({ id: 'l7', routineId: 'hybrid-b', date: '2026-10-07', complete: true, durationMinutes: 45, sets: {} })
       ];
       const idx8 = buildFitnessIndex(logs, defsMap, '2026-10-08');
       const day8 = selectNextCycleDay(cycleStart, '2026-10-08', idx8, coreWorkoutByCycleDayMap);
@@ -2010,7 +1910,6 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       const day8Workout = selectCoreWorkoutForCycleDay(coreWorkoutByCycleDayMap, day8);
       expect(day8Workout?.badge).toBe('DAY 8 · REST');
 
-      // Zero logs on Day 8. Advance date to 2026-10-09
       const idxNext = buildFitnessIndex(logs, defsMap, '2026-10-09');
       const nextCycleDay = selectNextCycleDay(cycleStart, '2026-10-09', idxNext, coreWorkoutByCycleDayMap);
       expect(nextCycleDay).toBe(1);
@@ -2022,20 +1921,18 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
     it('Scenario 6: Miss multiple training days: next incomplete core workout carries forward until completed', () => {
       const cycleStart = '2026-10-01';
       const emptyIdx = buildFitnessIndex([], defsMap, '2026-10-12');
-      // Lifter misses 11 days without completing Push A -> stays on Day 1 (Push A)
       expect(selectNextCycleDay(cycleStart, '2026-10-12', emptyIdx, coreWorkoutByCycleDayMap)).toBe(1);
 
       const nextDayIdx = buildFitnessIndex([], defsMap, '2026-10-13');
       expect(selectNextCycleDay(cycleStart, '2026-10-13', nextDayIdx, coreWorkoutByCycleDayMap)).toBe(1);
 
-      // Pure calendar math helper continues returning modulo calendar position independently
       expect(getCycleDay(cycleStart, '2026-10-12')).toBe(4);
       expect(getCycleDay(cycleStart, '2026-10-13')).toBe(5);
     });
 
     describe('Scenario 9: Date boundary resilience (month-end, year-end, leap day, pre-anchor)', () => {
       it('handles month-end transitions smoothly', () => {
-        const cycleStart = '2026-10-29'; // Day 1
+        const cycleStart = '2026-10-29';
         expect(getCycleDay(cycleStart, '2026-10-29')).toBe(1);
         expect(getCycleDay(cycleStart, '2026-10-30')).toBe(2);
         expect(getCycleDay(cycleStart, '2026-10-31')).toBe(3);
@@ -2044,7 +1941,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       });
 
       it('handles year-end transitions smoothly', () => {
-        const cycleStart = '2026-12-30'; // Day 1
+        const cycleStart = '2026-12-30';
         expect(getCycleDay(cycleStart, '2026-12-30')).toBe(1);
         expect(getCycleDay(cycleStart, '2026-12-31')).toBe(2);
         expect(getCycleDay(cycleStart, '2027-01-01')).toBe(3);
@@ -2053,16 +1950,16 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
       });
 
       it('handles leap day (Feb 29) in leap year (2028)', () => {
-        const cycleStart = '2028-02-27'; // Day 1
+        const cycleStart = '2028-02-27';
         expect(getCycleDay(cycleStart, '2028-02-27')).toBe(1);
         expect(getCycleDay(cycleStart, '2028-02-28')).toBe(2);
-        expect(getCycleDay(cycleStart, '2028-02-29')).toBe(3); // Leap Day
+        expect(getCycleDay(cycleStart, '2028-02-29')).toBe(3);
         expect(getCycleDay(cycleStart, '2028-03-01')).toBe(4);
         expect(getCycleDay(cycleStart, '2028-03-02')).toBe(5);
       });
 
       it('handles dates before the anchor date deterministically via modular arithmetic', () => {
-        const cycleStart = '2026-10-09'; // Day 1
+        const cycleStart = '2026-10-09';
         expect(getCycleDay(cycleStart, '2026-10-08')).toBe(8);
         expect(getCycleDay(cycleStart, '2026-10-07')).toBe(7);
         expect(getCycleDay(cycleStart, '2026-10-01')).toBe(1);
@@ -2071,7 +1968,7 @@ describe('Routine Cycle Verification and Regression Hardening', () => {
 
     it('Scenario 10: Cross-surface identity: date and anchor produce identical cycle day across all selectors', () => {
       const cycleStart = '2026-10-01';
-      const testDate = '2026-10-05'; // Day 5
+      const testDate = '2026-10-05';
 
       const direct = getCycleDay(cycleStart, testDate);
       expect(direct).toBe(5);

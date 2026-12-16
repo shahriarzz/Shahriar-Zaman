@@ -10,7 +10,7 @@ import { FitnessContext, FitnessContextType } from '../context/FitnessContext';
 import { FitnessDerivedProvider } from '../context/FitnessDerivedContext';
 import { ActiveSessionProvider } from '../context/ActiveSessionContext';
 import { ConfirmProvider } from '../context/ConfirmContext';
-import { Workout, ExerciseDefinition, SetLog } from '../types/fitness';
+import { Routine, ExerciseDefinition, SetLog } from '../types/fitness';
 import {
   buildFitnessIndex,
   selectBestPreviousSet,
@@ -23,6 +23,14 @@ import {
 } from '../utils/fitnessDerivedSelectors';
 import { calculateE1RM, calculateSetsVolume } from '../utils/fitnessCalculations';
 import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
+import {
+  createMockFitnessContext,
+  makeTestExercise,
+  makeTestProgram,
+  makeTestRoutine,
+  makeTestRoutineExercise,
+  makeTestSessionLog,
+} from './testFixtures';
 
 vi.mock('../utils/haptics', () => ({
   haptics: {
@@ -38,44 +46,62 @@ vi.mock('../utils/haptics', () => ({
 }));
 
 const testDefs: ExerciseDefinition[] = [
-  {
+  makeTestExercise({
     id: 'ex-bench',
     name: 'Bench Press',
     target: 'Chest',
+    primaryMuscles: ['chest'],
+    equipment: ['barbell'],
     tags: ['push', 'compound'],
-  },
-  {
+  }),
+  makeTestExercise({
     id: 'ex-row',
     name: 'Barbell Row',
     target: 'Back',
+    primaryMuscles: ['upper_back'],
+    equipment: ['barbell'],
     tags: ['pull', 'compound'],
-  },
+  }),
 ];
 
-const testWorkout: Workout = {
+const testRoutine: Routine = makeTestRoutine({
   id: 'w-test',
   name: 'Upper Test',
   badge: 'UPPER',
   type: 'push',
-  isCore: true,
-  cycleDay: 1,
-  exercises: [
-    {
+  exerciseAssignments: [
+    makeTestRoutineExercise({
+      id: 'a-bench',
       exerciseDefinitionId: 'ex-bench',
-      sets: 2,
-      reps: '8',
-      rest: '120s',
+      order: 0,
+      prescribedSets: 2,
+      prescribedReps: '8',
+      restSeconds: 120,
       note: 'Tuck elbows slightly and control eccentric',
-    },
-    {
+    }),
+    makeTestRoutineExercise({
+      id: 'a-row',
       exerciseDefinitionId: 'ex-row',
-      sets: 2,
-      reps: '10',
-      rest: '90s',
+      order: 1,
+      prescribedSets: 2,
+      prescribedReps: '10',
+      restSeconds: 90,
       note: 'Pull to lower sternum without jerking',
-    },
+    }),
   ],
-};
+});
+
+const testProgram = makeTestProgram({
+  id: 'prog-test',
+  routineIds: [testRoutine.id],
+  schedule: {
+    mode: 'rotation',
+    cycleLength: 1,
+    anchorDate: '2026-10-01',
+    progressionMode: 'carry_forward',
+    slots: [{ position: 1, kind: 'routine', routineId: testRoutine.id }],
+  },
+});
 
 function makeHistoryEntry(sets: SetLog[], logId = 'hist-1', date = '2026-10-10'): ExerciseSessionHistoryEntry {
   return {
@@ -91,56 +117,14 @@ function makeHistoryEntry(sets: SetLog[], logId = 'hist-1', date = '2026-10-10')
   };
 }
 
-function createMockFitnessContext(overrides: Partial<FitnessContextType> = {}): FitnessContextType {
-  return {
-    user: null,
-    loading: false,
-    syncStatus: 'idle',
-    syncError: null,
-    login: vi.fn(),
-    logout: vi.fn(),
-    retrySync: vi.fn(),
-    accountResetStatus: 'idle',
-    accountResetError: null,
-    retryAccountReset: vi.fn().mockResolvedValue({ success: true }),
+function makeSessionMockFitness(overrides: Partial<FitnessContextType> = {}): FitnessContextType {
+  return createMockFitnessContext({
     exerciseDefinitions: testDefs,
-    workouts: [testWorkout],
-    logs: {},
-    appState: { cycleStart: '2026-10-01' },
-    databaseLifecycleState: { phase: 'ready' },
-    retryStorageCommit: vi.fn().mockReturnValue({ success: true }),
-    addExerciseDefinition: vi.fn(),
-    updateExerciseDefinition: vi.fn(),
-    deleteExerciseDefinition: vi.fn(),
-    setWorkouts: vi.fn(),
-    assignExerciseToWorkout: vi.fn(),
-    removeExerciseFromWorkout: vi.fn(),
-    updateWorkoutExerciseProgramming: vi.fn(),
-    deleteWorkout: vi.fn(),
-    addLog: vi.fn().mockResolvedValue({ success: true, localPersisted: true, cloudPersisted: false, cloudAttempted: false }),
-    deleteLog: vi.fn(),
-    resetLogs: vi.fn(),
-    updateCycleStart: vi.fn().mockResolvedValue(undefined),
-    commitFitnessSnapshot: vi.fn(),
-    activeSession: null,
-    startActiveSession: vi.fn(),
-    updateActiveSessionSets: vi.fn(),
-    clearActiveSession: vi.fn(),
-    logBodyWeight: vi.fn(),
-    deleteBodyWeight: vi.fn(),
-    pushAutoBackup: vi.fn().mockResolvedValue({ success: true }),
-    getAutoBackups: vi.fn().mockReturnValue([]),
-    clearAutoBackups: vi.fn().mockResolvedValue({ success: true }),
-    restoreAutoBackup: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'restored_locally' }),
-    createManualBackup: vi.fn().mockResolvedValue({ success: true, message: '' }),
-    exportBackup: vi.fn().mockReturnValue('{}'),
-    importBackup: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'restored_locally' }),
-    retryPendingCloudSync: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'fully_synced' }),
-    isBackupsLoading: false,
-    hasPendingCloudSync: false,
-    dismissPendingCloudSync: vi.fn(),
+    routines: [testRoutine],
+    programs: [testProgram],
+    activeProgram: testProgram,
     ...overrides,
-  } as unknown as FitnessContextType;
+  });
 }
 
 function dispatchKeyDown(el: HTMLElement, key: string): boolean {
@@ -242,12 +226,12 @@ describe('SessionView Refinement — Canonical e1RM Comparison & Programmed Comp
   });
 
   it('getProgrammedFinishStatus evaluates strictly programmed sets and ignores extra manual sets', () => {
-    const partial = getProgrammedFinishStatus(testWorkout, {
-      'ex-bench': [
+    const partial = getProgrammedFinishStatus(testRoutine, {
+      'a-bench': [
         { id: 'b1', weight: '80', reps: '8', done: true },
         { id: 'b2', weight: '80', reps: '8', done: false },
       ],
-      'ex-row': [
+      'a-row': [
         { id: 'r1', weight: '60', reps: '10', done: false },
         { id: 'r2', weight: '60', reps: '10', done: false },
       ],
@@ -260,13 +244,13 @@ describe('SessionView Refinement — Canonical e1RM Comparison & Programmed Comp
     });
 
     // All programmed sets complete + 1 extra incomplete manual set -> NOT incomplete
-    const completeWithManualExtra = getProgrammedFinishStatus(testWorkout, {
-      'ex-bench': [
+    const completeWithManualExtra = getProgrammedFinishStatus(testRoutine, {
+      'a-bench': [
         { id: 'b1', weight: '80', reps: '8', done: true },
         { id: 'b2', weight: '80', reps: '8', done: true },
         { id: 'b3-extra', weight: '', reps: '', done: false },
       ],
-      'ex-row': [
+      'a-row': [
         { id: 'r1', weight: '60', reps: '10', done: true },
         { id: 'r2', weight: '60', reps: '10', done: true },
       ],
@@ -278,10 +262,10 @@ describe('SessionView Refinement — Canonical e1RM Comparison & Programmed Comp
       hasIncompleteProgrammedSets: false,
     });
 
-    // Deleting a programmed row below ex.sets leaves remaining > 0
-    const fewerRowsThanProgrammed = getProgrammedFinishStatus(testWorkout, {
-      'ex-bench': [{ id: 'b1', weight: '80', reps: '8', done: true }],
-      'ex-row': [
+    // Deleting a programmed row below ex.prescribedSets leaves remaining > 0
+    const fewerRowsThanProgrammed = getProgrammedFinishStatus(testRoutine, {
+      'a-bench': [{ id: 'b1', weight: '80', reps: '8', done: true }],
+      'a-row': [
         { id: 'r1', weight: '60', reps: '10', done: true },
         { id: 'r2', weight: '60', reps: '10', done: true },
       ],
@@ -297,9 +281,9 @@ describe('SessionView Refinement — Canonical e1RM Comparison & Programmed Comp
   it('tracks latestLoggedSessionByExercise for zero-completed-set and mixed sessions without inflating frequency, volume, sets, PRs, or muscle analytics', () => {
     const defsMap = createExerciseDefinitionMap(testDefs);
     const baselineLogs = [
-      {
+      makeTestSessionLog({
         id: 'log-1-older',
-        workoutId: 'w-test',
+        routineId: 'w-test',
         date: '2026-10-01',
         complete: true,
         durationMinutes: 45,
@@ -312,7 +296,7 @@ describe('SessionView Refinement — Canonical e1RM Comparison & Programmed Comp
             { id: 'r1', weight: '70', reps: '10', done: true }, // 700kg
           ],
         },
-      },
+      }),
     ];
 
     const baselineIndex = buildFitnessIndex(baselineLogs, defsMap, '2026-10-20');
@@ -321,9 +305,9 @@ describe('SessionView Refinement — Canonical e1RM Comparison & Programmed Comp
     // Plus an incomplete workout (complete: false) and a future-dated workout that must NOT enter latestLoggedSessionByExercise
     const expandedLogs = [
       ...baselineLogs,
-      {
+      makeTestSessionLog({
         id: 'log-2-newer-zero-done-bench',
-        workoutId: 'w-test',
+        routineId: 'w-test',
         date: '2026-10-12',
         complete: true,
         durationMinutes: 40,
@@ -336,27 +320,27 @@ describe('SessionView Refinement — Canonical e1RM Comparison & Programmed Comp
             { id: 'r2', weight: '75', reps: '10', done: true },
           ],
         },
-      },
-      {
+      }),
+      makeTestSessionLog({
         id: 'log-3-incomplete-session',
-        workoutId: 'w-test',
+        routineId: 'w-test',
         date: '2026-10-15',
         complete: false,
         durationMinutes: 0,
         sets: {
           'ex-bench': [{ id: 'b-draft', weight: '220', reps: '5', done: true }],
         },
-      },
-      {
+      }),
+      makeTestSessionLog({
         id: 'log-4-future-session',
-        workoutId: 'w-test',
+        routineId: 'w-test',
         date: '2026-10-25',
         complete: true,
         durationMinutes: 30,
         sets: {
           'ex-bench': [{ id: 'b-future', weight: '250', reps: '5', done: true }],
         },
-      },
+      }),
     ];
 
     const index = buildFitnessIndex(expandedLogs, defsMap, '2026-10-20');
@@ -421,16 +405,16 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
   function renderSession(
     fitnessOverrides: Partial<FitnessContextType> = {},
     onExit = vi.fn(),
-    onCardCommit?: (exDefId: string) => void
+    onCardCommit?: (assignmentKey: string) => void
   ) {
-    const mockCtx = createMockFitnessContext(fitnessOverrides);
+    const mockCtx = makeSessionMockFitness(fitnessOverrides);
     act(() => {
       root.render(
         <FitnessContext.Provider value={mockCtx}>
           <FitnessDerivedProvider>
             <ActiveSessionProvider>
               <ConfirmProvider>
-                <SessionView workoutId="w-test" onExit={onExit} onCardCommit={onCardCommit} />
+                <SessionView routineId="w-test" onExit={onExit} onCardCommit={onCardCommit} />
               </ConfirmProvider>
             </ActiveSessionProvider>
           </FitnessDerivedProvider>
@@ -443,8 +427,8 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
   it('retains Weight->Reps and Reps->next Reps keyboard navigation, preserves native Done IME on final set, and keeps focus on Done button without auto-expanding', () => {
     renderSession();
 
-    const benchPanel = () => container.querySelector('#exercise-panel-ex-bench')!;
-    const rowPanel = () => container.querySelector('#exercise-panel-ex-row');
+    const benchPanel = () => container.querySelector('#exercise-panel-a-bench')!;
+    const rowPanel = () => container.querySelector('#exercise-panel-a-row');
 
     expect(benchPanel()).not.toBeNull();
     expect(rowPanel()).toBeNull();
@@ -503,7 +487,7 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
       crossExNotPrevented = dispatchKeyDown(r2, 'Enter');
     });
     expect(crossExNotPrevented).toBe(false);
-    expect(container.querySelector('#exercise-panel-ex-bench')).toBeNull();
+    expect(container.querySelector('#exercise-panel-a-bench')).toBeNull();
     expect(rowPanel()).not.toBeNull();
     const rowR1 = rowPanel()!.querySelector('input[aria-label="Set 1 reps"]') as HTMLInputElement;
     expect(document.activeElement).toBe(rowR1);
@@ -531,35 +515,35 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     expect(stickyHeader.className).not.toContain('transform-gpu');
     expect(stickyHeader.className).not.toContain('will-change-transform');
 
-    const benchPanel = container.querySelector('#exercise-panel-ex-bench')!;
+    const benchPanel = container.querySelector('#exercise-panel-a-bench')!;
     const w1 = benchPanel.querySelector('input[aria-label="Set 1 weight"]') as HTMLInputElement;
     const r1 = benchPanel.querySelector('input[aria-label="Set 1 reps"]') as HTMLInputElement;
     expect(w1.getAttribute('inputmode')).toBe('decimal');
     expect(r1.getAttribute('inputmode')).toBe('numeric');
 
-    // Collapsed card (ex-row) shows subordinate note and zero Coach Tip buttons
+    // Collapsed card (a-row) shows subordinate note and zero Coach Tip buttons
     expect(container.textContent).toContain('Pull to lower sternum without jerking');
     expect(container.querySelectorAll('button[aria-label="Get Coach tip"]').length).toBe(1);
 
     // Manual collapse stays collapsed (auto-expand only runs once per workout load)
-    const benchHeaderBtn = container.querySelector('button[aria-controls="exercise-panel-ex-bench"]') as HTMLButtonElement;
+    const benchHeaderBtn = container.querySelector('button[aria-controls="exercise-panel-a-bench"]') as HTMLButtonElement;
     act(() => {
       benchHeaderBtn.click();
     });
-    expect(container.querySelector('#exercise-panel-ex-bench')).toBeNull();
+    expect(container.querySelector('#exercise-panel-a-bench')).toBeNull();
     expect(container.querySelectorAll('button[aria-label="Get Coach tip"]').length).toBe(0);
   });
 
   it('distinguishes missing prior session from prior session with no completed sets, renders Weight PR & e1RM comparison labels, and isolates Coach Tip commits', async () => {
     const commitCounts: Record<string, number> = {};
-    const onCardCommit = (exDefId: string) => {
-      commitCounts[exDefId] = (commitCounts[exDefId] || 0) + 1;
+    const onCardCommit = (assignmentKey: string) => {
+      commitCounts[assignmentKey] = (commitCounts[assignmentKey] || 0) + 1;
     };
 
     const priorLogs = {
-      '2026-10-08_w-test_older': {
+      '2026-10-08_w-test_older': makeTestSessionLog({
         id: '2026-10-08_w-test_older',
-        workoutId: 'w-test',
+        routineId: 'w-test',
         date: '2026-10-08',
         complete: true,
         durationMinutes: 40,
@@ -567,10 +551,10 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
           // Row had a valid PR/performance in an older session, superseded on 2026-10-10 by an incomplete-only entry
           'ex-row': [{ id: 'r-old', weight: '90', reps: '8', done: true }],
         },
-      },
-      '2026-10-10_w-test_newer': {
+      }),
+      '2026-10-10_w-test_newer': makeTestSessionLog({
         id: '2026-10-10_w-test_newer',
-        workoutId: 'w-test',
+        routineId: 'w-test',
         date: '2026-10-10',
         complete: true,
         durationMinutes: 45,
@@ -586,24 +570,24 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
             { id: 'r1', weight: '60', reps: '10', done: false },
           ],
         },
-      },
+      }),
     };
 
     renderSession({ logs: priorLogs }, vi.fn(), onCardCommit);
 
-    const benchPanel = container.querySelector('#exercise-panel-ex-bench')!;
+    const benchPanel = container.querySelector('#exercise-panel-a-bench')!;
     expect(benchPanel.textContent).toContain('Previous best: 100kg × 6');
     expect(benchPanel.textContent).not.toContain('Previous best: 140kg');
     expect(benchPanel.textContent).toContain('Weight PR: 100kg × 6');
-    expect(benchPanel.querySelector('[data-testid="perf-comparison-ex-bench"]')).toBeNull();
+    expect(benchPanel.querySelector('[data-testid="perf-comparison-a-bench"]')).toBeNull();
 
     // Expand historical breakdown: shows ALL 3 logged rows (completed + incomplete) in original order
-    const togglePrevBtn = benchPanel.querySelector('button[aria-controls="exercise-prev-sets-ex-bench"]') as HTMLButtonElement;
+    const togglePrevBtn = benchPanel.querySelector('button[aria-controls="exercise-prev-sets-a-bench"]') as HTMLButtonElement;
     expect(togglePrevBtn.textContent).toContain('3 sets');
     act(() => {
       togglePrevBtn.click();
     });
-    const benchPrevBreakdown = container.querySelector('#exercise-prev-sets-ex-bench')!.textContent || '';
+    const benchPrevBreakdown = container.querySelector('#exercise-prev-sets-a-bench')!.textContent || '';
     expect(benchPrevBreakdown).toContain('Set 1: 100kg × 6');
     expect(benchPrevBreakdown).toContain('Set 2: 140kg × 5 (incomplete)');
     expect(benchPrevBreakdown).toContain('Set 3: 80kg × 8');
@@ -618,34 +602,34 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     act(() => {
       (benchPanel.querySelector('button[aria-label="Mark set complete"]') as HTMLButtonElement).click();
     });
-    expect(benchPanel.querySelector('[data-testid="perf-comparison-ex-bench"]')!.textContent).toBe('Stronger vs last');
+    expect(benchPanel.querySelector('[data-testid="perf-comparison-a-bench"]')!.textContent).toBe('Stronger vs last');
 
     // Coach Tip inside Bench Press must not re-render collapsed Barbell Row
-    const rowCommitsBefore = commitCounts['ex-row'] || 0;
+    const rowCommitsBefore = commitCounts['a-row'] || 0;
     const coachBtn = benchPanel.querySelector('button[aria-label="Get Coach tip"]') as HTMLButtonElement;
     await act(async () => {
       coachBtn.click();
       await Promise.resolve();
     });
-    expect(commitCounts['ex-row'] || 0).toBe(rowCommitsBefore);
+    expect(commitCounts['a-row'] || 0).toBe(rowCommitsBefore);
 
     // Expand Barbell Row: newer session exists with zero completed sets -> supersedes 2026-10-08,
     // shows "Prior session logged · No completed sets", NO stale comparison, keeps older Weight PR (90kg x 8), keeps breakdown expandable!
     act(() => {
-      (container.querySelector('button[aria-controls="exercise-panel-ex-row"]') as HTMLButtonElement).click();
+      (container.querySelector('button[aria-controls="exercise-panel-a-row"]') as HTMLButtonElement).click();
     });
-    const rowPanel = container.querySelector('#exercise-panel-ex-row')!;
+    const rowPanel = container.querySelector('#exercise-panel-a-row')!;
     expect(rowPanel.textContent).not.toContain('No prior session');
     expect(rowPanel.textContent).not.toContain('Previous best: 90kg');
     expect(rowPanel.textContent).toContain('Prior session logged · No completed sets');
     expect(rowPanel.textContent).toContain('Weight PR: 90kg × 8');
-    expect(rowPanel.querySelector('[data-testid="perf-comparison-ex-row"]')).toBeNull();
-    const rowTogglePrev = rowPanel.querySelector('button[aria-controls="exercise-prev-sets-ex-row"]') as HTMLButtonElement;
+    expect(rowPanel.querySelector('[data-testid="perf-comparison-a-row"]')).toBeNull();
+    const rowTogglePrev = rowPanel.querySelector('button[aria-controls="exercise-prev-sets-a-row"]') as HTMLButtonElement;
     expect(rowTogglePrev).not.toBeNull();
     act(() => {
       rowTogglePrev.click();
     });
-    expect(container.querySelector('#exercise-prev-sets-ex-row')!.textContent).toContain('Set 1: 60kg × 10 (incomplete)');
+    expect(container.querySelector('#exercise-prev-sets-a-row')!.textContent).toContain('Set 1: 60kg × 10 (incomplete)');
   });
 
   it('keeps exercise-card programmed completion at 2/2 Done with extra incomplete set, updates LOGGED progress across add/complete/delete, and shows summary Total Volume', async () => {
@@ -672,7 +656,7 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     ).toBe(3300);
 
     // Complete all 4 programmed sets (Bench: 100x8 + 100x8 = 1600, Row: 60x10 + 60x10 = 1200 => 2800kg)
-    const benchPanel = () => container.querySelector('#exercise-panel-ex-bench')!;
+    const benchPanel = () => container.querySelector('#exercise-panel-a-bench')!;
     const benchW = benchPanel().querySelectorAll('input[aria-label$="weight"]') as NodeListOf<HTMLInputElement>;
     const benchR = benchPanel().querySelectorAll('input[aria-label$="reps"]') as NodeListOf<HTMLInputElement>;
     act(() => {
@@ -695,7 +679,7 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     act(() => {
       addBenchSet.click();
     });
-    const benchCardHeaderBtn = container.querySelector('button[aria-controls="exercise-panel-ex-bench"]')!;
+    const benchCardHeaderBtn = container.querySelector('button[aria-controls="exercise-panel-a-bench"]')!;
     expect(benchCardHeaderBtn.textContent).toContain('2/2 Done');
     expect(benchCardHeaderBtn.querySelector('svg.text-emerald-500')).not.toBeNull();
     expect(container.textContent).toContain('2/5 LOGGED');
@@ -705,9 +689,9 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
 
     // Manually expand Row and complete its 2 programmed sets
     act(() => {
-      (container.querySelector('button[aria-controls="exercise-panel-ex-row"]') as HTMLButtonElement).click();
+      (container.querySelector('button[aria-controls="exercise-panel-a-row"]') as HTMLButtonElement).click();
     });
-    const rowPanel = () => container.querySelector('#exercise-panel-ex-row')!;
+    const rowPanel = () => container.querySelector('#exercise-panel-a-row')!;
     const rowW = rowPanel().querySelectorAll('input[aria-label$="weight"]') as NodeListOf<HTMLInputElement>;
     const rowR = rowPanel().querySelectorAll('input[aria-label$="reps"]') as NodeListOf<HTMLInputElement>;
     act(() => {
@@ -726,12 +710,12 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     // All programmed sets complete + 1 extra incomplete set -> logged bar 4/5 LOGGED, Finish is READY, Bench stays 2/2 Done
     const finishBtn = () => container.querySelector('[data-testid="session-finish-button"]') as HTMLButtonElement;
     expect(container.textContent).toContain('4/5 LOGGED');
-    expect(container.querySelector('button[aria-controls="exercise-panel-ex-bench"]')!.textContent).toContain('2/2 Done');
+    expect(container.querySelector('button[aria-controls="exercise-panel-a-bench"]')!.textContent).toContain('2/2 Done');
     expect(finishBtn().getAttribute('data-finish-ready')).toBe('true');
 
     // Complete extra manual set (50kg x 10 = +500kg => 3300kg), verify 5/5 LOGGED, delete a temporary manual 4th set to verify delete progress update
     act(() => {
-      (container.querySelector('button[aria-controls="exercise-panel-ex-bench"]') as HTMLButtonElement).click();
+      (container.querySelector('button[aria-controls="exercise-panel-a-bench"]') as HTMLButtonElement).click();
     });
     const extraW = benchPanel().querySelector('input[aria-label="Set 3 weight"]') as HTMLInputElement;
     const extraR = benchPanel().querySelector('input[aria-label="Set 3 reps"]') as HTMLInputElement;
@@ -793,7 +777,7 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     renderSession({ addLog: failingAddLog });
 
     // Complete 1 set on Bench Press and delete row 2 so Bench has 1 row (< programmed 2)
-    const benchPanel = () => container.querySelector('#exercise-panel-ex-bench')!;
+    const benchPanel = () => container.querySelector('#exercise-panel-a-bench')!;
     act(() => {
       (benchPanel().querySelector('button[aria-label="Mark set complete"]') as HTMLButtonElement).click();
     });
@@ -805,9 +789,9 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
 
     // Expand Row and complete both Row sets -> 3/4 programmed sets done (missing 1 programmed row on Bench)
     act(() => {
-      (container.querySelector('button[aria-controls="exercise-panel-ex-row"]') as HTMLButtonElement).click();
+      (container.querySelector('button[aria-controls="exercise-panel-a-row"]') as HTMLButtonElement).click();
     });
-    const rowPanel = () => container.querySelector('#exercise-panel-ex-row')!;
+    const rowPanel = () => container.querySelector('#exercise-panel-a-row')!;
     act(() => {
       (rowPanel().querySelectorAll('button[aria-label="Mark set complete"]')[0] as HTMLButtonElement).click();
     });
@@ -851,7 +835,7 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
       await new Promise((r) => setTimeout(r, 260));
     });
     act(() => {
-      (container.querySelector('button[aria-controls="exercise-panel-ex-bench"]') as HTMLButtonElement).click();
+      (container.querySelector('button[aria-controls="exercise-panel-a-bench"]') as HTMLButtonElement).click();
     });
     const addBenchSet = Array.from(benchPanel().querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Add Additional Set')
@@ -893,14 +877,13 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
       act(() => {
         root.render(
           <MotionConfig reducedMotion="always">
-            <FitnessContext.Provider value={createMockFitnessContext()}>
+            <FitnessContext.Provider value={makeSessionMockFitness()}>
               <FitnessDerivedProvider>
                 <ActiveSessionProvider>
                   <ConfirmProvider>
                     <SessionView
-                      workoutId={testWorkout.id}
+                      routineId={testRoutine.id}
                       onExit={vi.fn()}
-                      onFinish={vi.fn()}
                     />
                   </ConfirmProvider>
                 </ActiveSessionProvider>
@@ -942,11 +925,13 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     localStorage.setItem(
       'gl_active_session',
       JSON.stringify({
-        workoutId: 'w-test',
+        draftSchemaVersion: 2,
+        routineId: 'w-test',
         startTime: Date.now() - 60000,
+        routineSnapshot: { name: 'Upper Test', type: 'push' },
         sessionSets: {
-          'ex-bench': setsA.slice(0, 3),
-          'ex-row': setsA.slice(3, 5),
+          'a-bench': setsA.slice(0, 3),
+          'a-row': setsA.slice(3, 5),
         },
       })
     );
@@ -977,14 +962,16 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     localStorage.setItem(
       'gl_active_session',
       JSON.stringify({
-        workoutId: 'w-test',
+        draftSchemaVersion: 2,
+        routineId: 'w-test',
         startTime: Date.now() - 60000,
+        routineSnapshot: { name: 'Upper Test', type: 'push' },
         sessionSets: {
-          'ex-bench': [
+          'a-bench': [
             { id: 'b1', weight: '100', reps: '8', done: true },
             { id: 'b2', weight: '100', reps: '8', done: true },
           ],
-          'ex-row': [
+          'a-row': [
             { id: 'r1', weight: '60', reps: '10', done: true },
             { id: 'r2', weight: '60', reps: '10', done: false },
           ],
@@ -1028,14 +1015,16 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     localStorage.setItem(
       'gl_active_session',
       JSON.stringify({
-        workoutId: 'w-test',
+        draftSchemaVersion: 2,
+        routineId: 'w-test',
         startTime: Date.now() - 60000,
+        routineSnapshot: { name: 'Upper Test', type: 'push' },
         sessionSets: {
-          'ex-bench': [
+          'a-bench': [
             { id: 'b1', weight: '100', reps: '8', done: true },
             { id: 'b2', weight: '100', reps: '8', done: true },
           ],
-          'ex-row': [
+          'a-row': [
             { id: 'r1', weight: '60', reps: '10', done: true },
             { id: 'r2', weight: '60', reps: '10', done: true },
           ],
@@ -1051,7 +1040,7 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
 
     // Uncheck a set on Bench Press -> now 3/4 -> Retry Finish MUST ask for confirmation
     act(() => {
-      (container.querySelector('#exercise-panel-ex-bench button[aria-label="Mark set incomplete"]') as HTMLButtonElement).click();
+      (container.querySelector('#exercise-panel-a-bench button[aria-label="Mark set incomplete"]') as HTMLButtonElement).click();
     });
     act(() => {
       Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('Retry Finish'))!.click();

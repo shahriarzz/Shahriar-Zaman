@@ -6,14 +6,18 @@ import { createRoot, Root } from 'react-dom/client';
 import {
   sanitizeTimestamp,
   sanitizeAppState,
-  sanitizeWorkout,
+  sanitizeRoutine,
   sanitizeSessionLog,
 } from '../utils/fitnessCalculations';
 import { calculateAdherence, calculatePREvents } from '../utils/trainingIntelligence';
 import { buildFitnessIndex } from '../utils/fitnessDerivedSelectors';
-import { INITIAL_EXERCISE_DEFINITIONS, INITIAL_WORKOUTS } from '../types/initialData';
+import {
+  INITIAL_EXERCISE_DEFINITIONS,
+  INITIAL_ROUTINES,
+  createInitialProgram,
+} from '../types/initialData';
 import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
-import { FitnessContext, FitnessContextType } from '../context/FitnessContext';
+import { FitnessContext } from '../context/FitnessContext';
 import { FitnessDerivedContext, FitnessDerivedProvider } from '../context/FitnessDerivedContext';
 import { ConfirmProvider } from '../context/ConfirmContext';
 import { HistoryView } from '../components/HistoryView';
@@ -23,71 +27,11 @@ import { ProgramEditor } from '../components/manage/ProgramEditor';
 import { Layout } from '../components/Layout';
 import { useAnalyticsData } from '../hooks/useAnalyticsData';
 import { useFitnessDerivedData } from '../hooks/useFitnessDerivedData';
-import { SessionLog, Workout } from '../types/fitness';
+import { Routine, SessionLog } from '../types/fitness';
+import { buildProgramScheduleResolver } from '../utils/programSchedule';
+import { createMockFitnessContext, makeTestProgram, makeTestRoutine, makeTestSessionLog } from './testFixtures';
 
 const defsMap = createExerciseDefinitionMap(INITIAL_EXERCISE_DEFINITIONS);
-
-function createMockFitnessContext(overrides: Partial<FitnessContextType> = {}): FitnessContextType {
-  return {
-    user: null,
-    loading: false,
-    syncStatus: 'idle',
-    syncError: null,
-    authError: null,
-    login: vi.fn(),
-    logout: vi.fn(),
-    retrySync: vi.fn(),
-    accountResetStatus: 'idle',
-    accountResetError: null,
-    retryAccountReset: vi.fn().mockResolvedValue({ success: true }),
-    exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-    workouts: INITIAL_WORKOUTS,
-    logs: {},
-    appState: { cycleStart: '2026-10-01', weightLog: {} },
-    databaseLifecycleState: { status: 'ready' } as any,
-    retryStorageCommit: vi.fn(() => ({ success: true })),
-    addExerciseDefinition: vi.fn(),
-    updateExerciseDefinition: vi.fn(),
-    deleteExerciseDefinition: vi.fn(),
-    setWorkouts: vi.fn(),
-    updateWorkout: vi.fn(),
-    assignExerciseToWorkout: vi.fn(),
-    removeExerciseFromWorkout: vi.fn(),
-    updateWorkoutExerciseProgramming: vi.fn(),
-    deleteWorkout: vi.fn(),
-    addLog: vi.fn(),
-    deleteLog: vi.fn(),
-    resetLogs: vi.fn(),
-    updateCycleStart: vi.fn(),
-    commitFitnessSnapshot: vi.fn(() => ({
-      success: true,
-      snapshot: {
-        exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-        workouts: INITIAL_WORKOUTS,
-        logs: {},
-        appState: { cycleStart: '2026-10-01', weightLog: {} },
-      },
-    })),
-    activeSession: null,
-    startActiveSession: vi.fn(),
-    updateActiveSessionSets: vi.fn(),
-    clearActiveSession: vi.fn(),
-    logBodyWeight: vi.fn(),
-    deleteBodyWeight: vi.fn(),
-    pushAutoBackup: vi.fn(),
-    getAutoBackups: vi.fn(() => []),
-    clearAutoBackups: vi.fn(),
-    restoreAutoBackup: vi.fn(),
-    createManualBackup: vi.fn(),
-    exportBackup: vi.fn(() => '{}'),
-    importBackup: vi.fn(),
-    retryPendingCloudSync: vi.fn(),
-    isBackupsLoading: false,
-    hasPendingCloudSync: false,
-    pendingCloudSyncError: null,
-    ...overrides,
-  };
-}
 
 describe('Adversarial Repository Audit Fixes — Regression Suite', () => {
   let container: HTMLDivElement;
@@ -129,7 +73,7 @@ describe('Adversarial Repository Audit Fixes — Regression Suite', () => {
         },
       });
 
-      expect(sanitized.cycleStart).toBe('');
+      expect(sanitized.cycleStart).toBeUndefined();
       expect(Number.isFinite(sanitized.updatedAt)).toBe(true);
       expect(Object.keys(sanitized.weightLog || {})).toEqual(['2026-10-01']);
       const keptEntry = sanitized.weightLog?.['2026-10-01'];
@@ -139,8 +83,8 @@ describe('Adversarial Repository Audit Fixes — Regression Suite', () => {
       const emptyWeightState = sanitizeAppState({ cycleStart: '2026-10-01', weightLog: {} });
       expect(emptyWeightState.weightLog).toEqual({});
 
-      const wo = sanitizeWorkout({ id: 'w1', name: 'Push', exercises: [], updatedAt: 'bad' });
-      expect(Number.isFinite(wo.updatedAt)).toBe(true);
+      const rt = sanitizeRoutine({ id: 'r1', name: 'Push', exerciseAssignments: [], updatedAt: 'bad' });
+      expect(Number.isFinite(rt.updatedAt)).toBe(true);
       const log = sanitizeSessionLog({ id: 'l1', date: '2026-10-01', complete: true, sets: {}, updatedAt: NaN });
       expect(Number.isFinite(log.updatedAt)).toBe(true);
     });
@@ -151,26 +95,26 @@ describe('Adversarial Repository Audit Fixes — Regression Suite', () => {
       const futureDate = '2099-12-31';
       const today = '2026-10-15';
       const logs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'log-past',
-          workoutId: 'push-a',
+          routineId: 'push-a',
           date: '2026-10-10',
           complete: true,
           durationMinutes: 45,
           sets: {
             'bench-alias': [{ id: 's1', weight: '100', reps: '5', done: true }],
           },
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'log-future',
-          workoutId: 'push-a',
+          routineId: 'push-a',
           date: futureDate,
           complete: true,
           durationMinutes: 45,
           sets: {
             e1: [{ id: 's2', weight: '250', reps: '1', done: true }],
           },
-        },
+        }),
       ];
 
       const aliasedDefsMap = new Map(defsMap);
@@ -187,26 +131,26 @@ describe('Adversarial Repository Audit Fixes — Regression Suite', () => {
       vi.setSystemTime(new Date(2026, 9, 15, 10, 0, 0));
       const benchId = 'e1';
       const logsObj: Record<string, SessionLog> = {
-        'log-morning': {
+        'log-morning': makeTestSessionLog({
           id: 'log-morning',
-          workoutId: 'push-a',
+          routineId: 'push-a',
           date: '2026-10-10',
           complete: true,
           durationMinutes: 40,
           sets: {
             [benchId]: [{ id: 'm1', weight: '100', reps: '5', done: true }],
           },
-        },
-        'log-evening': {
+        }),
+        'log-evening': makeTestSessionLog({
           id: 'log-evening',
-          workoutId: 'push-a',
+          routineId: 'push-a',
           date: '2026-10-10',
           complete: true,
           durationMinutes: 35,
           sets: {
             [benchId]: [{ id: 'e1', weight: '120', reps: '5', done: true }],
           },
-        },
+        }),
       };
 
       const ctx = createMockFitnessContext({ logs: logsObj });
@@ -235,8 +179,6 @@ describe('Adversarial Repository Audit Fixes — Regression Suite', () => {
         );
         expect(historyRows.some(el => el.textContent?.includes('PR PEAK'))).toBe(false);
 
-        // Switch expansion to evening session on the exact same date:
-        // Its exercise accordion stays collapsed (no cross-session collision) and only evening PR row carries PR PEAK
         const eveningCard = container.querySelector('[data-history-log-id="log-evening"]')!;
         const eveningHeaderBtn = eveningCard.querySelector('button') as HTMLButtonElement;
         await act(async () => {
@@ -266,7 +208,6 @@ describe('Adversarial Repository Audit Fixes — Regression Suite', () => {
         Capacitor: { isNativePlatform: () => true },
       }));
 
-      // Re-render AccountSection with authError provided explicitly
       const ctx = createMockFitnessContext({
         authError: 'Google sign-in is unavailable inside the Android WebView.',
       });
@@ -290,19 +231,26 @@ describe('Adversarial Repository Audit Fixes — Regression Suite', () => {
   describe('4. Analytics Adherence Insight Today-Pending Consistency (AUD-P2-001)', () => {
     it('reports pending today suffix when isTodayCorePending is true and evaluatedScheduledWorkouts > 0', async () => {
       const cycleStart = '2026-10-01';
-      const today = '2026-10-03'; // Day 3 pending today, Day 1 & Day 2 evaluated (1 completed, 1 missed)
+      const today = '2026-10-03';
       const logsObj: Record<string, SessionLog> = {
-        l1: {
+        l1: makeTestSessionLog({
           id: 'l1',
-          workoutId: 'push-a',
+          routineId: 'push-a',
           date: '2026-10-01',
           complete: true,
           durationMinutes: 45,
           sets: { e1: [{ id: 's1', weight: '80', reps: '8', done: true }] },
-        },
+        }),
       };
       const index = buildFitnessIndex(Object.values(logsObj), defsMap, today);
-      const coreMap = new Map(INITIAL_WORKOUTS.filter(w => w.isCore && w.cycleDay).map(w => [w.cycleDay!, w]));
+      const routineMap = new Map(INITIAL_ROUTINES.map(w => [w.id, w]));
+      const program = createInitialProgram(cycleStart);
+      const programScheduleResolver = buildProgramScheduleResolver({
+        program,
+        routines: routineMap,
+        logsByDate: index.logsByDate,
+        referenceToday: today,
+      });
 
       let capturedInsights: string[] = [];
       let adherencePendingCount = 0;
@@ -325,20 +273,21 @@ describe('Adversarial Repository Audit Fixes — Regression Suite', () => {
 
       const computedAdherence = calculateAdherence({
         index,
-        coreWorkoutByCycleDayMap: coreMap,
-        cycleStart,
+        scheduleResolver: programScheduleResolver,
         now: today,
       });
 
       await act(async () => {
         root.render(
-          <FitnessContext.Provider value={createMockFitnessContext({ appState: { cycleStart }, logs: logsObj })}>
+          <FitnessContext.Provider value={createMockFitnessContext({ programs: [program], activeProgram: program, logs: logsObj })}>
             <FitnessDerivedContext.Provider
               value={{
                 index,
                 currentDate: today,
-                workoutMap: new Map(INITIAL_WORKOUTS.map(w => [w.id, w])),
-                coreWorkoutByCycleDayMap: coreMap,
+                activeProgram: program,
+                programScheduleResolver,
+                routineMap,
+                coreWorkoutByCycleDayMap: new Map(),
                 adherenceInsight: computedAdherence,
                 priorityExercises: [{ id: 'e1', name: 'Bench' }],
                 getCycleDayForDate: () => 3,
@@ -360,31 +309,37 @@ describe('Adversarial Repository Audit Fixes — Regression Suite', () => {
   });
 
   describe('5. ProgramIdentityCard & ProgramEditor Hardening (AUD-P2-005 / AUD-P2-006)', () => {
-    it('ProgramIdentityCard preserves empty state for workouts=[] and deduplicates conflicting core cycleDay entries', async () => {
+    it('ProgramIdentityCard preserves empty state for activeProgram=null and ignores archived routines in summary counts', async () => {
       await act(async () => {
-        root.render(<ProgramIdentityCard workouts={[]} onEditProgram={vi.fn()} />);
+        root.render(<ProgramIdentityCard activeProgram={null} routines={[]} onEditProgram={vi.fn()} />);
       });
       expect(container.textContent).toContain('No Active Program');
 
-      const dupeDay1: Workout = {
-        id: 'dupe-day-1',
-        name: 'Extra Day 1',
-        badge: 'DAY 1',
+      const program = createInitialProgram('2026-10-01');
+      const archivedExtra: Routine = makeTestRoutine({
+        id: 'archived-extra',
+        name: 'Archived Extra',
+        badge: 'OLD',
         type: 'push',
-        isCore: true,
-        cycleDay: 1,
-        exercises: [],
-      };
-      await act(async () => {
-        root.render(<ProgramIdentityCard workouts={[...INITIAL_WORKOUTS, dupeDay1]} onEditProgram={vi.fn()} />);
+        status: 'archived',
+        exerciseAssignments: [],
       });
-      expect(container.textContent).toContain('8-Day Routine Cycle');
-      expect(container.textContent).toContain('6 workouts · 2 rest days');
+      await act(async () => {
+        root.render(
+          <ProgramIdentityCard
+            activeProgram={makeTestProgram(program)}
+            routines={[...INITIAL_ROUTINES, archivedExtra]}
+            onEditProgram={vi.fn()}
+          />
+        );
+      });
+      expect(container.textContent).toContain('8-Day Rotation');
+      expect(container.textContent).toContain('6 training days · 2 rest');
     });
 
-    it('ProgramEditor renders library delete control for existing exercises inside ExerciseEditor', async () => {
+    it('ProgramEditor renders library archive control for existing exercises inside ExerciseEditor', async () => {
       const ctx = createMockFitnessContext({
-        deleteExerciseDefinition: vi.fn().mockResolvedValue(undefined),
+        archiveExerciseDefinition: vi.fn().mockResolvedValue(undefined),
       });
 
       await act(async () => {
@@ -404,17 +359,17 @@ describe('Adversarial Repository Audit Fixes — Regression Suite', () => {
       });
 
       const firstExBtn = Array.from(container.querySelectorAll('button')).find(b =>
-        b.textContent?.includes(INITIAL_EXERCISE_DEFINITIONS[0].name)
+        b.getAttribute('aria-label') === `Edit ${INITIAL_EXERCISE_DEFINITIONS[0].name} definition`
       );
       expect(firstExBtn).toBeDefined();
       await act(async () => {
         firstExBtn!.click();
       });
 
-      const deleteBtn = Array.from(container.querySelectorAll('button')).find(b =>
-        b.textContent?.includes('Delete Exercise')
+      const archiveBtn = Array.from(container.querySelectorAll('button')).find(b =>
+        b.textContent?.includes('Archive Exercise')
       );
-      expect(deleteBtn).toBeDefined();
+      expect(archiveBtn).toBeDefined();
     });
   });
 
@@ -450,7 +405,6 @@ describe('Adversarial Repository Audit Fixes — Regression Suite', () => {
         historyBtn.click();
       });
 
-      // Returning to dashboard restores saved 420 scroll position
       Object.defineProperty(window, 'scrollY', { value: 0, configurable: true, writable: true });
       const dashBtn = Array.from(container.querySelectorAll('nav button')).find(b =>
         b.getAttribute('aria-label') === 'Dash' || b.textContent?.includes('Dash')

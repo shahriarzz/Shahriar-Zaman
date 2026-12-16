@@ -22,8 +22,9 @@ import {
   selectTimeRangeAnalytics
 } from '../utils/fitnessDerivedSelectors';
 import { calculateE1RM as calcEpley1RM } from '../utils/fitnessCalculations';
-import { ExerciseDefinition, Workout, SessionLog, CURRENT_SCHEMA_VERSION } from '../types/fitness';
-import { INITIAL_EXERCISE_DEFINITIONS, INITIAL_WORKOUTS } from '../types/initialData';
+import { ExerciseDefinition, Routine, SessionLog, CURRENT_SCHEMA_VERSION } from '../types/fitness';
+import { INITIAL_EXERCISE_DEFINITIONS, INITIAL_ROUTINES } from '../types/initialData';
+import { makeTestAppState, makeTestExercise, makeTestRoutine, makeTestRoutineExercise, makeTestSessionLog } from './testFixtures';
 
 describe('GainLog Comprehensive Validation Suite', () => {
   beforeEach(() => {
@@ -39,7 +40,8 @@ describe('GainLog Comprehensive Validation Suite', () => {
       const data = loadInitialFitnessData();
       expect(data).toBeDefined();
       expect(data.defs).toHaveLength(INITIAL_EXERCISE_DEFINITIONS.length);
-      expect(data.workouts).toHaveLength(INITIAL_WORKOUTS.length);
+      expect(data.routines).toHaveLength(INITIAL_ROUTINES.length);
+      expect(data.programs.length).toBeGreaterThanOrEqual(1);
       expect(data.logs).toEqual({});
       expect(data.appState).toBeDefined();
       expect(data.appState.cycleStart).toBeDefined();
@@ -47,7 +49,7 @@ describe('GainLog Comprehensive Validation Suite', () => {
     });
 
     it('verifies initial schema constants', () => {
-      expect(CURRENT_SCHEMA_VERSION).toBe(2);
+      expect(CURRENT_SCHEMA_VERSION).toBe(3);
     });
   });
 
@@ -60,12 +62,13 @@ describe('GainLog Comprehensive Validation Suite', () => {
       const defs = [...initial.defs];
 
       // CREATE
-      const newDef: ExerciseDefinition = {
+      const newDef: ExerciseDefinition = makeTestExercise({
         id: 'ex-custom-1',
         name: 'Incline Cable Fly',
         target: 'Upper Chest',
+        primaryMuscles: ['chest'],
         tags: ['priority']
-      };
+      });
       defs.push(newDef);
       expect(defs.find(d => d.id === 'ex-custom-1')).toBeDefined();
 
@@ -84,36 +87,36 @@ describe('GainLog Comprehensive Validation Suite', () => {
       expect(getDeletedIdsTracker().defs).toContain('ex-custom-1');
     });
 
-    it('Workouts CRUD: Create, Read, Update, Delete', () => {
+    it('Routines CRUD: Create, Read, Update, Delete', () => {
       const initial = loadInitialFitnessData();
-      const workouts = [...initial.workouts];
+      const routines = [...initial.routines];
 
       // CREATE
-      const newWorkout: Workout = {
-        id: 'workout-custom-1',
+      const newRoutine: Routine = makeTestRoutine({
+        id: 'routine-custom-1',
         name: 'Arm Day Burner',
         badge: 'ARMS',
         type: 'custom',
-        exercises: [
-          { exerciseDefinitionId: 'e11', sets: 4, reps: '12-15' }
+        exerciseAssignments: [
+          makeTestRoutineExercise({ id: 'a1', exerciseDefinitionId: 'e11', order: 0, prescribedSets: 4, prescribedReps: '12-15' })
         ]
-      };
-      workouts.push(newWorkout);
-      expect(workouts.find(w => w.id === 'workout-custom-1')).toBeDefined();
+      });
+      routines.push(newRoutine);
+      expect(routines.find(r => r.id === 'routine-custom-1')).toBeDefined();
 
       // READ
-      const found = workouts.find(w => w.id === 'workout-custom-1');
-      expect(found?.exercises).toHaveLength(1);
+      const found = routines.find(r => r.id === 'routine-custom-1');
+      expect(found?.exerciseAssignments).toHaveLength(1);
 
       // UPDATE
-      const updated = workouts.map(w => w.id === 'workout-custom-1' ? { ...w, name: 'Arm Day Heavy' } : w);
-      expect(updated.find(w => w.id === 'workout-custom-1')?.name).toBe('Arm Day Heavy');
+      const updated = routines.map(r => r.id === 'routine-custom-1' ? { ...r, name: 'Arm Day Heavy' } : r);
+      expect(updated.find(r => r.id === 'routine-custom-1')?.name).toBe('Arm Day Heavy');
 
       // DELETE
-      trackDeletedId('workouts', 'workout-custom-1');
-      const activeWorkouts = updated.filter(w => w.id !== 'workout-custom-1');
-      expect(activeWorkouts.find(w => w.id === 'workout-custom-1')).toBeUndefined();
-      expect(getDeletedIdsTracker().workouts).toContain('workout-custom-1');
+      trackDeletedId('routines', 'routine-custom-1');
+      const activeRoutines = updated.filter(r => r.id !== 'routine-custom-1');
+      expect(activeRoutines.find(r => r.id === 'routine-custom-1')).toBeUndefined();
+      expect(getDeletedIdsTracker().routines).toContain('routine-custom-1');
     });
 
     it('Session Logs CRUD: Create, Read, Update, Delete', () => {
@@ -121,9 +124,9 @@ describe('GainLog Comprehensive Validation Suite', () => {
 
       // CREATE
       const logId = 'log-2026-08-12-push-a';
-      logs[logId] = {
+      logs[logId] = makeTestSessionLog({
         id: logId,
-        workoutId: 'push-a',
+        routineId: 'push-a',
         date: '2026-08-12',
         sets: {
           'e1': [
@@ -133,7 +136,7 @@ describe('GainLog Comprehensive Validation Suite', () => {
         },
         complete: true,
         durationMinutes: 45
-      };
+      });
       expect(logs[logId]).toBeDefined();
 
       // READ
@@ -162,7 +165,8 @@ describe('GainLog Comprehensive Validation Suite', () => {
 
       const data = loadInitialFitnessData();
       expect(Array.isArray(data.defs)).toBe(true);
-      expect(Array.isArray(data.workouts)).toBe(true);
+      expect(Array.isArray(data.programs)).toBe(true);
+      expect(Array.isArray(data.routines)).toBe(true);
       expect(typeof data.logs).toBe('object');
     });
 
@@ -173,11 +177,11 @@ describe('GainLog Comprehensive Validation Suite', () => {
     });
 
     it('maintains pending tombstones safely when cloud synchronization fails', () => {
-      trackDeletedId('workouts', 'target-del-1');
+      trackDeletedId('routines', 'target-del-1');
       trackDeletedId('defs', 'target-del-2');
 
       const tracker = getDeletedIdsTracker();
-      expect(tracker.workouts).toContain('target-del-1');
+      expect(tracker.routines).toContain('target-del-1');
       expect(tracker.defs).toContain('target-del-2');
     });
   });
@@ -207,14 +211,14 @@ describe('GainLog Comprehensive Validation Suite', () => {
         }
       }
 
-      const heavyLog: SessionLog = {
+      const heavyLog: SessionLog = makeTestSessionLog({
         id: logId,
-        workoutId: 'push-a',
+        routineId: 'push-a',
         date: '2026-08-12',
         sets: setsMap,
         complete: true,
         durationMinutes: 90
-      };
+      });
 
       expect(Object.keys(heavyLog.sets)).toHaveLength(10);
       
@@ -238,36 +242,37 @@ describe('GainLog Comprehensive Validation Suite', () => {
   // -------------------------------------------------------------
   describe('5. Data Integrity Tests', () => {
     it('preserves user cleared state (empty arrays) without resurrecting default templates', () => {
-      localStorage.setItem('gl_schema_version', '2');
+      localStorage.setItem('gl_schema_version', '3');
       localStorage.setItem('gl_exercise_definitions', JSON.stringify([]));
-      localStorage.setItem('gl_workouts', JSON.stringify([]));
+      localStorage.setItem('gl_programs', JSON.stringify([]));
+      localStorage.setItem('gl_routines', JSON.stringify([]));
       localStorage.setItem('gl_logs', JSON.stringify({}));
       localStorage.setItem('gl_state', JSON.stringify({ cycleStart: '2026-01-01' }));
 
       const loaded = loadInitialFitnessData();
       expect(loaded.defs).toHaveLength(0);
-      expect(loaded.workouts).toHaveLength(0);
+      expect(loaded.routines).toHaveLength(0);
       expect(loaded.logs).toEqual({});
     });
 
     it('compares identical logs accurately via areLogsEqual helper', () => {
-      const logA: SessionLog = {
+      const logA: SessionLog = makeTestSessionLog({
         id: 'l1',
-        workoutId: 'push-a',
+        routineId: 'push-a',
         date: '2026-08-12',
         sets: { 'e1': [{ id: 's1', weight: '80', reps: '10', done: true }] },
         complete: true,
         durationMinutes: 45
-      };
+      });
 
-      const logB: SessionLog = {
+      const logB: SessionLog = makeTestSessionLog({
         id: 'l1',
-        workoutId: 'push-a',
+        routineId: 'push-a',
         date: '2026-08-12',
         sets: { 'e1': [{ id: 's1', weight: '80', reps: '10', done: true }] },
         complete: true,
         durationMinutes: 45
-      };
+      });
 
       const logC: SessionLog = {
         ...logA,
@@ -283,39 +288,38 @@ describe('GainLog Comprehensive Validation Suite', () => {
   // 6. UI EDGE-CASE TESTS
   // -------------------------------------------------------------
   describe('6. UI Edge-Case Tests', () => {
-    it('handles workouts with empty exercise arrays safely', () => {
-      const restWorkout: Workout = {
+    it('handles routines with empty exercise arrays safely', () => {
+      const restRoutine: Routine = makeTestRoutine({
         id: 'rest-day',
         name: 'Rest Day',
         badge: 'REST',
         type: 'rest',
-        isCore: true,
-        exercises: [],
+        exerciseAssignments: [],
         restNotes: ['Rest and recover', 'Drink water']
-      };
+      });
 
-      expect(restWorkout.exercises).toHaveLength(0);
-      expect(restWorkout.restNotes).toHaveLength(2);
+      expect(restRoutine.exerciseAssignments).toHaveLength(0);
+      expect(restRoutine.restNotes).toHaveLength(2);
     });
 
-    it('handles workouts with null or missing cardio finisher safely', () => {
-      const noCardioWorkout: Workout = {
+    it('handles routines with null or missing cardio finisher safely', () => {
+      const noCardioRoutine: Routine = makeTestRoutine({
         id: 'w-no-cardio',
         name: 'Pure Lifting',
         badge: 'PUSH',
         type: 'push',
-        exercises: [{ exerciseDefinitionId: 'e1', sets: 3, reps: '10' }],
+        exerciseAssignments: [makeTestRoutineExercise({ id: 'a1', exerciseDefinitionId: 'e1', order: 0, prescribedSets: 3, prescribedReps: '10' })],
         cardio: null
-      };
+      });
 
-      expect(noCardioWorkout.cardio).toBeNull();
+      expect(noCardioRoutine.cardio).toBeNull();
     });
 
-    it('handles orphaned exerciseDefinitionId in workout exercises gracefully', () => {
+    it('handles orphaned exerciseDefinitionId in routine exercises gracefully', () => {
       const defs = [{ id: 'e1', name: 'Bench Press', target: 'Chest' }];
-      const workoutExercise = { exerciseDefinitionId: 'non-existent-id', sets: 3, reps: '10' };
+      const routineExercise = { exerciseDefinitionId: 'non-existent-id', prescribedSets: 3, prescribedReps: '10' };
 
-      const matchedDef = defs.find(d => d.id === workoutExercise.exerciseDefinitionId);
+      const matchedDef = defs.find(d => d.id === routineExercise.exerciseDefinitionId);
       const displayName = matchedDef ? matchedDef.name : 'Unknown Exercise';
 
       expect(displayName).toBe('Unknown Exercise');
@@ -328,13 +332,11 @@ describe('GainLog Comprehensive Validation Suite', () => {
   describe('7. Pipeline Architecture Performance & Benchmark Tests', () => {
     function generateSyntheticData(logCount: number) {
       const defsMap = createExerciseDefinitionMap(INITIAL_EXERCISE_DEFINITIONS);
-      const workoutMap = new Map<string, Workout>();
-      const coreWorkoutByCycleDayMap = new Map<number, Workout>();
-      INITIAL_WORKOUTS.forEach(w => {
-        workoutMap.set(w.id, w);
-        if (w.isCore && typeof w.cycleDay === 'number') {
-          coreWorkoutByCycleDayMap.set(w.cycleDay, w);
-        }
+      const routineMap = new Map<string, Routine>();
+      const coreRoutineByCycleDayMap = new Map<number, Routine>();
+      INITIAL_ROUTINES.forEach((r, idx) => {
+        routineMap.set(r.id, r);
+        coreRoutineByCycleDayMap.set(idx + 1, r);
       });
 
       const logs: Record<string, SessionLog> = {};
@@ -346,9 +348,9 @@ describe('GainLog Comprehensive Validation Suite', () => {
         const dateStr = currentDate.toISOString().split('T')[0];
         const logId = `perf-log-${i}`;
 
-        logs[logId] = {
+        logs[logId] = makeTestSessionLog({
           id: logId,
-          workoutId: INITIAL_WORKOUTS[i % INITIAL_WORKOUTS.length].id,
+          routineId: INITIAL_ROUTINES[i % INITIAL_ROUTINES.length].id,
           date: dateStr,
           complete: i % 4 !== 0,
           durationMinutes: 45 + (i % 30),
@@ -364,10 +366,10 @@ describe('GainLog Comprehensive Validation Suite', () => {
               { id: `s_${i}_6`, weight: String(110 + (i % 60)), reps: '5', done: true }
             ]
           }
-        };
+        });
       }
 
-      return { defsMap, workoutMap, coreWorkoutByCycleDayMap, logs };
+      return { defsMap, routineMap, coreRoutineByCycleDayMap, logs };
     }
 
     it('buildFitnessIndex scales efficiently across 100, 1,000, and 5,000 logs', () => {
@@ -387,22 +389,22 @@ describe('GainLog Comprehensive Validation Suite', () => {
     });
 
     it('selectTimeRangeAnalytics executes aggregation efficiently across 1,000 logs', () => {
-      const { defsMap, workoutMap, coreWorkoutByCycleDayMap, logs } = generateSyntheticData(1000);
+      const { defsMap, routineMap, coreRoutineByCycleDayMap, logs } = generateSyntheticData(1000);
       const index = buildFitnessIndex(logs, defsMap);
 
       const start = performance.now();
       const analytics30d = selectTimeRangeAnalytics(
         index,
-        workoutMap,
-        coreWorkoutByCycleDayMap,
+        routineMap,
+        coreRoutineByCycleDayMap,
         '30d',
         '2026-01-01',
         'barbell-bench-press'
       );
       const analyticsAll = selectTimeRangeAnalytics(
         index,
-        workoutMap,
-        coreWorkoutByCycleDayMap,
+        routineMap,
+        coreRoutineByCycleDayMap,
         'all',
         '2026-01-01',
         'barbell-squat'
@@ -459,8 +461,8 @@ describe('GainLog Comprehensive Validation Suite', () => {
   describe('8. Analytics Exercise Resolution Helpers', () => {
     it('resolves exercise metadata via exerciseDefinitionId cleanly', () => {
       const defs: ExerciseDefinition[] = [
-        { id: 'e1', name: 'Barbell Flat Bench Press', target: 'Chest', tags: ['priority'] },
-        { id: 'e2', name: 'Incline Dumbbell Press', target: 'Upper Chest' }
+        makeTestExercise({ id: 'e1', name: 'Barbell Flat Bench Press', target: 'Chest', tags: ['priority'] }),
+        makeTestExercise({ id: 'e2', name: 'Incline Dumbbell Press', target: 'Upper Chest' })
       ];
       const defsMap = createExerciseDefinitionMap(defs);
 
@@ -474,9 +476,9 @@ describe('GainLog Comprehensive Validation Suite', () => {
 
     it('ranks priority and compound exercises correctly', () => {
       const defs: ExerciseDefinition[] = [
-        { id: 'e1', name: 'Barbell Squat', target: 'Quads', tags: ['priority'] },
-        { id: 'e2', name: 'Barbell Deadlift', target: 'Back' },
-        { id: 'e3', name: 'Triceps Pushdown', target: 'Triceps' }
+        makeTestExercise({ id: 'e1', name: 'Barbell Squat', target: 'Quads', primaryMuscles: ['quads'], tags: ['priority'] }),
+        makeTestExercise({ id: 'e2', name: 'Barbell Deadlift', target: 'Back', primaryMuscles: ['upper_back'] }),
+        makeTestExercise({ id: 'e3', name: 'Triceps Pushdown', target: 'Triceps', primaryMuscles: ['triceps'] })
       ];
       const defsMap = createExerciseDefinitionMap(defs);
       const priority = getPriorityExercises(defs, [], defsMap);
@@ -523,7 +525,7 @@ describe('GainLog Comprehensive Validation Suite', () => {
       expect(res.success).toBe(true);
       expect(res.data?.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
       expect(res.data?.exerciseDefinitions).toHaveLength(1);
-      expect(res.data?.workouts[0].exercises[0].exerciseDefinitionId).toBe('def-1');
+      expect(res.data?.routines?.[0].exerciseAssignments[0].exerciseDefinitionId).toBe('def-1');
     });
 
     it('migrates legacy v1 backup structure seamlessly', () => {
@@ -595,7 +597,13 @@ describe('GainLog Comprehensive Validation Suite', () => {
       expect(res.success).toBe(true);
       const defIds = res.data?.exerciseDefinitions.map(d => d.id);
       expect(defIds).toContain('unlinked-def-99');
-      expect(defIds).toContain('unlinked-def-100');
+      const orphanLog = res.data?.logs['l-orphan'];
+      expect(orphanLog).toBeDefined();
+      const orphanSnap = Object.values(orphanLog?.exerciseSnapshots || {}).find(
+        (s) => s.exerciseDefinitionId === 'unlinked-def-100'
+      );
+      expect(orphanSnap).toBeDefined();
+      expect(res.data?.migrationWarnings?.some((w) => w.includes('unlinked-def-100'))).toBe(true);
     });
   });
 
@@ -621,11 +629,11 @@ describe('GainLog Comprehensive Validation Suite', () => {
 
     it('deterministic merge: local offline modifications take precedence over stale cloud data without updatedAt', () => {
       const localDefs: ExerciseDefinition[] = [
-        { id: 'd1', name: 'Barbell Bench Press (Local Edit)', target: 'Chest' }
+        makeTestExercise({ id: 'd1', name: 'Barbell Bench Press (Local Edit)', target: 'Chest' })
       ];
       const cloudDefs: ExerciseDefinition[] = [
-        { id: 'd1', name: 'Barbell Bench Press (Old Cloud)', target: 'Chest' },
-        { id: 'd2', name: 'Incline Dumbbell Press', target: 'Chest' }
+        makeTestExercise({ id: 'd1', name: 'Barbell Bench Press (Old Cloud)', target: 'Chest' }),
+        makeTestExercise({ id: 'd2', name: 'Incline Dumbbell Press', target: 'Chest' })
       ];
 
       const { merged, toUpload } = mergeDefinitions(localDefs, cloudDefs, []);
@@ -638,12 +646,12 @@ describe('GainLog Comprehensive Validation Suite', () => {
 
     it('deterministic merge: respects explicit updatedAt timestamps', () => {
       const localDefs: ExerciseDefinition[] = [
-        { id: 'd1', name: 'Older Local', target: 'Chest', updatedAt: 1000 },
-        { id: 'd2', name: 'Newer Local', target: 'Back', updatedAt: 3000 }
+        makeTestExercise({ id: 'd1', name: 'Older Local', target: 'Chest', updatedAt: 1000 }),
+        makeTestExercise({ id: 'd2', name: 'Newer Local', target: 'Back', primaryMuscles: ['upper_back'], updatedAt: 3000 })
       ];
       const cloudDefs: ExerciseDefinition[] = [
-        { id: 'd1', name: 'Newer Cloud', target: 'Chest', updatedAt: 2000 },
-        { id: 'd2', name: 'Older Cloud', target: 'Back', updatedAt: 2000 }
+        makeTestExercise({ id: 'd1', name: 'Newer Cloud', target: 'Chest', updatedAt: 2000 }),
+        makeTestExercise({ id: 'd2', name: 'Older Cloud', target: 'Back', primaryMuscles: ['upper_back'], updatedAt: 2000 })
       ];
 
       const { merged, toUpload } = mergeDefinitions(localDefs, cloudDefs, []);
@@ -655,22 +663,22 @@ describe('GainLog Comprehensive Validation Suite', () => {
     it('deterministic merge: tombstone prevents deleted local item from resurfacing from cloud', () => {
       const localLogs: Record<string, SessionLog> = {};
       const cloudLogs: Record<string, SessionLog> = {
-        'log-deleted-offline': {
+        'log-deleted-offline': makeTestSessionLog({
           id: 'log-deleted-offline',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-14',
           sets: {},
           complete: true,
           durationMinutes: 45
-        },
-        'log-kept': {
+        }),
+        'log-kept': makeTestSessionLog({
           id: 'log-kept',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-08-15',
           sets: {},
           complete: true,
           durationMinutes: 50
-        }
+        })
       };
 
       const tombstones = ['log-deleted-offline'];
@@ -681,16 +689,16 @@ describe('GainLog Comprehensive Validation Suite', () => {
     });
 
     it('deterministic merge: mergeAppState handles local and cloud cycleStart and weight logs deterministically', () => {
-      const localState = {
+      const localState = makeTestAppState({
         cycleStart: '2026-08-10',
         weightLog: { '2026-08-10': 75.5, '2026-08-11': 75.8 },
         updatedAt: 2000
-      };
-      const cloudState = {
+      });
+      const cloudState = makeTestAppState({
         cycleStart: '2026-08-01',
         weightLog: { '2026-08-09': 75.2, '2026-08-10': 75.4 },
         updatedAt: 1000
-      };
+      });
 
       const { merged, needsUpload } = mergeAppState(localState, cloudState);
       expect(merged.cycleStart).toBe('2026-08-10'); // Newer local updatedAt

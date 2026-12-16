@@ -77,6 +77,7 @@ export const ExerciseAlternativePicker: React.FC<ExerciseAlternativePickerProps>
         placeholder="Filter alternatives by name, muscle, or equipment..."
         leftIcon={<Search size={13} className="text-zinc-500" />}
         aria-label="Filter exercise alternatives"
+        className={cn(CONTROL_HEIGHT.touchTarget, 'h-11 sm:min-h-[32px] sm:min-w-0 sm:h-8')}
       />
 
       <div className={cn(maxHeightClass, 'overflow-y-auto custom-scrollbar space-y-1.5 pr-1')}>

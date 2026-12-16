@@ -5,8 +5,14 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { FitnessContext } from '../context/FitnessContext';
 import { FitnessDerivedProvider } from '../context/FitnessDerivedContext';
 import { useFitnessDerivedData } from '../hooks/useFitnessDerivedData';
-import { ExerciseDefinition, SessionLog, Workout } from '../types/fitness';
-import { INITIAL_WORKOUTS } from '../types/initialData';
+import { ExerciseDefinition, SessionLog } from '../types/fitness';
+import { INITIAL_ROUTINES, createInitialProgram } from '../types/initialData';
+import {
+  createMockFitnessContext,
+  makeTestAppState,
+  makeTestExercise,
+  makeTestSessionLog,
+} from './testFixtures';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -47,18 +53,18 @@ describe('Analytics Completion Accounting (Phase A4)', () => {
     };
 
     const defs: ExerciseDefinition[] = [
-      { id: 'bench', name: 'Barbell Bench Press', target: 'Chest', equipment: 'Barbell', loadMode: 'external' },
+      makeTestExercise({ id: 'bench', name: 'Barbell Bench Press', target: 'Chest', primaryMuscles: ['chest'], equipment: ['barbell'], loadMode: 'external' }),
     ];
-    const workouts: Workout[] = INITIAL_WORKOUTS;
+    const activeProgram = createInitialProgram(daysAgo(10));
 
     // In [today - 27, today]:
     // Completed sessions: 12 set rows total, 9 done => exact rate 9/12 = 75%
     // Incomplete session: 8 rows (0 done) => MUST NOT enter numerator or denominator!
     // Future session (+5 days): 5 rows (5 done) => MUST NOT enter numerator or denominator!
     const logs: Record<string, SessionLog> = {
-      'c-1': {
+      'c-1': makeTestSessionLog({
         id: 'c-1',
-        workoutId: 'push-a',
+        routineId: 'push-a',
         date: daysAgo(5),
         complete: true,
         durationMinutes: 45,
@@ -72,10 +78,10 @@ describe('Analytics Completion Accounting (Phase A4)', () => {
             { id: '6', weight: '100', reps: '5', done: false },
           ],
         },
-      },
-      'c-2': {
+      }),
+      'c-2': makeTestSessionLog({
         id: 'c-2',
-        workoutId: 'push-b',
+        routineId: 'push-b',
         date: daysAgo(2),
         complete: true,
         durationMinutes: 45,
@@ -89,10 +95,10 @@ describe('Analytics Completion Accounting (Phase A4)', () => {
             { id: '12', weight: '100', reps: '5', done: false },
           ],
         },
-      },
-      'inc-1': {
+      }),
+      'inc-1': makeTestSessionLog({
         id: 'inc-1',
-        workoutId: 'pull-a',
+        routineId: 'pull-a',
         date: daysAgo(1),
         complete: false,
         durationMinutes: 10,
@@ -104,10 +110,10 @@ describe('Analytics Completion Accounting (Phase A4)', () => {
             done: false,
           })),
         },
-      },
-      'fut-1': {
+      }),
+      'fut-1': makeTestSessionLog({
         id: 'fut-1',
-        workoutId: 'push-a',
+        routineId: 'push-a',
         date: daysAhead(5),
         complete: true,
         durationMinutes: 40,
@@ -119,15 +125,17 @@ describe('Analytics Completion Accounting (Phase A4)', () => {
             done: true,
           })),
         },
-      },
+      }),
     };
 
-    const mockContext: any = {
+    const mockContext = createMockFitnessContext({
       logs,
-      workouts,
+      routines: INITIAL_ROUTINES,
+      programs: [activeProgram],
+      activeProgram,
       exerciseDefinitions: defs,
-      appState: { cycleStart: daysAgo(10), weightLog: {} },
-    };
+      appState: makeTestAppState({ cycleStart: daysAgo(10), weightLog: {} }),
+    });
 
     let capturedData: ReturnType<typeof useFitnessDerivedData> | null = null;
     function Harness() {

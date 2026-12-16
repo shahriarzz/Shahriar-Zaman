@@ -6,14 +6,20 @@ import {
   saveExerciseDefinition,
   saveExerciseDefinitionsBatch,
   deleteExerciseDefinition,
-  deleteExerciseDefinitionWithWorkouts,
   getExerciseDefinitions,
   subscribeExerciseDefinitions,
-  saveWorkout,
-  saveWorkoutsBatch,
-  deleteWorkout,
-  getWorkouts,
-  subscribeWorkouts,
+  saveProgram,
+  saveProgramsBatch,
+  deleteProgram,
+  deleteProgramsBatch,
+  getPrograms,
+  subscribePrograms,
+  saveRoutine,
+  saveRoutinesBatch,
+  deleteRoutine,
+  deleteRoutinesBatch,
+  getRoutines,
+  subscribeRoutines,
   saveLog,
   saveLogsBatch,
   deleteLog,
@@ -27,7 +33,9 @@ import {
 } from '../../services/fitnessFirestore';
 import { sanitizeAppState } from '../../utils/fitnessCalculations';
 import { mergeAppState } from '../../utils/fitnessSyncHelpers';
-import { ExerciseDefinition, Workout, SessionLog, AppState } from '../../types/fitness';
+import { ExerciseDefinition, Routine, SessionLog, TrainingProgram, AppState } from '../../types/fitness';
+import { DEFAULT_USER_PREFERENCES } from '../../utils/unitConversion';
+import { makeTestExercise, makeTestProgram, makeTestRoutine, makeTestRoutineExercise } from '../testFixtures';
 import {
   clearAllEmulators,
   createOrSignInUser,
@@ -57,46 +65,93 @@ describe('fitnessFirestore.ts Real Firestore Emulator Integration', () => {
     await setFirestoreEmulatorRules(loadProjectFirestoreRules());
   });
 
-  it('performs ExerciseDefinition, Workout, Log, and AppState CRUD with sanitization and log ID round-trip', async () => {
+  it('performs ExerciseDefinition, Program, Routine, Log, and AppState CRUD with sanitization and log ID round-trip', async () => {
     const user = await createOrSignInUser(auth, 'crud-user@example.com');
     const uid = user.uid;
 
-    const def: ExerciseDefinition = {
+    const def: ExerciseDefinition = makeTestExercise({
       id: 'def-incline',
       name: 'Incline Dumbbell Press',
       target: 'Upper Chest',
+      primaryMuscles: ['chest'],
+      equipment: ['dumbbell'],
       updatedAt: 1000,
-    };
+    });
     await saveExerciseDefinition(uid, def);
     const defs = await getExerciseDefinitions(uid);
     expect(defs).toHaveLength(1);
     expect(defs[0].id).toBe('def-incline');
     expect(defs[0].name).toBe('Incline Dumbbell Press');
 
-    const wo: Workout = {
-      id: 'wo-push',
+    const routine: Routine = makeTestRoutine({
+      id: 'rt-push',
       name: 'Push A',
       type: 'push',
       badge: 'DAY 1 · PUSH',
-      cycleDay: 1,
-      isCore: true,
-      exercises: [{ exerciseDefinitionId: 'def-incline', sets: 3, reps: '8-10', rest: '90s' }],
+      exerciseAssignments: [
+        makeTestRoutineExercise({
+          id: 'assign-incline',
+          exerciseDefinitionId: 'def-incline',
+          prescribedSets: 3,
+          prescribedReps: '8-10',
+          restSeconds: 90,
+        }),
+      ],
       updatedAt: 2000,
-    };
-    await saveWorkout(uid, wo);
-    const workouts = await getWorkouts(uid);
-    expect(workouts).toHaveLength(1);
-    expect(workouts[0].id).toBe('wo-push');
+    });
+    await saveRoutine(uid, routine);
+    const routines = await getRoutines(uid);
+    expect(routines).toHaveLength(1);
+    expect(routines[0].id).toBe('rt-push');
+    expect(routines[0].exerciseAssignments).toHaveLength(1);
 
-    const logId = '2026-04-01_wo-push_1';
+    const program: TrainingProgram = makeTestProgram({
+      id: 'prog-push-pull',
+      name: 'Push Pull Split',
+      routineIds: ['rt-push'],
+      schedule: {
+        mode: 'rotation',
+        anchorDate: '2026-04-01',
+        cycleLength: 2,
+        slots: [
+          { position: 1, kind: 'routine', routineId: 'rt-push' },
+          { position: 2, kind: 'rest' },
+        ],
+        progressionMode: 'carry_forward',
+      },
+      updatedAt: 2500,
+    });
+    await saveProgram(uid, program);
+    const programs = await getPrograms(uid);
+    expect(programs).toHaveLength(1);
+    expect(programs[0].id).toBe('prog-push-pull');
+
+    const logId = '2026-04-01_rt-push_1';
     const log: SessionLog = {
       id: logId,
-      workoutId: 'wo-push',
+      routineId: 'rt-push',
+      programId: 'prog-push-pull',
       date: '2026-04-01',
       complete: true,
       durationMinutes: 42,
       sets: {
-        'def-incline': [{ id: 's1', weight: '32', reps: '10', done: true }],
+        'assign-incline': [{ id: 's1', weight: '32', reps: '10', done: true }],
+      },
+      routineSnapshot: {
+        name: 'Push A',
+        type: 'push',
+        badge: 'DAY 1 · PUSH',
+      },
+      exerciseSnapshots: {
+        'assign-incline': {
+          routineExerciseId: 'assign-incline',
+          exerciseDefinitionId: 'def-incline',
+          name: 'Incline Dumbbell Press',
+          primaryMuscles: ['chest'],
+          secondaryMuscles: [],
+          equipment: ['dumbbell'],
+          target: 'Upper Chest',
+        },
       },
       updatedAt: 3000,
     };
@@ -110,119 +165,130 @@ describe('fitnessFirestore.ts Real Firestore Emulator Integration', () => {
     const loadedLogs = await getLogs(uid);
     expect(loadedLogs[logId]).toBeDefined();
     expect(loadedLogs[logId].id).toBe(logId);
-    expect(loadedLogs[logId].sets['def-incline'][0].weight).toBe('32');
+    expect(loadedLogs[logId].sets['assign-incline'][0].weight).toBe('32');
 
     // AppState merge behavior
-    await saveAppState(uid, { cycleStart: '2026-04-01', weightLog: { '2026-04-01': 80 } });
+    await saveAppState(uid, { activeProgramId: 'prog-push-pull', cycleStart: '2026-04-01', weightLog: { '2026-04-01': 80 } });
     await saveAppState(uid, { cycleStart: '2026-04-02' }, true);
     const loadedState = await getAppState(uid);
+    expect(loadedState?.activeProgramId).toBe('prog-push-pull');
     expect(loadedState?.cycleStart).toBe('2026-04-02');
     expect(loadedState?.weightLog?.['2026-04-01']).toBe(80);
 
     // Single deletions
     await deleteLog(uid, logId);
     expect(Object.keys(await getLogs(uid))).toHaveLength(0);
-    await deleteWorkout(uid, 'wo-push');
-    expect(await getWorkouts(uid)).toHaveLength(0);
+    await deleteProgram(uid, 'prog-push-pull');
+    expect(await getPrograms(uid)).toHaveLength(0);
+    await deleteRoutine(uid, 'rt-push');
+    expect(await getRoutines(uid)).toHaveLength(0);
     await deleteExerciseDefinition(uid, 'def-incline');
     expect(await getExerciseDefinitions(uid)).toHaveLength(0);
   });
 
-  it('atomically deletes an exercise definition and updates affected workouts, rolling back on batch rejection', async () => {
+  it('rejects writes atomically within a chunk when Firestore rules deny target collections', async () => {
     const user = await createOrSignInUser(auth, 'atomic-user@example.com');
     const uid = user.uid;
 
-    const def: ExerciseDefinition = { id: 'def-row', name: 'Barbell Row', target: 'Upper Back', updatedAt: 1000 };
-    const wo: Workout = {
-      id: 'wo-pull',
+    const def = makeTestExercise({ id: 'def-row', name: 'Barbell Row', target: 'Upper Back', updatedAt: 1000 });
+    const routine = makeTestRoutine({
+      id: 'rt-pull',
       name: 'Pull A',
       type: 'pull',
       badge: 'PULL',
-      exercises: [
-        { exerciseDefinitionId: 'def-row', sets: 3, reps: '8', rest: '90s' },
-        { exerciseDefinitionId: 'def-curl', sets: 3, reps: '12', rest: '60s' },
+      exerciseAssignments: [
+        makeTestRoutineExercise({ id: 'a1', exerciseDefinitionId: 'def-row', order: 0 }),
+        makeTestRoutineExercise({ id: 'a2', exerciseDefinitionId: 'def-curl', order: 1 }),
       ],
       updatedAt: 1000,
-    };
+    });
     await saveExerciseDefinition(uid, def);
-    await saveWorkout(uid, wo);
+    await saveRoutine(uid, routine);
 
-    // Force failure on workouts write while exerciseDefinitions delete would otherwise be allowed
-    const partialDenyRules = `rules_version = '2';
+    const denyRoutineWriteRules = `rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     match /users/{userId}/exerciseDefinitions/{id} {
       allow read, write: if request.auth != null && request.auth.uid == userId;
     }
-    match /users/{userId}/workouts/{id} {
+    match /users/{userId}/routines/{id} {
       allow read: if request.auth != null && request.auth.uid == userId;
       allow write: if false;
     }
   }
 }`;
     try {
-      await setFirestoreEmulatorRules(partialDenyRules);
+      await setFirestoreEmulatorRules(denyRoutineWriteRules);
       await expect(
-        deleteExerciseDefinitionWithWorkouts(uid, 'def-row', [
-          { ...wo, exercises: wo.exercises.filter((e) => e.exerciseDefinitionId !== 'def-row'), updatedAt: 2000 },
+        saveRoutinesBatch(uid, [
+          {
+            ...routine,
+            exerciseAssignments: routine.exerciseAssignments.filter((a) => a.exerciseDefinitionId !== 'def-row'),
+            updatedAt: 2000,
+          },
         ])
       ).rejects.toThrow();
     } finally {
       await setFirestoreEmulatorRules(loadProjectFirestoreRules());
     }
 
-    // Both definition and original workout must still exist untouched due to batch atomicity
-    const defsAfterAbort = await getExerciseDefinitions(uid);
-    const workoutsAfterAbort = await getWorkouts(uid);
-    expect(defsAfterAbort.some((d) => d.id === 'def-row')).toBe(true);
-    expect(workoutsAfterAbort[0].exercises).toHaveLength(2);
-
-    // Valid atomic execution commits both together
-    await deleteExerciseDefinitionWithWorkouts(uid, 'def-row', [
-      { ...wo, exercises: wo.exercises.filter((e) => e.exerciseDefinitionId !== 'def-row'), updatedAt: 3000 },
-    ]);
-    expect(await getExerciseDefinitions(uid)).toHaveLength(0);
-    const workoutsAfterCommit = await getWorkouts(uid);
-    expect(workoutsAfterCommit[0].exercises).toHaveLength(1);
-    expect(workoutsAfterCommit[0].exercises[0].exerciseDefinitionId).toBe('def-curl');
+    const routinesAfterAbort = await getRoutines(uid);
+    expect(routinesAfterAbort[0].exerciseAssignments).toHaveLength(2);
   });
 
-  it('commits and deletes batches >= 405 documents across multiple chunks', async () => {
+  it('commits and deletes batches >= 405 documents across multiple chunks for definitions, programs, routines, and logs', async () => {
     const user = await createOrSignInUser(auth, 'batch-user@example.com');
     const uid = user.uid;
 
-    const defs: ExerciseDefinition[] = Array.from({ length: 405 }, (_, i) => ({
-      id: `def-${i}`,
-      name: `Exercise ${i}`,
-      target: 'Chest',
-      updatedAt: 1000 + i,
-    }));
+    const defs: ExerciseDefinition[] = Array.from({ length: 405 }, (_, i) =>
+      makeTestExercise({
+        id: `def-${i}`,
+        name: `Exercise ${i}`,
+        target: 'Chest',
+        updatedAt: 1000 + i,
+      })
+    );
     await saveExerciseDefinitionsBatch(uid, defs);
     expect(await getExerciseDefinitions(uid)).toHaveLength(405);
 
-    const workouts: Workout[] = Array.from({ length: 405 }, (_, i) => ({
-      id: `wo-${i}`,
-      name: `Workout ${i}`,
-      type: 'push',
-      badge: 'PUSH',
-      exercises: [],
-      updatedAt: 2000 + i,
-    }));
-    await saveWorkoutsBatch(uid, workouts);
-    expect(await getWorkouts(uid)).toHaveLength(405);
+    const routines: Routine[] = Array.from({ length: 405 }, (_, i) =>
+      makeTestRoutine({
+        id: `rt-${i}`,
+        name: `Routine ${i}`,
+        type: 'push',
+        badge: 'PUSH',
+        exerciseAssignments: [],
+        updatedAt: 2000 + i,
+      })
+    );
+    await saveRoutinesBatch(uid, routines);
+    expect(await getRoutines(uid)).toHaveLength(405);
+
+    const programs: TrainingProgram[] = Array.from({ length: 405 }, (_, i) =>
+      makeTestProgram({
+        id: `prog-${i}`,
+        name: `Program ${i}`,
+        routineIds: [],
+        updatedAt: 2500 + i,
+      })
+    );
+    await saveProgramsBatch(uid, programs);
+    expect(await getPrograms(uid)).toHaveLength(405);
 
     const logs: Record<string, SessionLog> = {};
     const logIds: string[] = [];
     for (let i = 0; i < 405; i++) {
-      const id = `2026-04-01_wo_${i}`;
+      const id = `2026-04-01_rt_${i}`;
       logIds.push(id);
       logs[id] = {
         id,
-        workoutId: `wo-${i}`,
+        routineId: `rt-${i}`,
         date: '2026-04-01',
         complete: true,
         durationMinutes: 20,
         sets: {},
+        routineSnapshot: { name: `Routine ${i}`, type: 'push' },
+        exerciseSnapshots: {},
         updatedAt: 3000 + i,
       };
     }
@@ -231,9 +297,15 @@ service cloud.firestore {
 
     await deleteLogsBatch(uid, logIds);
     expect(Object.keys(await getLogs(uid))).toHaveLength(0);
+
+    await deleteRoutinesBatch(uid, routines.map((r) => r.id));
+    expect(await getRoutines(uid)).toHaveLength(0);
+
+    await deleteProgramsBatch(uid, programs.map((p) => p.id));
+    expect(await getPrograms(uid)).toHaveLength(0);
   });
 
-  it('delivers realtime updates across all 4 subscriptions from a second client and stops after unsubscribe', async () => {
+  it('delivers realtime updates across all 5 subscriptions from a second client and stops after unsubscribe', async () => {
     const email = 'realtime-sub@example.com';
     const user = await createOrSignInUser(auth, email);
     const uid = user.uid;
@@ -243,15 +315,19 @@ service cloud.firestore {
     await createOrSignInUser(remote.auth, email);
 
     const defEvents: string[] = [];
-    const workoutEvents: string[] = [];
+    const programEvents: string[] = [];
+    const routineEvents: string[] = [];
     const logEvents: string[] = [];
     const stateEvents: AppState[] = [];
 
     const unsubDefs = subscribeExerciseDefinitions(uid, (changes) => {
       changes.forEach((c) => defEvents.push(`${c.type}:${c.doc.id}`));
     });
-    const unsubWorkouts = subscribeWorkouts(uid, (changes) => {
-      changes.forEach((c) => workoutEvents.push(`${c.type}:${c.doc.id}`));
+    const unsubPrograms = subscribePrograms(uid, (changes) => {
+      changes.forEach((c) => programEvents.push(`${c.type}:${c.doc.id}`));
+    });
+    const unsubRoutines = subscribeRoutines(uid, (changes) => {
+      changes.forEach((c) => routineEvents.push(`${c.type}:${c.doc.id}`));
     });
     const unsubLogs = subscribeLogs(uid, (changes) => {
       changes.forEach((c) => logEvents.push(`${c.type}:${c.doc.id}`));
@@ -263,19 +339,36 @@ service cloud.firestore {
     await fbSetDoc(fbDoc(remote.db, 'users', uid, 'exerciseDefinitions', 'ex-rt'), {
       id: 'ex-rt',
       name: 'RT Bench',
-      muscle: 'Chest',
+      target: 'Chest',
+      primaryMuscles: ['chest'],
+      secondaryMuscles: [],
+      equipment: ['barbell'],
+      loadMode: 'external',
+      trackingMode: 'weight_reps',
       updatedAt: 1000,
     });
-    await fbSetDoc(fbDoc(remote.db, 'users', uid, 'workouts', 'wo-rt'), {
-      id: 'wo-rt',
-      name: 'RT Workout',
+    await fbSetDoc(fbDoc(remote.db, 'users', uid, 'programs', 'prog-rt'), {
+      id: 'prog-rt',
+      name: 'RT Program',
+      routineIds: ['rt-rt'],
+      schedule: {
+        mode: 'rotation',
+        anchorDate: '2026-04-02',
+        cycleLength: 1,
+        slots: [{ position: 1, kind: 'routine', routineId: 'rt-rt' }],
+      },
+      updatedAt: 1000,
+    });
+    await fbSetDoc(fbDoc(remote.db, 'users', uid, 'routines', 'rt-rt'), {
+      id: 'rt-rt',
+      name: 'RT Routine',
       type: 'push',
       badge: 'PUSH',
-      exercises: [],
+      exerciseAssignments: [],
       updatedAt: 1000,
     });
     await fbSetDoc(fbDoc(remote.db, 'users', uid, 'logs', 'log-rt'), {
-      workoutId: 'wo-rt',
+      routineId: 'rt-rt',
       date: '2026-04-02',
       complete: true,
       durationMinutes: 30,
@@ -283,6 +376,7 @@ service cloud.firestore {
       updatedAt: 1000,
     });
     await fbSetDoc(fbDoc(remote.db, 'users', uid), {
+      activeProgramId: 'prog-rt',
       cycleStart: '2026-04-02',
       updatedAt: 1000,
     });
@@ -290,32 +384,37 @@ service cloud.firestore {
     await waitForCondition(
       () =>
         defEvents.includes('added:ex-rt') &&
-        workoutEvents.includes('added:wo-rt') &&
+        programEvents.includes('added:prog-rt') &&
+        routineEvents.includes('added:rt-rt') &&
         logEvents.includes('added:log-rt') &&
         stateEvents.some((s) => s.cycleStart === '2026-04-02'),
-      { description: 'all 4 realtime subscription callbacks' }
+      { description: 'all 5 realtime subscription callbacks' }
     );
 
     unsubDefs();
-    unsubWorkouts();
+    unsubPrograms();
+    unsubRoutines();
     unsubLogs();
     unsubState();
 
     const prevCounts = {
       defs: defEvents.length,
-      workouts: workoutEvents.length,
+      programs: programEvents.length,
+      routines: routineEvents.length,
       logs: logEvents.length,
       state: stateEvents.length,
     };
 
     await fbDeleteDoc(fbDoc(remote.db, 'users', uid, 'exerciseDefinitions', 'ex-rt'));
-    await fbDeleteDoc(fbDoc(remote.db, 'users', uid, 'workouts', 'wo-rt'));
+    await fbDeleteDoc(fbDoc(remote.db, 'users', uid, 'programs', 'prog-rt'));
+    await fbDeleteDoc(fbDoc(remote.db, 'users', uid, 'routines', 'rt-rt'));
     await fbDeleteDoc(fbDoc(remote.db, 'users', uid, 'logs', 'log-rt'));
     await fbSetDoc(fbDoc(remote.db, 'users', uid), { cycleStart: '2026-04-09', updatedAt: 2000 }, { merge: true });
 
     await new Promise((r) => setTimeout(r, 400));
     expect(defEvents.length).toBe(prevCounts.defs);
-    expect(workoutEvents.length).toBe(prevCounts.workouts);
+    expect(programEvents.length).toBe(prevCounts.programs);
+    expect(routineEvents.length).toBe(prevCounts.routines);
     expect(logEvents.length).toBe(prevCounts.logs);
     expect(stateEvents.length).toBe(prevCounts.state);
   });
@@ -411,6 +510,8 @@ service cloud.firestore {
     await createOrSignInUser(clientB.auth, email);
 
     const clientBLocalState: AppState = {
+      activeProgramId: null,
+      preferences: DEFAULT_USER_PREFERENCES,
       cycleStart: '2026-04-01',
       cycleStartUpdatedAt: 1000,
       weightLog: {

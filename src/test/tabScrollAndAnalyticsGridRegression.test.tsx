@@ -492,7 +492,7 @@ describe('Tab Scroll Reset & Analytics Stat Grid Regression Suite', () => {
         gridResult = useCalendarGrid({
           monthDate: new Date('2026-10-15T12:00:00Z'),
           index: idx,
-          workoutMap,
+          routineMap: workoutMap,
           weekStartsOn: 0
         });
         return null;

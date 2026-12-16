@@ -8,10 +8,10 @@ import { Calendar } from '../components/Calendar';
 import { ConfirmProvider } from '../context/ConfirmContext';
 import { FitnessContext, FitnessContextType } from '../context/FitnessContext';
 import { FitnessDerivedProvider } from '../context/FitnessDerivedContext';
-import { INITIAL_WORKOUTS, INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
 import { SessionLog } from '../types/fitness';
 import { HistoryTabState } from '../types/tabViewState';
 import { parseDeepLinkUrl } from '../utils/deepLinking';
+import { createMockFitnessContext, makeTestExercise, makeTestSessionLog } from './testFixtures';
 
 vi.mock('../utils/haptics', () => ({
   haptics: {
@@ -38,58 +38,6 @@ vi.mock('recharts', async () => {
   };
 });
 
-function createMockFitnessContext(overrides: Partial<FitnessContextType> = {}): FitnessContextType {
-  return {
-    user: null,
-    loading: false,
-    syncStatus: 'idle',
-    syncError: null,
-    login: vi.fn(),
-    logout: vi.fn(),
-    retrySync: vi.fn(),
-    accountResetStatus: 'idle',
-    accountResetError: null,
-    retryAccountReset: vi.fn().mockResolvedValue({ success: true }),
-    exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-    workouts: INITIAL_WORKOUTS,
-    logs: {},
-    appState: { cycleStart: '2026-10-01' },
-    databaseLifecycleState: { phase: 'ready' },
-    retryStorageCommit: vi.fn().mockReturnValue({ success: true }),
-    addExerciseDefinition: vi.fn(),
-    updateExerciseDefinition: vi.fn(),
-    deleteExerciseDefinition: vi.fn(),
-    setWorkouts: vi.fn(),
-    assignExerciseToWorkout: vi.fn(),
-    removeExerciseFromWorkout: vi.fn(),
-    updateWorkoutExerciseProgramming: vi.fn(),
-    deleteWorkout: vi.fn(),
-    addLog: vi.fn().mockResolvedValue({ success: true, localPersisted: true, cloudPersisted: false, cloudAttempted: false }),
-    deleteLog: vi.fn(),
-    resetLogs: vi.fn(),
-    updateCycleStart: vi.fn().mockResolvedValue(undefined),
-    commitFitnessSnapshot: vi.fn(),
-    activeSession: null,
-    startActiveSession: vi.fn(),
-    updateActiveSessionSets: vi.fn(),
-    clearActiveSession: vi.fn(),
-    logBodyWeight: vi.fn(),
-    deleteBodyWeight: vi.fn(),
-    pushAutoBackup: vi.fn().mockResolvedValue({ success: true }),
-    getAutoBackups: vi.fn().mockReturnValue([]),
-    clearAutoBackups: vi.fn().mockResolvedValue({ success: true }),
-    restoreAutoBackup: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'restored_locally' }),
-    createManualBackup: vi.fn().mockResolvedValue({ success: true, message: '' }),
-    exportBackup: vi.fn().mockReturnValue('{}'),
-    importBackup: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'restored_locally' }),
-    retryPendingCloudSync: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'fully_synced' }),
-    isBackupsLoading: false,
-    hasPendingCloudSync: false,
-    pendingCloudSyncError: null,
-    ...overrides,
-  };
-}
-
 describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regression', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -112,9 +60,10 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
   });
 
   const sampleLogs: Record<string, SessionLog> = {
-    'log-1': {
+    'log-1': makeTestSessionLog({
       id: 'log-1',
-      workoutId: 'push-a',
+      routineId: 'push-a',
+      routineSnapshot: { name: 'Push A', type: 'push' },
       date: '2026-10-05',
       complete: true,
       durationMinutes: 45,
@@ -125,20 +74,22 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
           { id: 's3', weight: '40', reps: '10', done: false },
         ],
       },
-    },
-    'log-2': {
+    }),
+    'log-2': makeTestSessionLog({
       id: 'log-2',
-      workoutId: 'pull-a',
+      routineId: 'pull-a',
+      routineSnapshot: { name: 'Pull A', type: 'pull' },
       date: '2026-10-08',
       complete: true,
       durationMinutes: 50,
       sets: {
         e37: [{ id: 's4', weight: '', reps: '12', done: true }],
       },
-    },
-    'log-3-partial': {
+    }),
+    'log-3-partial': makeTestSessionLog({
       id: 'log-3-partial',
-      workoutId: 'push-a',
+      routineId: 'push-a',
+      routineSnapshot: { name: 'Push A', type: 'push' },
       date: '2026-10-12',
       complete: false,
       durationMinutes: 20,
@@ -148,17 +99,18 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
           { id: 's6', weight: '100', reps: '5', done: false },
         ],
       },
-    },
-    'log-4': {
+    }),
+    'log-4': makeTestSessionLog({
       id: 'log-4',
-      workoutId: 'push-a',
+      routineId: 'push-a',
+      routineSnapshot: { name: 'Push A', type: 'push' },
       date: '2026-10-14',
       complete: true,
       durationMinutes: 55,
       sets: {
         e1: [{ id: 's7', weight: '105', reps: '5', done: true }],
       },
-    },
+    }),
   };
 
   function getFilterTrigger(ariaLabel: string): HTMLButtonElement {
@@ -273,7 +225,7 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
       e4Btn.click();
     });
     expect(e4Block.textContent).toContain('Unfinished');
-    expect(e4Block.textContent).toContain('40kg × 10 reps');
+    expect(e4Block.textContent).toContain('40 × 10 reps');
 
     // No lifetime progression chart or all-time timeline inside Sessions
     expect(container.querySelector('[data-testid="exercise-all-time-history"]')).toBeNull();
@@ -573,42 +525,42 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
 
   it('sorts rendered Exercises DOM rows cleanly across Recently Trained, Most Trained, and A–Z clicks', () => {
     const sortExerciseDefs = [
-      { id: 'ex-alpha', name: 'Alpha Lift', target: 'Chest' },
-      { id: 'ex-bravo', name: 'Bravo Lift', target: 'Back' },
-      { id: 'ex-charlie', name: 'Charlie Lift', target: 'Legs' },
+      makeTestExercise({ id: 'ex-alpha', name: 'Alpha Lift', target: 'Chest' }),
+      makeTestExercise({ id: 'ex-bravo', name: 'Bravo Lift', target: 'Back' }),
+      makeTestExercise({ id: 'ex-charlie', name: 'Charlie Lift', target: 'Legs' }),
     ];
     const sortLogs: Record<string, SessionLog> = {};
     for (let i = 0; i < 20; i++) {
       const day = String((i % 20) + 1).padStart(2, '0');
-      sortLogs[`alpha-${i}`] = {
+      sortLogs[`alpha-${i}`] = makeTestSessionLog({
         id: `alpha-${i}`,
-        workoutId: 'push-a',
+        routineId: 'push-a',
         date: i === 19 ? '2026-09-01' : `2026-07-${day}`,
         complete: true,
         durationMinutes: 30,
         sets: { 'ex-alpha': [{ id: `sa-${i}`, weight: '60', reps: '8', done: true }] },
-      };
+      });
     }
     for (let i = 0; i < 3; i++) {
-      sortLogs[`bravo-${i}`] = {
+      sortLogs[`bravo-${i}`] = makeTestSessionLog({
         id: `bravo-${i}`,
-        workoutId: 'pull-a',
+        routineId: 'pull-a',
         date: i === 2 ? '2026-10-14' : `2026-10-0${i + 1}`,
         complete: true,
         durationMinutes: 30,
         sets: { 'ex-bravo': [{ id: `sb-${i}`, weight: '70', reps: '8', done: true }] },
-      };
+      });
     }
     for (let i = 0; i < 8; i++) {
       const day = String(i + 1).padStart(2, '0');
-      sortLogs[`charlie-${i}`] = {
+      sortLogs[`charlie-${i}`] = makeTestSessionLog({
         id: `charlie-${i}`,
-        workoutId: 'push-a',
+        routineId: 'push-a',
         date: i === 7 ? '2026-10-05' : `2026-09-${day}`,
         complete: true,
         durationMinutes: 30,
         sets: { 'ex-charlie': [{ id: `sc-${i}`, weight: '80', reps: '8', done: true }] },
-      };
+      });
     }
 
     const savedStates: HistoryTabState[] = [];
@@ -685,14 +637,14 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
     const onNavigateToHistory = vi.fn();
     const ctx = createMockFitnessContext({
       logs: {
-        'cal-log-1': {
+        'cal-log-1': makeTestSessionLog({
           id: 'cal-log-1',
-          workoutId: 'push-a',
+          routineId: 'push-a',
           date: '2026-10-14',
           complete: true,
           durationMinutes: 45,
           sets: { e1: [{ id: 's1', weight: '100', reps: '5', done: true }] },
-        },
+        }),
       },
     });
 
@@ -772,22 +724,22 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
 
   it('enforces strict logId identity across multiple same-date sessions and settles missing logId cleanly without locking state', async () => {
     const sameDateLogs: Record<string, SessionLog> = {
-      'log-am': {
+      'log-am': makeTestSessionLog({
         id: 'log-am',
-        workoutId: 'push-a',
+        routineId: 'push-a',
         date: '2026-10-10',
         complete: true,
         durationMinutes: 40,
         sets: { e1: [{ id: 's-am', weight: '95', reps: '5', done: true }] },
-      },
-      'log-pm': {
+      }),
+      'log-pm': makeTestSessionLog({
         id: 'log-pm',
-        workoutId: 'push-a',
+        routineId: 'push-a',
         date: '2026-10-10',
         complete: true,
         durationMinutes: 45,
         sets: { e1: [{ id: 's-pm', weight: '105', reps: '5', done: true }] },
-      },
+      }),
     };
 
     // 1. Specific missing logId with date consumes target cleanly, shows that date's sessions without expanding either, and leaves subsequent saves unblocked
@@ -871,8 +823,8 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
     const timeline = container.querySelector('[data-testid="exercise-all-time-history"]')!;
     const rows = Array.from(timeline.querySelectorAll('button'));
     expect(rows).toHaveLength(2);
-    // Rows are newest-first -> log-pm (105kg) then log-am (95kg)
-    const amRow = rows.find((b) => b.textContent?.includes('95kg'))!;
+    // Rows are newest-first -> log-pm (105) then log-am (95)
+    const amRow = rows.find((b) => b.textContent?.includes('95×5'))!;
     expect(amRow).toBeTruthy();
 
     act(() => {
@@ -888,30 +840,30 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
 
   it('derives Exercise Detail Last trained date & session count strictly from eligible non-future rows', async () => {
     const logsWithFutureAndIncomplete: Record<string, SessionLog> = {
-      'old-ok': {
+      'old-ok': makeTestSessionLog({
         id: 'old-ok',
-        workoutId: 'push-a',
+        routineId: 'push-a',
         date: '2026-10-08',
         complete: true,
         durationMinutes: 45,
         sets: { e1: [{ id: 's1', weight: '90', reps: '5', done: true }] },
-      },
-      'partial-later': {
+      }),
+      'partial-later': makeTestSessionLog({
         id: 'partial-later',
-        workoutId: 'push-a',
+        routineId: 'push-a',
         date: '2026-10-12',
         complete: false,
         durationMinutes: 20,
         sets: { e1: [{ id: 's2', weight: '100', reps: '5', done: true }] },
-      },
-      'future-completed': {
+      }),
+      'future-completed': makeTestSessionLog({
         id: 'future-completed',
-        workoutId: 'push-a',
+        routineId: 'push-a',
         date: '2026-10-28',
         complete: true,
         durationMinutes: 45,
         sets: { e1: [{ id: 's3', weight: '200', reps: '5', done: true }] },
-      },
+      }),
     };
 
     renderHistory({ initialTarget: { exerciseDefinitionId: 'e1' } }, { logs: logsWithFutureAndIncomplete });
@@ -985,16 +937,17 @@ describe('History Tab Redesign & Exercise Progression — UI & Cross-Tab Regress
     // 3. Combined AND filters, Unresolved workoutType filter, and Clear All Filters resetting all filter & sort controls
     const extraLogs: Record<string, SessionLog> = {
       ...sampleLogs,
-      'log-unresolved': {
+      'log-unresolved': makeTestSessionLog({
         id: 'log-unresolved',
-        workoutId: 'deleted-routine-xyz',
+        routineId: 'deleted-routine-xyz',
+        routineSnapshot: { name: 'Archived / Removed Routine', type: 'custom' },
         date: '2026-10-11',
         complete: true,
         durationMinutes: 35,
         sets: {
           e4: [{ id: 'su-1', weight: '60', reps: '10', done: true }],
         },
-      },
+      }),
     };
     const combinedSavedStates: HistoryTabState[] = [];
     renderHistory(

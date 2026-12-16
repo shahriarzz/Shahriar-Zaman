@@ -8,7 +8,7 @@ import { Calendar } from '../components/Calendar';
 import { ConfirmProvider, useConfirm } from '../context/ConfirmContext';
 import { haptics } from '../utils/haptics';
 import * as useDashboardDataModule from '../hooks/useDashboardData';
-import { Workout } from '../types/fitness';
+import { ACTIVE_SESSION_DRAFT_VERSION, Routine, SessionLog, TrainingProgram } from '../types/fitness';
 import { ActiveSession } from '../hooks/useActiveSession';
 import { parseStrictBodyWeight } from '../hooks/useDashboardData';
 import { BODY_WEIGHT_LIMITS } from '../utils/fitnessCalculations';
@@ -17,6 +17,15 @@ import { FitnessContext } from '../context/FitnessContext';
 import { FitnessDerivedContext } from '../context/FitnessDerivedContext';
 import { HistoryView } from '../components/HistoryView';
 import { buildFitnessIndex, selectSortedLogs } from '../utils/fitnessDerivedSelectors';
+import { buildProgramScheduleResolver } from '../utils/programSchedule';
+import {
+  makeTestAppState,
+  makeTestExercise,
+  makeTestProgram,
+  makeTestRoutine,
+  makeTestRoutineExercise,
+  makeTestSessionLog,
+} from './testFixtures';
 
 vi.mock('../utils/haptics', () => ({
   haptics: {
@@ -41,7 +50,6 @@ vi.mock('../components/Calendar', () => ({
   )
 }));
 
-
 function setInputValue(input: HTMLInputElement, value: string) {
   const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
     window.HTMLInputElement.prototype,
@@ -56,52 +64,66 @@ function setInputValue(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
-const mockWorkouts: Workout[] = [
-  {
+const mockRoutines: Routine[] = [
+  makeTestRoutine({
     id: 'wo-push',
     name: 'Chest & Triceps Heavy',
     type: 'push',
     badge: 'Push Focus',
-    cycleDay: 1,
-    isCore: true,
-    exercises: [
-      { exerciseDefinitionId: 'bench-press', sets: 4, reps: '6' },
-      { exerciseDefinitionId: 'incline-db', sets: 3, reps: '8' },
-      { exerciseDefinitionId: 'dips', sets: 3, reps: '10' }
+    exerciseAssignments: [
+      makeTestRoutineExercise({ id: 'a-bench', exerciseDefinitionId: 'bench-press', order: 0, prescribedSets: 4, prescribedReps: '6' }),
+      makeTestRoutineExercise({ id: 'a-incline', exerciseDefinitionId: 'incline-db', order: 1, prescribedSets: 3, prescribedReps: '8' }),
+      makeTestRoutineExercise({ id: 'a-dips', exerciseDefinitionId: 'dips', order: 2, prescribedSets: 3, prescribedReps: '10' }),
     ]
-  },
-  {
+  }),
+  makeTestRoutine({
     id: 'wo-pull',
     name: 'Back & Biceps Dense',
     type: 'pull',
     badge: 'Pull Focus',
-    cycleDay: 2,
-    isCore: true,
-    exercises: [
-      { exerciseDefinitionId: 'pull-ups', sets: 4, reps: '8' }
+    exerciseAssignments: [
+      makeTestRoutineExercise({ id: 'a-pullups', exerciseDefinitionId: 'pull-ups', order: 0, prescribedSets: 4, prescribedReps: '8' }),
     ]
-  },
-  {
+  }),
+  makeTestRoutine({
     id: 'wo-rest',
     name: 'Programmed Recovery Day',
     type: 'rest',
     badge: 'Active Recovery',
-    cycleDay: 4,
-    isCore: true,
-    exercises: []
-  },
-  {
+    exerciseAssignments: []
+  }),
+  makeTestRoutine({
     id: 'wo-bonus',
     name: 'Conditioning Finisher',
     type: 'custom',
     badge: 'Metcon Focus',
-    cycleDay: null as any,
-    isCore: false,
-    exercises: [
-      { exerciseDefinitionId: 'kettlebell-swing', sets: 3, reps: '15' }
+    exerciseAssignments: [
+      makeTestRoutineExercise({ id: 'a-kb', exerciseDefinitionId: 'kettlebell-swing', order: 0, prescribedSets: 3, prescribedReps: '15' }),
     ]
-  }
+  })
 ];
+
+const mockProgram: TrainingProgram = makeTestProgram({
+  id: 'prog-main',
+  name: 'Core Strength Cycle',
+  routineIds: ['wo-push', 'wo-pull', 'wo-rest'],
+  schedule: {
+    mode: 'rotation',
+    anchorDate: '2026-10-30',
+    cycleLength: 8,
+    progressionMode: 'carry_forward',
+    slots: [
+      { position: 1, kind: 'routine', routineId: 'wo-push' },
+      { position: 2, kind: 'routine', routineId: 'wo-pull' },
+      { position: 3, kind: 'rest', label: 'Rest Day' },
+      { position: 4, kind: 'rest', label: 'Recovery Day' },
+      { position: 5, kind: 'rest', label: 'Rest Day' },
+      { position: 6, kind: 'rest', label: 'Rest Day' },
+      { position: 7, kind: 'rest', label: 'Rest Day' },
+      { position: 8, kind: 'rest', label: 'Recovery Day' },
+    ],
+  },
+});
 
 describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
   let container: HTMLDivElement;
@@ -109,7 +131,7 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
 
   const mockClearActiveSession = vi.fn();
   const mockResetToCycleDay1 = vi.fn();
-  const mockReloadInitialWorkouts = vi.fn();
+  const mockResetDefaultProgramsAndRoutines = vi.fn().mockResolvedValue(undefined);
   const mockLogWeight = vi.fn().mockImplementation(() => Promise.resolve());
   const mockDeleteWeight = vi.fn().mockImplementation(() => Promise.resolve());
   const mockOnStartWorkout = vi.fn();
@@ -119,6 +141,29 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
   function getDefaultMockData(): useDashboardDataModule.DashboardData {
     return {
       heroDateStr: 'Friday, October 30',
+      unitSystem: 'metric',
+      activeProgram: mockProgram,
+      hasActiveProgram: true,
+      todayDayState: {
+        programId: mockProgram.id,
+        mode: 'rotation',
+        dateStr: '2026-10-30',
+        weekday: 5,
+        schedulePosition: 1,
+        effectivePosition: 1,
+        kind: 'routine',
+        routineId: 'wo-push',
+        expectedRoutine: mockRoutines[0],
+        label: 'Push Day',
+        isScheduledRest: false,
+        isExpectedTrainingDay: true,
+        occurrenceId: `${mockProgram.id}_2026-10-30_pos1`,
+        completedMatchingLogs: [],
+        allCompletedLogs: [],
+      },
+      todayRoutine: mockRoutines[0],
+      nextScheduledSession: null,
+      nextUpcomingSession: null,
       stats: { totalWeight: 125000 },
       trainingStreak: {
         currentStreak: 4,
@@ -142,14 +187,12 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
         exerciseBreakdown: []
       },
       unfinishedSession: {
-        workoutId: 'wo-push',
-        workout: mockWorkouts[0],
+        routineId: 'wo-push',
+        routine: mockRoutines[0],
         relativeTime: '2 hours ago'
       },
-      todayWorkout: mockWorkouts[0],
-      currentCycleDay: 1,
-      hasWorkouts: true,
-      workouts: mockWorkouts,
+      hasRoutines: true,
+      routines: mockRoutines,
       weightSummary: {
         currentWeight: 78.5,
         weightEntries: [['2026-10-28', 78.2], ['2026-10-30', 78.5]],
@@ -203,7 +246,6 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
       },
       isTodayCompleted: false,
       todayCompletedSummary: null,
-      nextScheduledWorkout: null,
       adherence: {
         rate: 0.85,
         percent: 85,
@@ -218,7 +260,7 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
       },
       clearActiveSession: mockClearActiveSession,
       resetToCycleDay1: mockResetToCycleDay1,
-      reloadInitialWorkouts: mockReloadInitialWorkouts
+      resetDefaultProgramsAndRoutines: mockResetDefaultProgramsAndRoutines
     };
   }
 
@@ -261,13 +303,13 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
   // --------------------------------------------------------------------------
   describe('P0: Single Authoritative Session Guard Contract', () => {
     it('Dashboard calls onStartWorkout directly without triggering separate confirmation or clear flow', async () => {
-      // Unfinished session is 'wo-push', today workout is 'wo-pull'
+      // Unfinished session is 'wo-push', today routine is 'wo-pull'
       currentMockData.unfinishedSession = {
-        workoutId: 'wo-push',
-        workout: mockWorkouts[0],
+        routineId: 'wo-push',
+        routine: mockRoutines[0],
         relativeTime: '1 hour ago'
       };
-      currentMockData.todayWorkout = mockWorkouts[1]; // wo-pull
+      currentMockData.todayRoutine = mockRoutines[1]; // wo-pull
       renderDashboard();
 
       const startBtn = Array.from(container.querySelectorAll('button')).find(
@@ -318,18 +360,21 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
       // Simulated App layer wiring with authoritative handleStartSession
       const mockClearSession = vi.fn();
       let activeSession: ActiveSession | null = {
-        workoutId: 'wo-push',
+        draftSchemaVersion: ACTIVE_SESSION_DRAFT_VERSION,
+        routineId: 'wo-push',
+        routineSnapshot: { name: 'Chest & Triceps Heavy', type: 'push' },
+        exerciseSnapshots: {},
         startTime: Date.now() - 3600000,
         sessionSets: {}
       };
       let currentTab = 'dashboard';
-      let selectedWorkoutId: string | null = null;
+      let selectedRoutineId: string | null = null;
 
       const TestAppWrapper: React.FC = () => {
         const { confirm } = useConfirm();
 
-        const handleStartSession = async (workoutId: string) => {
-          if (activeSession && activeSession.workoutId !== workoutId) {
+        const handleStartSession = async (routineId: string) => {
+          if (activeSession && activeSession.routineId !== routineId) {
             const confirmed = await confirm({
               title: 'Discard Unfinished Session?',
               message: 'All unsubmitted progress and logged sets in this active session will be lost.',
@@ -342,7 +387,7 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
             mockClearSession();
             activeSession = null;
           }
-          selectedWorkoutId = workoutId;
+          selectedRoutineId = routineId;
           currentTab = 'session';
         };
 
@@ -355,11 +400,11 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
       };
 
       currentMockData.unfinishedSession = {
-        workoutId: 'wo-push',
-        workout: mockWorkouts[0],
+        routineId: 'wo-push',
+        routine: mockRoutines[0],
         relativeTime: '1 hour ago'
       };
-      currentMockData.todayWorkout = mockWorkouts[1]; // different workout: wo-pull
+      currentMockData.todayRoutine = mockRoutines[1]; // different routine: wo-pull
 
       act(() => {
         root.render(
@@ -413,31 +458,34 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
         confirmBtn!.click();
       });
 
-      // Cleared exactly once and transitioned to session tab with target workout
+      // Cleared exactly once and transitioned to session tab with target routine
       expect(mockClearSession).toHaveBeenCalledTimes(1);
       expect(activeSession).toBeNull();
       expect(currentTab).toBe('session');
-      expect(selectedWorkoutId).toBe('wo-pull');
+      expect(selectedRoutineId).toBe('wo-pull');
     });
 
     it('Dashboard -> App integration: same workout resume never prompts confirmation', async () => {
       let confirmCalled = false;
       const activeSession: ActiveSession = {
-        workoutId: 'wo-push',
+        draftSchemaVersion: ACTIVE_SESSION_DRAFT_VERSION,
+        routineId: 'wo-push',
+        routineSnapshot: { name: 'Chest & Triceps Heavy', type: 'push' },
+        exerciseSnapshots: {},
         startTime: Date.now() - 1800000,
         sessionSets: {}
       };
-      let targetWorkout: string | null = null;
+      let targetRoutine: string | null = null;
 
       const TestResumeWrapper: React.FC = () => {
         const { confirm } = useConfirm();
 
-        const handleStartSession = async (workoutId: string) => {
-          if (activeSession && activeSession.workoutId !== workoutId) {
+        const handleStartSession = async (routineId: string) => {
+          if (activeSession && activeSession.routineId !== routineId) {
             confirmCalled = true;
             await confirm({ title: 'Discard?', message: 'Discard?', isDanger: true });
           }
-          targetWorkout = workoutId;
+          targetRoutine = routineId;
         };
 
         return (
@@ -449,11 +497,11 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
       };
 
       currentMockData.unfinishedSession = {
-        workoutId: 'wo-push',
-        workout: mockWorkouts[0],
+        routineId: 'wo-push',
+        routine: mockRoutines[0],
         relativeTime: '30 mins ago'
       };
-      currentMockData.todayWorkout = mockWorkouts[0]; // same workout!
+      currentMockData.todayRoutine = mockRoutines[0]; // same routine!
 
       act(() => {
         root.render(
@@ -473,7 +521,7 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
       });
 
       expect(confirmCalled).toBe(false);
-      expect(targetWorkout).toBe('wo-push');
+      expect(targetRoutine).toBe('wo-push');
       expect(document.body.textContent).not.toContain('Discard?');
     });
   });
@@ -486,17 +534,22 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
       const mockCalendarStartWorkout = vi.fn();
       const mockDefsMap = new Map();
       const mockIndex = buildFitnessIndex([], mockDefsMap);
-      const mockCoreMap = new Map<number, Workout>([[1, mockWorkouts[0]]]);
+      const mockRoutineMap = new Map([[mockRoutines[0].id, mockRoutines[0]]]);
+      const mockResolver = buildProgramScheduleResolver({
+        program: mockProgram,
+        routines: mockRoutineMap,
+        logsByDate: mockIndex.logsByDate,
+        referenceToday: '2026-10-30',
+      });
 
       act(() => {
         root.render(
-          <FitnessContext.Provider value={{ workouts: mockWorkouts } as any}>
+          <FitnessContext.Provider value={{ routines: mockRoutines, appState: makeTestAppState() } as any}>
             <FitnessDerivedContext.Provider
               value={{
                 index: mockIndex,
-                workoutMap: new Map([[mockWorkouts[0].id, mockWorkouts[0]]]),
-                coreWorkoutByCycleDayMap: mockCoreMap,
-                getCycleDayForDate: () => 1,
+                routineMap: mockRoutineMap,
+                programScheduleResolver: mockResolver,
                 resolveExerciseMeta: () => null,
                 currentDate: new Date(),
                 todayStr: '2026-10-30'
@@ -628,7 +681,7 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
   // P2: UI & Data Checks (Next Scheduled Safety, Adherence Fallback, 8-Day Cycle)
   // --------------------------------------------------------------------------
   describe('P2: UI and data consistency checks', () => {
-    it('safely handles missing cycleDay in Next Scheduled without rendering "Day null"', () => {
+    it('safely handles missing schedulePosition in Next Scheduled without rendering "Day null"', () => {
       currentMockData.isTodayCompleted = true;
       currentMockData.todayCompletedSummary = {
         logId: 'log-1',
@@ -636,21 +689,28 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
         setsCount: 10,
         totalVolume: 6500
       };
-      // Next scheduled has no cycleDay (e.g. custom / bonus)
-      currentMockData.nextScheduledWorkout = {
-        id: 'wo-custom',
-        name: 'Hybrid Conditioning',
-        type: 'custom',
-        badge: 'Extra Work',
-        cycleDay: null as any,
-        isCore: false,
-        exercises: []
+      // Next scheduled has no schedulePosition (e.g. weekly / unassigned)
+      currentMockData.nextUpcomingSession = {
+        dateStr: '2026-10-31',
+        isToday: false,
+        weekday: 6,
+        schedulePosition: null,
+        kind: 'routine',
+        routine: makeTestRoutine({
+          id: 'wo-custom',
+          name: 'Hybrid Conditioning',
+          type: 'custom',
+          badge: 'Extra Work',
+          exerciseAssignments: []
+        }),
+        occurrenceId: null,
+        label: 'Hybrid Conditioning',
       };
 
       renderDashboard();
 
       expect(container.textContent).not.toContain('Day null');
-      expect(container.textContent).toContain('Next Scheduled: Hybrid Conditioning');
+      expect(container.textContent).toContain('Next Scheduled: Saturday · Hybrid Conditioning');
     });
 
     it('1. renders exact page heading "Stay Aggressive" as h1 and places the 4 KPI cards immediately after it', () => {
@@ -839,9 +899,9 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
       expect(mockOnNavigateToAnalytics).toHaveBeenCalledWith('strength');
     });
 
-    it('B1-B4: displays previous protocol summary or restrained fallback, Review Session CTA on completion, and deduplicated focus badge', async () => {
-      currentMockData.todayWorkout = {
-        ...mockWorkouts[0],
+    it('B1-B4: displays previous protocol summary or restrained fallback, Review Session CTA on completion, and deduplicated rest badges', async () => {
+      currentMockData.todayRoutine = {
+        ...mockRoutines[0],
         badge: 'DAY 1 · PUSH A'
       };
       currentMockData.previousProtocolSummary = {
@@ -854,7 +914,7 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
 
       renderDashboard();
       expect(container.querySelector('[data-testid="previous-protocol-summary"]')?.textContent).toContain('Previous (Oct 22):10 sets·8.4k kg·52 min');
-      expect(container.textContent).toContain('PUSH A');
+      expect(container.textContent).toContain('Core Strength Cycle');
       expect(container.textContent).not.toContain('DAY 1 · PUSH A');
 
       // Null fallback -> restrained text
@@ -888,18 +948,30 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
         logId: 'log-today-1'
       });
 
-      // Rest Day 4 & Day 8 suppress duplicate rest badges
+      // Rest Day 8 suppresses duplicate rest badges
       currentMockData.isTodayCompleted = false;
       currentMockData.todayCompletedSummary = null;
-      currentMockData.currentCycleDay = 8;
-      currentMockData.todayWorkout = {
-        id: 'wo-rest-8',
+      currentMockData.todayDayState = {
+        programId: mockProgram.id,
+        mode: 'rotation',
+        dateStr: '2026-10-30',
+        weekday: 5,
+        schedulePosition: 8,
+        effectivePosition: 8,
+        kind: 'rest',
+        routineId: null,
+        expectedRoutine: undefined,
+        label: 'Recovery Day',
+        isScheduledRest: true,
+        isExpectedTrainingDay: false,
+        occurrenceId: null,
+        completedMatchingLogs: [],
+        allCompletedLogs: [],
+      };
+      currentMockData.todayRoutine = {
+        ...mockRoutines[1],
         name: 'Active Recovery',
-        type: 'rest',
         badge: 'DAY 8 · REST',
-        cycleDay: 8,
-        isCore: true,
-        exercises: []
       };
       renderDashboard();
       expect(container.textContent).toContain('DAY 8 / 8');
@@ -990,49 +1062,54 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
       vi.restoreAllMocks();
 
       const defsMap = new Map([
-        ['bench-press', { id: 'bench-press', name: 'Barbell Bench Press', target: 'Chest', equipment: 'Barbell' }]
+        ['bench-press', makeTestExercise({ id: 'bench-press', name: 'Barbell Bench Press', target: 'Chest', equipment: ['barbell'] })]
       ]);
-      const logs: Record<string, any> = {
-        'log-old-push': {
+      const logs: Record<string, SessionLog> = {
+        'log-old-push': makeTestSessionLog({
           id: 'log-old-push',
-          workoutId: 'wo-push',
+          routineId: 'wo-push',
+          routineSnapshot: { name: 'Chest & Triceps Heavy', type: 'push' },
           date: '2026-10-20',
           complete: true,
           durationMinutes: 41,
           sets: { 'bench-press': [{ id: 's1', weight: '90', reps: '8', done: true }] }
-        },
-        'log-other-pull': {
+        }),
+        'log-other-pull': makeTestSessionLog({
           id: 'log-other-pull',
-          workoutId: 'wo-pull',
+          routineId: 'wo-pull',
+          routineSnapshot: { name: 'Back & Biceps Dense', type: 'pull' },
           date: '2026-10-29',
           complete: true,
           durationMinutes: 55,
           sets: { 'pull-ups': [{ id: 's2', weight: '20', reps: '10', done: true }] }
-        },
-        'log-incomplete-push': {
+        }),
+        'log-incomplete-push': makeTestSessionLog({
           id: 'log-incomplete-push',
-          workoutId: 'wo-push',
+          routineId: 'wo-push',
+          routineSnapshot: { name: 'Chest & Triceps Heavy', type: 'push' },
           date: '2026-10-28',
           complete: false,
           durationMinutes: 15,
           sets: { 'bench-press': [{ id: 's3', weight: '100', reps: '5', done: true }] }
-        },
-        'log-today-push': {
+        }),
+        'log-today-push': makeTestSessionLog({
           id: 'log-today-push',
-          workoutId: 'wo-push',
+          routineId: 'wo-push',
+          routineSnapshot: { name: 'Chest & Triceps Heavy', type: 'push' },
           date: '2026-10-30',
           complete: true,
           durationMinutes: 50,
           sets: { 'bench-press': [{ id: 's4', weight: '105', reps: '5', done: true }] }
-        },
-        'log-future-push': {
+        }),
+        'log-future-push': makeTestSessionLog({
           id: 'log-future-push',
-          workoutId: 'wo-push',
+          routineId: 'wo-push',
+          routineSnapshot: { name: 'Chest & Triceps Heavy', type: 'push' },
           date: '2026-11-05',
           complete: true,
           durationMinutes: 60,
           sets: { 'bench-press': [{ id: 's5', weight: '110', reps: '5', done: true }] }
-        }
+        })
       };
 
       const index = buildFitnessIndex(logs, defsMap);
@@ -1043,18 +1120,26 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
       };
 
       const noopAsync = async () => {};
-      const workoutMap = new Map(mockWorkouts.map(w => [w.id, w]));
-      const coreMap = new Map<number, Workout>([[1, mockWorkouts[0]], [2, mockWorkouts[1]]]);
+      const routineMap = new Map(mockRoutines.map(r => [r.id, r]));
+      const programScheduleResolver = buildProgramScheduleResolver({
+        program: mockProgram,
+        routines: routineMap,
+        logsByDate: index.logsByDate,
+        referenceToday: '2026-10-30',
+      });
 
       act(() => {
         root.render(
           <FitnessContext.Provider
             value={{
-              workouts: mockWorkouts,
-              updateCycleStart: vi.fn(),
+              routines: mockRoutines,
+              activeProgram: mockProgram,
+              appState: makeTestAppState({ cycleStart: '2026-10-30', activeProgramId: mockProgram.id }),
+              updateProgramSchedule: noopAsync,
+              resetDefaultProgramsAndRoutines: noopAsync,
               logBodyWeight: noopAsync,
               deleteBodyWeight: noopAsync,
-              setWorkouts: vi.fn(),
+              setRoutines: noopAsync,
               deleteLog: vi.fn(),
               addLog: vi.fn()
             } as any}
@@ -1065,7 +1150,12 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
                 todayStr: '2026-10-30',
                 index,
                 sortedLogs: selectSortedLogs(index),
-                workoutMap,
+                routineMap,
+                activeProgram: mockProgram,
+                programScheduleResolver,
+                todayDayState: programScheduleResolver.getDayState('2026-10-30'),
+                todayRoutine: mockRoutines[0],
+                nextScheduledSession: null,
                 lifetimeStats: index.lifetimeStats,
                 weightSummary: {
                   currentWeight: 78.5,
@@ -1073,8 +1163,6 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
                   recentWeightLogs: [['2026-10-25', 78.5]],
                   sparklineData: null
                 },
-                nextCycleDay: 1,
-                coreWorkoutByCycleDayMap: coreMap,
                 trainingStreak: { currentStreak: 1, longestStreak: 1, streakStartDate: null, streakEndDate: null },
                 trainingFrequency: { sessionsPerWeek: 1, completedSessions: 4, previousSessions: 2, change: 0.5, sessionsChange: 2 },
                 strengthTrend: { percentChange: null, currentValue: null, previousValue: null, comparableExercises: 0, confidence: 'low', exerciseBreakdown: [] },
@@ -1104,23 +1192,25 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
       expect(hookResultRef.current?.weightSummary.latestWeightDate).toBe('2026-10-25');
 
       // Also verify HistoryView expands exact logId + exercise when two logs share the same date
-      const sameDayLogs: Record<string, any> = {
-        'log-same-day-1': {
+      const sameDayLogs: Record<string, SessionLog> = {
+        'log-same-day-1': makeTestSessionLog({
           id: 'log-same-day-1',
-          workoutId: 'wo-push',
+          routineId: 'wo-push',
+          routineSnapshot: { name: 'Chest & Triceps Heavy', type: 'push' },
           date: '2026-10-30',
           complete: true,
           durationMinutes: 30,
           sets: { 'bench-press': [{ id: 'a1', weight: '80', reps: '8', done: true }] }
-        },
-        'log-same-day-2': {
+        }),
+        'log-same-day-2': makeTestSessionLog({
           id: 'log-same-day-2',
-          workoutId: 'wo-pull',
+          routineId: 'wo-pull',
+          routineSnapshot: { name: 'Back & Biceps Dense', type: 'pull' },
           date: '2026-10-30',
           complete: true,
           durationMinutes: 40,
           sets: { 'bench-press': [{ id: 'a2', weight: '100', reps: '5', done: true }] }
-        }
+        })
       };
       const sameDayIndex = buildFitnessIndex(sameDayLogs, defsMap);
       const onClearTarget = vi.fn();
@@ -1128,12 +1218,14 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
       act(() => {
         root.render(
           <ConfirmProvider>
-            <FitnessContext.Provider value={{ deleteLog: vi.fn(), addLog: vi.fn() } as any}>
+            <FitnessContext.Provider value={{ deleteLog: vi.fn(), addLog: vi.fn(), appState: makeTestAppState() } as any}>
               <FitnessDerivedContext.Provider
                 value={{
                   sortedLogs: selectSortedLogs(sameDayIndex),
-                  workoutMap,
+                  routineMap,
                   index: sameDayIndex,
+                  defsMap,
+                  resolveExerciseMeta: (id: string) => defsMap.get(id) ?? null,
                   prEvents: [],
                   getStrengthTrendForRange: () => ({ percentChange: null, currentValue: null, previousValue: null, comparableExercises: 0, confidence: 'low', exerciseBreakdown: [] }),
                   getVolumeForRange: () => 0
@@ -1161,25 +1253,27 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
       vi.restoreAllMocks();
 
       const defsMap = new Map([
-        ['bench-press', { id: 'bench-press', name: 'Barbell Bench Press', target: 'Chest', equipment: 'Barbell' }]
+        ['bench-press', makeTestExercise({ id: 'bench-press', name: 'Barbell Bench Press', target: 'Chest', equipment: ['barbell'] })]
       ]);
-      const sameDateLogs: Record<string, any> = {
-        'log-day-am': {
+      const sameDateLogs: Record<string, SessionLog> = {
+        'log-day-am': makeTestSessionLog({
           id: 'log-day-am',
-          workoutId: 'wo-push',
+          routineId: 'wo-push',
+          routineSnapshot: { name: 'Chest & Triceps Heavy', type: 'push' },
           date: '2026-10-29',
           complete: true,
           durationMinutes: 35,
           sets: { 'bench-press': [{ id: 's1', weight: '95', reps: '5', done: true }] }
-        },
-        'log-day-pm': {
+        }),
+        'log-day-pm': makeTestSessionLog({
           id: 'log-day-pm',
-          workoutId: 'wo-push',
+          routineId: 'wo-push',
+          routineSnapshot: { name: 'Chest & Triceps Heavy', type: 'push' },
           date: '2026-10-29',
           complete: true,
           durationMinutes: 40,
           sets: { 'bench-press': [{ id: 's2', weight: '105', reps: '5', done: true }] }
-        }
+        })
       };
 
       const index = buildFitnessIndex(sameDateLogs, defsMap);
@@ -1190,18 +1284,26 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
       };
 
       const noopAsync = async () => {};
-      const workoutMap = new Map(mockWorkouts.map(w => [w.id, w]));
-      const coreMap = new Map<number, Workout>([[1, mockWorkouts[0]]]);
+      const routineMap = new Map(mockRoutines.map(r => [r.id, r]));
+      const programScheduleResolver = buildProgramScheduleResolver({
+        program: mockProgram,
+        routines: routineMap,
+        logsByDate: index.logsByDate,
+        referenceToday: '2026-10-30',
+      });
 
       act(() => {
         root.render(
           <FitnessContext.Provider
             value={{
-              workouts: mockWorkouts,
-              updateCycleStart: vi.fn(),
+              routines: mockRoutines,
+              activeProgram: mockProgram,
+              appState: makeTestAppState({ cycleStart: '2026-10-30', activeProgramId: mockProgram.id }),
+              updateProgramSchedule: noopAsync,
+              resetDefaultProgramsAndRoutines: noopAsync,
               logBodyWeight: noopAsync,
               deleteBodyWeight: noopAsync,
-              setWorkouts: vi.fn(),
+              setRoutines: noopAsync,
               deleteLog: vi.fn(),
               addLog: vi.fn()
             } as any}
@@ -1212,7 +1314,12 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
                 todayStr: '2026-10-30',
                 index,
                 sortedLogs: selectSortedLogs(index),
-                workoutMap,
+                routineMap,
+                activeProgram: mockProgram,
+                programScheduleResolver,
+                todayDayState: programScheduleResolver.getDayState('2026-10-30'),
+                todayRoutine: mockRoutines[0],
+                nextScheduledSession: null,
                 lifetimeStats: index.lifetimeStats,
                 weightSummary: {
                   currentWeight: '--',
@@ -1220,8 +1327,6 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
                   recentWeightLogs: [],
                   sparklineData: null
                 },
-                nextCycleDay: 1,
-                coreWorkoutByCycleDayMap: coreMap,
                 trainingStreak: { currentStreak: 0, longestStreak: 0, streakStartDate: null, streakEndDate: null },
                 trainingFrequency: { sessionsPerWeek: 0, completedSessions: 0, previousSessions: 0, change: 0, sessionsChange: 0 },
                 strengthTrend: { percentChange: null, currentValue: null, previousValue: null, comparableExercises: 0, confidence: 'low', exerciseBreakdown: [] },

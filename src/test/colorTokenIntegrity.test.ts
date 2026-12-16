@@ -27,7 +27,6 @@ const mockCalendarWorkouts: Routine[] = [
 ];
 
 const mockWorkoutMap = new Map(mockCalendarWorkouts.map((w): [string, Routine] => [w.id, w]));
-const mockCoreMap = new Map(mockCalendarWorkouts.map((w, idx): [number, Routine] => [idx + 1, w]));
 
 const mockLogsByDate = new Map<string, any[]>([
   ['2026-10-01', [makeTestSessionLog({ id: 'l1', routineId: 'wo-push', date: '2026-10-01', complete: true, durationMinutes: 45, routineSnapshot: { name: 'Push Protocol', type: 'push' } })]],

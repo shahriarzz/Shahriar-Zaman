@@ -1,54 +1,59 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach } from 'vitest';
-import { Workout, ExerciseDefinition, SessionLog, SetLog } from '../types/fitness';
-import { resolveWorkoutExercise, dk } from '../utils/fitnessHelpers';
+import { Routine, ExerciseDefinition, SessionLog, SetLog } from '../types/fitness';
+import { resolveRoutineExercise } from '../utils/exerciseResolver';
+import { dk } from '../utils/fitnessHelpers';
 import { normalizeActiveSession } from '../hooks/useActiveSession';
+import {
+  makeTestExercise,
+  makeTestRoutine,
+  makeTestRoutineExercise,
+  makeTestSessionLog,
+} from './testFixtures';
 
 describe('SessionView Exercise Identity & State-Key Regression Suite', () => {
   const mockDefs: ExerciseDefinition[] = [
-    { id: 'def_bench', name: 'Barbell Bench Press', target: 'Chest', equipment: 'Barbell' },
-    { id: 'def_incline', name: 'Incline Dumbbell Press', target: 'Upper Chest', equipment: 'Dumbbells' },
-    { id: 'def_triceps', name: 'Tricep Rope Pushdown', target: 'Triceps', equipment: 'Cable' }
+    makeTestExercise({ id: 'def_bench', name: 'Barbell Bench Press', target: 'Chest', primaryMuscles: ['chest'], equipment: ['barbell'] }),
+    makeTestExercise({ id: 'def_incline', name: 'Incline Dumbbell Press', target: 'Upper Chest', primaryMuscles: ['chest'], equipment: ['dumbbell'] }),
+    makeTestExercise({ id: 'def_triceps', name: 'Tricep Rope Pushdown', target: 'Triceps', primaryMuscles: ['triceps'], equipment: ['cable'] }),
   ];
 
-  const mockWorkout: Workout = {
+  const mockRoutine: Routine = makeTestRoutine({
     id: 'w_push',
     name: 'Push Protocol',
     badge: 'PUSH',
     type: 'push',
-    isCore: true,
-    cycleDay: 1,
-    exercises: [
-      { exerciseDefinitionId: 'def_bench', sets: 3, reps: '8-10' },
-      { exerciseDefinitionId: 'def_incline', sets: 3, reps: '10-12' },
-      { exerciseDefinitionId: 'def_triceps', sets: 3, reps: '12-15' }
-    ]
-  };
+    exerciseAssignments: [
+      makeTestRoutineExercise({ id: 'a_bench', exerciseDefinitionId: 'def_bench', order: 0, prescribedSets: 3, prescribedReps: '8-10' }),
+      makeTestRoutineExercise({ id: 'a_incline', exerciseDefinitionId: 'def_incline', order: 1, prescribedSets: 3, prescribedReps: '10-12' }),
+      makeTestRoutineExercise({ id: 'a_triceps', exerciseDefinitionId: 'def_triceps', order: 2, prescribedSets: 3, prescribedReps: '12-15' }),
+    ],
+  });
 
   beforeEach(() => {
     localStorage.clear();
   });
 
   describe('1. Resolution & Identity Matching', () => {
-    it('resolves WorkoutExercise to canonical definition ID', () => {
-      const we = mockWorkout.exercises[0];
-      const resolved = resolveWorkoutExercise(we, mockDefs);
+    it('resolves RoutineExercise to canonical assignment & definition IDs', () => {
+      const assignment = mockRoutine.exerciseAssignments[0];
+      const resolved = resolveRoutineExercise(assignment, mockDefs);
 
-      expect(resolved.id).toBe('def_bench');
+      expect(resolved.id).toBe('a_bench');
+      expect(resolved.routineExerciseId).toBe('a_bench');
       expect(resolved.exerciseDefinitionId).toBe('def_bench');
       expect(resolved.name).toBe('Barbell Bench Press');
       expect(resolved.target).toBe('Chest');
-      expect(resolved.sets).toBe(3);
-      expect(resolved.reps).toBe('8-10');
+      expect(resolved.prescribedSets).toBe(3);
+      expect(resolved.prescribedReps).toBe('8-10');
     });
   });
 
-  describe('2. sessionSets Initialization by Canonical ID', () => {
-    it('initializes sessionSets keyed by exerciseDefinitionId instead of undefined id', () => {
+  describe('2. sessionSets Initialization by Assignment ID', () => {
+    it('initializes sessionSets keyed by RoutineExercise assignment id instead of undefined id', () => {
       const sessionSets: Record<string, SetLog[]> = {};
-      mockWorkout.exercises.forEach(ex => {
-        const exDefId = ex.exerciseDefinitionId;
-        sessionSets[exDefId] = Array.from({ length: ex.sets }, () => ({
+      mockRoutine.exerciseAssignments.forEach((ex) => {
+        sessionSets[ex.id] = Array.from({ length: ex.prescribedSets }, () => ({
           id: 'set_' + Math.random(),
           weight: '',
           reps: '',
@@ -56,91 +61,92 @@ describe('SessionView Exercise Identity & State-Key Regression Suite', () => {
         }));
       });
 
-      expect(sessionSets['def_bench']).toBeDefined();
-      expect(sessionSets['def_bench']).toHaveLength(3);
-      expect(sessionSets['def_incline']).toBeDefined();
-      expect(sessionSets['def_incline']).toHaveLength(3);
-      expect(sessionSets['def_triceps']).toBeDefined();
-      expect(sessionSets['def_triceps']).toHaveLength(3);
+      expect(sessionSets['a_bench']).toBeDefined();
+      expect(sessionSets['a_bench']).toHaveLength(3);
+      expect(sessionSets['a_incline']).toBeDefined();
+      expect(sessionSets['a_incline']).toHaveLength(3);
+      expect(sessionSets['a_triceps']).toBeDefined();
+      expect(sessionSets['a_triceps']).toHaveLength(3);
       expect(sessionSets['undefined']).toBeUndefined();
     });
   });
 
   describe('3. Auto-Expand Logic & Completion Checks', () => {
-    it('identifies the first incomplete exercise using canonical exerciseDefinitionId', () => {
+    it('identifies the first incomplete exercise using canonical assignment id', () => {
       const sessionSets: Record<string, SetLog[]> = {
-        def_bench: [
+        a_bench: [
           { id: 's1', weight: '100', reps: '8', done: true },
           { id: 's2', weight: '100', reps: '8', done: true },
           { id: 's3', weight: '100', reps: '8', done: true }
         ],
-        def_incline: [
+        a_incline: [
           { id: 's4', weight: '30', reps: '10', done: true },
           { id: 's5', weight: '30', reps: '10', done: false },
           { id: 's6', weight: '30', reps: '10', done: false }
         ],
-        def_triceps: [
+        a_triceps: [
           { id: 's7', weight: '25', reps: '12', done: false },
           { id: 's8', weight: '25', reps: '12', done: false },
           { id: 's9', weight: '25', reps: '12', done: false }
         ]
       };
 
-      const firstIncomplete = mockWorkout.exercises.find(ex =>
-        !sessionSets[ex.exerciseDefinitionId]?.slice(0, ex.sets).every(s => s.done)
+      const firstIncomplete = mockRoutine.exerciseAssignments.find((ex) =>
+        !sessionSets[ex.id]?.slice(0, ex.prescribedSets).every((s) => s.done)
       );
 
       expect(firstIncomplete).toBeDefined();
+      expect(firstIncomplete?.id).toBe('a_incline');
       expect(firstIncomplete?.exerciseDefinitionId).toBe('def_incline');
     });
 
     it('advances to next incomplete exercise when all sets of current exercise are done', () => {
       const sessionSets: Record<string, SetLog[]> = {
-        def_bench: [
+        a_bench: [
           { id: 's1', weight: '100', reps: '8', done: true },
           { id: 's2', weight: '100', reps: '8', done: true },
           { id: 's3', weight: '100', reps: '8', done: true }
         ],
-        def_incline: [
+        a_incline: [
           { id: 's4', weight: '30', reps: '10', done: true },
           { id: 's5', weight: '30', reps: '10', done: true },
           { id: 's6', weight: '30', reps: '10', done: true }
         ],
-        def_triceps: [
+        a_triceps: [
           { id: 's7', weight: '25', reps: '12', done: false },
           { id: 's8', weight: '25', reps: '12', done: false },
           { id: 's9', weight: '25', reps: '12', done: false }
         ]
       };
 
-      const nextIncomplete = mockWorkout.exercises.find(e =>
-        !sessionSets[e.exerciseDefinitionId]?.slice(0, e.sets).every(s => s.done)
+      const nextIncomplete = mockRoutine.exerciseAssignments.find((e) =>
+        !sessionSets[e.id]?.slice(0, e.prescribedSets).every((s) => s.done)
       );
 
-      expect(nextIncomplete?.exerciseDefinitionId).toBe('def_triceps');
+      expect(nextIncomplete?.id).toBe('a_triceps');
     });
 
     it('verifies allExercisesDone check completes when all sets are done', () => {
       const sessionSets: Record<string, SetLog[]> = {
-        def_bench: [
+        a_bench: [
           { id: 's1', weight: '100', reps: '8', done: true },
           { id: 's2', weight: '100', reps: '8', done: true },
           { id: 's3', weight: '100', reps: '8', done: true }
         ],
-        def_incline: [
+        a_incline: [
           { id: 's4', weight: '30', reps: '10', done: true },
           { id: 's5', weight: '30', reps: '10', done: true },
           { id: 's6', weight: '30', reps: '10', done: true }
         ],
-        def_triceps: [
+        a_triceps: [
           { id: 's7', weight: '25', reps: '12', done: true },
           { id: 's8', weight: '25', reps: '12', done: true },
           { id: 's9', weight: '25', reps: '12', done: true }
         ]
       };
 
-      const allExercisesDone = mockWorkout.exercises.every(ex =>
-        (sessionSets[ex.exerciseDefinitionId] || []).slice(0, ex.sets).every(s => s.done)
+      const allExercisesDone = mockRoutine.exerciseAssignments.every((ex) =>
+        (sessionSets[ex.id] || []).slice(0, ex.prescribedSets).every((s) => s.done)
       );
 
       expect(allExercisesDone).toBe(true);
@@ -150,12 +156,12 @@ describe('SessionView Exercise Identity & State-Key Regression Suite', () => {
   describe('4. Independent Exercise State Updates', () => {
     it('updates set for one exercise without affecting another exercise', () => {
       let sessionSets: Record<string, SetLog[]> = {
-        def_bench: [
+        a_bench: [
           { id: 's1', weight: '100', reps: '8', done: false },
           { id: 's2', weight: '100', reps: '8', done: false },
           { id: 's3', weight: '100', reps: '8', done: false }
         ],
-        def_incline: [
+        a_incline: [
           { id: 's4', weight: '30', reps: '10', done: false },
           { id: 's5', weight: '30', reps: '10', done: false },
           { id: 's6', weight: '30', reps: '10', done: false }
@@ -165,34 +171,34 @@ describe('SessionView Exercise Identity & State-Key Regression Suite', () => {
       const updateSet = (exId: string, setIndex: number, field: keyof SetLog, value: string | boolean) => {
         sessionSets = {
           ...sessionSets,
-          [exId]: sessionSets[exId].map((s, i) => i === setIndex ? { ...s, [field]: value } : s)
+          [exId]: sessionSets[exId].map((s, i) => (i === setIndex ? { ...s, [field]: value } : s))
         };
       };
 
       // Set weight and reps for bench set 0
-      updateSet('def_bench', 0, 'weight', '102.5');
-      updateSet('def_bench', 0, 'reps', '9');
-      updateSet('def_bench', 0, 'done', true);
+      updateSet('a_bench', 0, 'weight', '102.5');
+      updateSet('a_bench', 0, 'reps', '9');
+      updateSet('a_bench', 0, 'done', true);
 
       // Verify bench updated
-      expect(sessionSets['def_bench'][0].weight).toBe('102.5');
-      expect(sessionSets['def_bench'][0].reps).toBe('9');
-      expect(sessionSets['def_bench'][0].done).toBe(true);
+      expect(sessionSets['a_bench'][0].weight).toBe('102.5');
+      expect(sessionSets['a_bench'][0].reps).toBe('9');
+      expect(sessionSets['a_bench'][0].done).toBe(true);
 
       // Verify incline remained untouched
-      expect(sessionSets['def_incline'][0].weight).toBe('30');
-      expect(sessionSets['def_incline'][0].reps).toBe('10');
-      expect(sessionSets['def_incline'][0].done).toBe(false);
+      expect(sessionSets['a_incline'][0].weight).toBe('30');
+      expect(sessionSets['a_incline'][0].reps).toBe('10');
+      expect(sessionSets['a_incline'][0].done).toBe(false);
     });
   });
 
   describe('5. Ghost Data & Personal Records', () => {
     it('correlates ghost data and all-time PR correctly with historical logs', () => {
       const logs: Record<string, SessionLog> = {
-        log1: {
+        log1: makeTestSessionLog({
           id: 'log1',
           date: '2026-08-01',
-          workoutId: 'w_push',
+          routineId: 'w_push',
           complete: true,
           durationMinutes: 50,
           sets: {
@@ -201,11 +207,11 @@ describe('SessionView Exercise Identity & State-Key Regression Suite', () => {
               { id: 's2', weight: '100', reps: '8', done: true }
             ]
           }
-        },
-        log2: {
+        }),
+        log2: makeTestSessionLog({
           id: 'log2',
           date: '2026-08-08',
-          workoutId: 'w_push',
+          routineId: 'w_push',
           complete: true,
           durationMinutes: 55,
           sets: {
@@ -214,22 +220,22 @@ describe('SessionView Exercise Identity & State-Key Regression Suite', () => {
               { id: 's4', weight: '105', reps: '6', done: true }
             ]
           }
-        }
+        })
       };
 
       // Ghost data calculation
       const ghostData: Record<string, { lastSession: any; allTimePR: any }> = {};
-      mockWorkout.exercises.forEach(ex => {
+      mockRoutine.exerciseAssignments.forEach((ex) => {
         const exDefId = ex.exerciseDefinitionId;
-        const exLogs = (Object.values(logs) as SessionLog[])
-          .map(l => ({ date: l.date, sets: l.sets?.[exDefId] }))
-          .filter(l => l.sets && (l.sets as SetLog[]).some(s => s.done && s.weight));
+        const exLogs = Object.values(logs)
+          .map((l) => ({ date: l.date, sets: l.sets?.[exDefId] }))
+          .filter((l) => l.sets && l.sets.some((s) => s.done && s.weight));
 
         const lastSession = exLogs.length > 0 ? exLogs[exLogs.length - 1] : null;
 
         let allTimePR: { weight: number; reps: string; date: string } | null = null;
-        exLogs.forEach(l => {
-          (l.sets as SetLog[]).forEach(s => {
+        exLogs.forEach((l) => {
+          l.sets!.forEach((s) => {
             const w = parseFloat(s.weight);
             if (s.done && (!allTimePR || w > allTimePR.weight)) {
               allTimePR = { weight: w, reps: s.reps, date: l.date };
@@ -252,10 +258,11 @@ describe('SessionView Exercise Identity & State-Key Regression Suite', () => {
   describe('6. Active Session Restoring & Persistence Structure', () => {
     it('serializes and deserializes active session maintaining keys and values', () => {
       const activeSession = {
-        workoutId: 'w_push',
+        draftSchemaVersion: 2,
+        routineId: 'w_push',
         startTime: Date.now() - 15 * 60 * 1000,
         sessionSets: {
-          def_bench: [
+          a_bench: [
             { id: 's1', weight: '100', reps: '8', done: true },
             { id: 's2', weight: '100', reps: '8', done: true },
             { id: 's3', weight: '100', reps: '', done: false }
@@ -266,10 +273,10 @@ describe('SessionView Exercise Identity & State-Key Regression Suite', () => {
       const serialized = JSON.stringify(activeSession);
       const restored = JSON.parse(serialized);
 
-      expect(restored.workoutId).toBe('w_push');
-      expect(restored.sessionSets['def_bench']).toHaveLength(3);
-      expect(restored.sessionSets['def_bench'][0].done).toBe(true);
-      expect(restored.sessionSets['def_bench'][0].weight).toBe('100');
+      expect(restored.routineId).toBe('w_push');
+      expect(restored.sessionSets['a_bench']).toHaveLength(3);
+      expect(restored.sessionSets['a_bench'][0].done).toBe(true);
+      expect(restored.sessionSets['a_bench'][0].weight).toBe('100');
     });
 
     it('creates completed SessionLog with canonical structure', () => {
@@ -283,14 +290,14 @@ describe('SessionView Exercise Identity & State-Key Regression Suite', () => {
         ]
       };
 
-      const finalLog: SessionLog = {
-        id: `${dk()}_${mockWorkout.id}_12345`,
-        workoutId: mockWorkout.id,
+      const finalLog: SessionLog = makeTestSessionLog({
+        id: `${dk()}_${mockRoutine.id}_12345`,
+        routineId: mockRoutine.id,
         date: dk(),
         sets: sessionSets,
         complete: true,
         durationMinutes: 48
-      };
+      });
 
       expect(finalLog.sets['def_bench']).toBeDefined();
       expect(finalLog.sets['def_incline']).toBeDefined();
@@ -301,7 +308,7 @@ describe('SessionView Exercise Identity & State-Key Regression Suite', () => {
 
   describe('7. Programmed vs Additional Sets Completion Semantics', () => {
     it('exercise is completed when programmed sets are done even if extra sets exist', () => {
-      const ex = mockWorkout.exercises[0]; // sets: 3
+      const ex = mockRoutine.exerciseAssignments[0]; // prescribedSets: 3
       const sessionSets: SetLog[] = [
         { id: 's1', weight: '100', reps: '8', done: true },
         { id: 's2', weight: '100', reps: '8', done: true },
@@ -309,37 +316,43 @@ describe('SessionView Exercise Identity & State-Key Regression Suite', () => {
         { id: 's4_extra', weight: '80', reps: '12', done: false } // Bonus drop set
       ];
 
-      const isProgrammedComplete = sessionSets.slice(0, ex.sets).every(s => s.done);
+      const isProgrammedComplete = sessionSets.slice(0, ex.prescribedSets).every((s) => s.done);
       expect(isProgrammedComplete).toBe(true);
     });
 
     it('exercise is incomplete if any programmed set is not done', () => {
-      const ex = mockWorkout.exercises[0]; // sets: 3
+      const ex = mockRoutine.exerciseAssignments[0]; // prescribedSets: 3
       const sessionSets: SetLog[] = [
         { id: 's1', weight: '100', reps: '8', done: true },
         { id: 's2', weight: '100', reps: '8', done: false },
         { id: 's3', weight: '100', reps: '8', done: true }
       ];
 
-      const isProgrammedComplete = sessionSets.slice(0, ex.sets).every(s => s.done);
+      const isProgrammedComplete = sessionSets.slice(0, ex.prescribedSets).every((s) => s.done);
       expect(isProgrammedComplete).toBe(false);
     });
   });
 
   describe('8. Exercise Definition Modifications During Active Session', () => {
     it('preserves set logs and updates resolved exercise display when definition name changes', () => {
-      const we = mockWorkout.exercises[0];
-      const initialResolved = resolveWorkoutExercise(we, mockDefs);
+      const assignment = mockRoutine.exerciseAssignments[0];
+      const initialResolved = resolveRoutineExercise(assignment, mockDefs);
       expect(initialResolved.name).toBe('Barbell Bench Press');
 
       // User modifies exercise definition name mid-session in Exercise Editor
       const updatedDefs: ExerciseDefinition[] = [
-        { id: 'def_bench', name: 'Competition Flat Barbell Bench Press', target: 'Chest', equipment: 'Barbell' },
+        makeTestExercise({
+          id: 'def_bench',
+          name: 'Competition Flat Barbell Bench Press',
+          target: 'Chest',
+          primaryMuscles: ['chest'],
+          equipment: ['barbell'],
+        }),
         ...mockDefs.slice(1)
       ];
 
-      const updatedResolved = resolveWorkoutExercise(we, updatedDefs);
-      expect(updatedResolved.id).toBe('def_bench');
+      const updatedResolved = resolveRoutineExercise(assignment, updatedDefs);
+      expect(updatedResolved.id).toBe('a_bench');
       expect(updatedResolved.exerciseDefinitionId).toBe('def_bench');
       expect(updatedResolved.name).toBe('Competition Flat Barbell Bench Press');
     });
@@ -359,38 +372,39 @@ describe('SessionView Exercise Identity & State-Key Regression Suite', () => {
 
       const normalized = normalizeActiveSession(rawLegacy);
       expect(normalized).not.toBeNull();
+      expect(normalized?.routineId).toBe('w_push');
       expect(normalized?.sessionSets['def_bench'][0].id).toBe('set_def_bench_0');
     });
 
     it('existing set ID is preserved unchanged', () => {
       const raw = {
-        workoutId: 'w_push',
+        routineId: 'w_push',
         startTime: 1700000000000,
         sessionSets: {
-          def_bench: [
+          a_bench: [
             { id: 'custom_stable_id_123', weight: '100', reps: '8', done: true }
           ]
         }
       };
 
       const normalized = normalizeActiveSession(raw);
-      expect(normalized?.sessionSets['def_bench'][0].id).toBe('custom_stable_id_123');
+      expect(normalized?.sessionSets['a_bench'][0].id).toBe('custom_stable_id_123');
     });
 
     it('converts numeric weight and reps to strings', () => {
       const raw = {
-        workoutId: 'w_push',
+        routineId: 'w_push',
         startTime: 1700000000000,
         sessionSets: {
-          def_bench: [
+          a_bench: [
             { id: 's1', weight: 102.5, reps: 6, done: true }
           ]
         }
       };
 
       const normalized = normalizeActiveSession(raw);
-      expect(normalized?.sessionSets['def_bench'][0].weight).toBe('102.5');
-      expect(normalized?.sessionSets['def_bench'][0].reps).toBe('6');
+      expect(normalized?.sessionSets['a_bench'][0].weight).toBe('102.5');
+      expect(normalized?.sessionSets['a_bench'][0].reps).toBe('6');
     });
 
     it('maps legacy completed: true to done: true', () => {
@@ -412,17 +426,17 @@ describe('SessionView Exercise Identity & State-Key Regression Suite', () => {
       expect(normalizeActiveSession(null)).toBeNull();
       expect(normalizeActiveSession(undefined)).toBeNull();
       expect(normalizeActiveSession({})).toBeNull();
-      expect(normalizeActiveSession({ workoutId: '' })).toBeNull();
-      expect(normalizeActiveSession({ workoutId: 'w1' })).toBeNull(); // missing sessionSets
+      expect(normalizeActiveSession({ routineId: '' })).toBeNull();
+      expect(normalizeActiveSession({ routineId: 'w1' })).toBeNull(); // missing sessionSets
       expect(normalizeActiveSession('not an object')).toBeNull();
     });
 
     it('safely normalizes malformed sets inside array', () => {
       const raw = {
-        workoutId: 'w_push',
+        routineId: 'w_push',
         startTime: 1700000000000,
         sessionSets: {
-          def_bench: [
+          a_bench: [
             null,
             'invalid_set_item',
             { id: 's3', weight: undefined, reps: null, done: undefined }
@@ -432,20 +446,20 @@ describe('SessionView Exercise Identity & State-Key Regression Suite', () => {
 
       const normalized = normalizeActiveSession(raw);
       expect(normalized).not.toBeNull();
-      expect(normalized?.sessionSets['def_bench']).toHaveLength(3);
-      expect(normalized?.sessionSets['def_bench'][0]).toEqual({
-        id: 'set_def_bench_0',
+      expect(normalized?.sessionSets['a_bench']).toHaveLength(3);
+      expect(normalized?.sessionSets['a_bench'][0]).toEqual({
+        id: 'set_a_bench_0',
         weight: '',
         reps: '',
         done: false
       });
-      expect(normalized?.sessionSets['def_bench'][1]).toEqual({
-        id: 'set_def_bench_1',
+      expect(normalized?.sessionSets['a_bench'][1]).toEqual({
+        id: 'set_a_bench_1',
         weight: '',
         reps: '',
         done: false
       });
-      expect(normalized?.sessionSets['def_bench'][2]).toEqual({
+      expect(normalized?.sessionSets['a_bench'][2]).toEqual({
         id: 's3',
         weight: '',
         reps: '',
@@ -498,7 +512,7 @@ describe('SessionView Exercise Identity & State-Key Regression Suite', () => {
   describe('10. Atomic Session Mutations Invariant', () => {
     it('rapid consecutive mutations via functional updater pattern produce complete persisted state', () => {
       let inMemorySets: Record<string, SetLog[]> = {
-        def_bench: [
+        a_bench: [
           { id: 's1', weight: '', reps: '', done: false }
         ]
       };
@@ -514,27 +528,27 @@ describe('SessionView Exercise Identity & State-Key Regression Suite', () => {
       };
 
       // 1. Rapid mutation: update weight
-      mutate(prev => ({
+      mutate((prev) => ({
         ...prev,
-        def_bench: prev.def_bench.map((s, idx) => idx === 0 ? { ...s, weight: '100' } : s)
+        a_bench: prev.a_bench.map((s, idx) => (idx === 0 ? { ...s, weight: '100' } : s))
       }));
 
       // 2. Rapid mutation: update reps immediately
-      mutate(prev => ({
+      mutate((prev) => ({
         ...prev,
-        def_bench: prev.def_bench.map((s, idx) => idx === 0 ? { ...s, reps: '8' } : s)
+        a_bench: prev.a_bench.map((s, idx) => (idx === 0 ? { ...s, reps: '8' } : s))
       }));
 
       // 3. Rapid mutation: mark done immediately
-      mutate(prev => ({
+      mutate((prev) => ({
         ...prev,
-        def_bench: prev.def_bench.map((s, idx) => idx === 0 ? { ...s, done: true } : s)
+        a_bench: prev.a_bench.map((s, idx) => (idx === 0 ? { ...s, done: true } : s))
       }));
 
       // Verify that persisted sets reflect all three rapid consecutive operations
-      expect(persistedSets.def_bench[0].weight).toBe('100');
-      expect(persistedSets.def_bench[0].reps).toBe('8');
-      expect(persistedSets.def_bench[0].done).toBe(true);
+      expect(persistedSets.a_bench[0].weight).toBe('100');
+      expect(persistedSets.a_bench[0].reps).toBe('8');
+      expect(persistedSets.a_bench[0].done).toBe(true);
       expect(inMemorySets).toEqual(persistedSets);
     });
   });

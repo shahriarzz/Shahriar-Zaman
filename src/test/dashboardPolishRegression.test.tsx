@@ -7,9 +7,16 @@ import { Dashboard } from '../components/Dashboard';
 import { Calendar } from '../components/Calendar';
 import { ConfirmProvider } from '../context/ConfirmContext';
 import * as useDashboardDataModule from '../hooks/useDashboardData';
-import { Workout } from '../types/fitness';
+import { Routine, TrainingProgram } from '../types/fitness';
 import { FitnessContext } from '../context/FitnessContext';
 import { FitnessDerivedContext } from '../context/FitnessDerivedContext';
+import { buildProgramScheduleResolver } from '../utils/programSchedule';
+import {
+  makeTestAppState,
+  makeTestProgram,
+  makeTestRoutine,
+  makeTestRoutineExercise,
+} from './testFixtures';
 
 vi.mock('../utils/haptics', () => ({
   haptics: {
@@ -24,33 +31,91 @@ vi.mock('../utils/haptics', () => ({
   }
 }));
 
-
-const mockWorkouts: Workout[] = [
-  {
+const mockRoutines: Routine[] = [
+  makeTestRoutine({
     id: 'wo-push',
     name: 'Chest & Triceps Heavy',
     type: 'push',
     badge: 'Push Focus',
-    cycleDay: 1,
-    isCore: true,
-    exercises: [
-      { exerciseDefinitionId: 'bench-press', sets: 4, reps: '6' }
+    exerciseAssignments: [
+      makeTestRoutineExercise({ id: 'a-bench', exerciseDefinitionId: 'bench-press', order: 0, prescribedSets: 4, prescribedReps: '6' })
     ]
-  },
-  {
+  }),
+  makeTestRoutine({
     id: 'wo-rest',
     name: 'Programmed Recovery Day',
     type: 'rest',
     badge: 'DAY 8 · REST',
-    cycleDay: 8,
-    isCore: true,
-    exercises: []
-  }
+    exerciseAssignments: []
+  })
 ];
+
+const mockProgram: TrainingProgram = makeTestProgram({
+  id: 'prog-polish',
+  name: 'PPL Polish Program',
+  routineIds: ['wo-push', 'wo-rest'],
+  schedule: {
+    mode: 'rotation',
+    anchorDate: '2026-10-30',
+    cycleLength: 8,
+    progressionMode: 'carry_forward',
+    slots: [
+      { position: 1, kind: 'routine', routineId: 'wo-push' },
+      { position: 2, kind: 'rest', label: 'Rest Day' },
+      { position: 3, kind: 'rest', label: 'Rest Day' },
+      { position: 4, kind: 'rest', label: 'Recovery Day' },
+      { position: 5, kind: 'rest', label: 'Rest Day' },
+      { position: 6, kind: 'rest', label: 'Rest Day' },
+      { position: 7, kind: 'rest', label: 'Rest Day' },
+      { position: 8, kind: 'rest', label: 'Recovery Day' },
+    ],
+  },
+});
 
 function getMockDashboardData(isRest: boolean = false): useDashboardDataModule.DashboardData {
   return {
     heroDateStr: 'Sunday, November 1',
+    unitSystem: 'metric',
+    activeProgram: mockProgram,
+    hasActiveProgram: true,
+    todayDayState: isRest
+      ? {
+          programId: mockProgram.id,
+          mode: 'rotation',
+          dateStr: '2026-11-01',
+          weekday: 0,
+          schedulePosition: 8,
+          effectivePosition: 8,
+          kind: 'rest',
+          routineId: null,
+          expectedRoutine: undefined,
+          label: 'Recovery Day',
+          isScheduledRest: true,
+          isExpectedTrainingDay: false,
+          occurrenceId: null,
+          completedMatchingLogs: [],
+          allCompletedLogs: [],
+        }
+      : {
+          programId: mockProgram.id,
+          mode: 'rotation',
+          dateStr: '2026-10-30',
+          weekday: 5,
+          schedulePosition: 1,
+          effectivePosition: 1,
+          kind: 'routine',
+          routineId: 'wo-push',
+          expectedRoutine: mockRoutines[0],
+          label: 'Push Day',
+          isScheduledRest: false,
+          isExpectedTrainingDay: true,
+          occurrenceId: `${mockProgram.id}_2026-10-30_pos1`,
+          completedMatchingLogs: [],
+          allCompletedLogs: [],
+        },
+    todayRoutine: isRest ? undefined : mockRoutines[0],
+    nextScheduledSession: null,
+    nextUpcomingSession: null,
     stats: { totalWeight: 125000 },
     trainingStreak: {
       currentStreak: 4,
@@ -74,10 +139,8 @@ function getMockDashboardData(isRest: boolean = false): useDashboardDataModule.D
       exerciseBreakdown: []
     },
     unfinishedSession: null,
-    todayWorkout: isRest ? mockWorkouts[1] : mockWorkouts[0],
-    currentCycleDay: isRest ? 8 : 1,
-    hasWorkouts: true,
-    workouts: mockWorkouts,
+    hasRoutines: true,
+    routines: mockRoutines,
     weightSummary: {
       currentWeight: 78.5,
       weightEntries: [['2026-10-28', 78.2], ['2026-10-30', 78.5]],
@@ -155,7 +218,6 @@ function getMockDashboardData(isRest: boolean = false): useDashboardDataModule.D
     },
     isTodayCompleted: false,
     todayCompletedSummary: null,
-    nextScheduledWorkout: null,
     adherence: {
       rate: 0.85,
       percent: 85,
@@ -170,7 +232,7 @@ function getMockDashboardData(isRest: boolean = false): useDashboardDataModule.D
     },
     clearActiveSession: vi.fn(),
     resetToCycleDay1: vi.fn(),
-    reloadInitialWorkouts: vi.fn()
+    resetDefaultProgramsAndRoutines: vi.fn()
   };
 }
 
@@ -178,16 +240,21 @@ describe('GAINLOG Dashboard & Calendar Polish Regression Suite', () => {
   let container: HTMLDivElement;
   let root: Root;
 
-  const mockWorkoutMap = new Map();
-  const mockCoreMap = new Map();
+  const mockRoutineMap = new Map(mockRoutines.map(r => [r.id, r]));
   const mockLogsMap = new Map();
+  const mockResolver = buildProgramScheduleResolver({
+    program: mockProgram,
+    routines: mockRoutineMap,
+    logsByDate: mockLogsMap,
+    referenceToday: '2026-10-15',
+  });
 
   function renderDashboard(data: useDashboardDataModule.DashboardData) {
     vi.spyOn(useDashboardDataModule, 'useDashboardData').mockReturnValue(data);
 
     act(() => {
       root.render(
-        <FitnessContext.Provider value={{ workouts: mockWorkouts } as any}>
+        <FitnessContext.Provider value={{ routines: mockRoutines, appState: makeTestAppState() } as any}>
           <FitnessDerivedContext.Provider
             value={{
               currentDate: new Date('2026-10-15'),
@@ -198,15 +265,40 @@ describe('GAINLOG Dashboard & Calendar Polish Regression Suite', () => {
                 completedSetsByDate: {},
                 plannedSetsByDate: {}
               },
-              workoutMap: mockWorkoutMap,
-              coreWorkoutByCycleDayMap: mockCoreMap,
-              getCycleDayForDate: () => 1,
+              routineMap: mockRoutineMap,
+              programScheduleResolver: mockResolver,
               resolveExerciseMeta: () => null
             } as any}
           >
             <ConfirmProvider>
               <Dashboard onStartWorkout={vi.fn()} onNavigateToHistory={vi.fn()} />
             </ConfirmProvider>
+          </FitnessDerivedContext.Provider>
+        </FitnessContext.Provider>
+      );
+    });
+  }
+
+  function renderCalendar() {
+    act(() => {
+      root.render(
+        <FitnessContext.Provider value={{ routines: mockRoutines, appState: makeTestAppState() } as any}>
+          <FitnessDerivedContext.Provider
+            value={{
+              currentDate: new Date('2026-10-15'),
+              todayStr: '2026-10-15',
+              index: {
+                logsByDate: mockLogsMap,
+                volumeByDate: {},
+                completedSetsByDate: {},
+                plannedSetsByDate: {}
+              },
+              routineMap: mockRoutineMap,
+              programScheduleResolver: mockResolver,
+              resolveExerciseMeta: () => null
+            } as any}
+          >
+            <Calendar />
           </FitnessDerivedContext.Provider>
         </FitnessContext.Provider>
       );
@@ -243,13 +335,13 @@ describe('GAINLOG Dashboard & Calendar Polish Regression Suite', () => {
       expect(container.textContent).toContain('Rest Day');
     });
 
-    it('on a Training Day: preserves cycle indicator, TRAINING DAY badge, and distinct focus badge', () => {
+    it('on a Training Day: preserves cycle indicator, TRAINING DAY badge, and program badge', () => {
       renderDashboard(getMockDashboardData(false));
 
       expect(container.textContent).toContain('DAY 1 / 8');
       expect(container.textContent).toContain('TRAINING DAY');
-      expect(container.textContent).toContain('Push Focus');
-      expect(container.textContent).toContain('1 Exercises');
+      expect(container.textContent).toContain('PPL Polish Program');
+      expect(container.textContent).toContain('1 Exercise');
       expect(container.textContent).toContain('Start Session');
     });
   });
@@ -307,30 +399,7 @@ describe('GAINLOG Dashboard & Calendar Polish Regression Suite', () => {
 
   describe('4. Calendar: fits available width without horizontal overflow or scrollbar', () => {
     it('does not impose min-w-[344px] or overflow-x-auto on calendar grid', () => {
-      act(() => {
-        root.render(
-          <FitnessContext.Provider value={{ workouts: mockWorkouts } as any}>
-            <FitnessDerivedContext.Provider
-              value={{
-                currentDate: new Date('2026-10-15'),
-                todayStr: '2026-10-15',
-                index: {
-                  logsByDate: mockLogsMap,
-                  volumeByDate: {},
-                  completedSetsByDate: {},
-                  plannedSetsByDate: {}
-                },
-                workoutMap: mockWorkoutMap,
-                coreWorkoutByCycleDayMap: mockCoreMap,
-                getCycleDayForDate: () => 1,
-                resolveExerciseMeta: () => null
-              } as any}
-            >
-              <Calendar />
-            </FitnessDerivedContext.Provider>
-          </FitnessContext.Provider>
-        );
-      });
+      renderCalendar();
 
       // Calendar days grid container does NOT have min-w-[344px]
       const daysGrid = container.querySelector('.grid-cols-7');
@@ -347,30 +416,7 @@ describe('GAINLOG Dashboard & Calendar Polish Regression Suite', () => {
 
   describe('5. Calendar: replaces white selected-day fill with dark selected state', () => {
     it('renders selected day with dark bg-zinc-800 instead of bright bg-white', () => {
-      act(() => {
-        root.render(
-          <FitnessContext.Provider value={{ workouts: mockWorkouts } as any}>
-            <FitnessDerivedContext.Provider
-              value={{
-                currentDate: new Date('2026-10-15'),
-                todayStr: '2026-10-15',
-                index: {
-                  logsByDate: mockLogsMap,
-                  volumeByDate: {},
-                  completedSetsByDate: {},
-                  plannedSetsByDate: {}
-                },
-                workoutMap: mockWorkoutMap,
-                coreWorkoutByCycleDayMap: mockCoreMap,
-                getCycleDayForDate: () => 1,
-                resolveExerciseMeta: () => null
-              } as any}
-            >
-              <Calendar />
-            </FitnessDerivedContext.Provider>
-          </FitnessContext.Provider>
-        );
-      });
+      renderCalendar();
 
       // Click a day to select it (e.g. 2026-10-20)
       const day20 = container.querySelector('[data-testid="calendar-day-2026-10-20"]') as HTMLButtonElement;

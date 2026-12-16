@@ -9,38 +9,39 @@ import {
 } from '../utils/fitnessDerivedSelectors';
 import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
 import { calculatePREvents } from '../utils/trainingIntelligence';
-import { ExerciseDefinition, SessionLog, Workout } from '../types/fitness';
+import { ExerciseDefinition, Routine, SessionLog } from '../types/fitness';
+import { makeTestExercise, makeTestRoutine, makeTestSessionLog } from './testFixtures';
 
 describe('P0 & P1 Pipeline Consistency Regressions', () => {
   const mockDefs: ExerciseDefinition[] = [
-    { id: 'bench', name: 'Barbell Bench Press', target: 'Chest', updatedAt: 1000 },
-    { id: 'squat', name: 'Barbell Back Squat', target: 'Legs', updatedAt: 1000 }
+    makeTestExercise({ id: 'bench', name: 'Barbell Bench Press', target: 'Chest', primaryMuscles: ['chest'], updatedAt: 1000 }),
+    makeTestExercise({ id: 'squat', name: 'Barbell Back Squat', target: 'Legs', primaryMuscles: ['quads'], updatedAt: 1000 }),
   ];
   const defsMap = createExerciseDefinitionMap(mockDefs);
 
-  const mockWorkouts: Workout[] = [
-    { id: 'w1', name: 'Push', type: 'push', badge: 'PUSH', exercises: [], cycleDay: 1, isCore: true, updatedAt: 1000 }
+  const mockRoutines: Routine[] = [
+    makeTestRoutine({ id: 'w1', name: 'Push', type: 'push', badge: 'PUSH', exerciseAssignments: [], updatedAt: 1000 }),
   ];
-  const workoutMap = new Map<string, Workout>(mockWorkouts.map(w => [w.id, w]));
-  const coreWorkoutByCycleDayMap = new Map<number, Workout>([[1, mockWorkouts[0]]]);
+  const routineMap = new Map<string, Routine>(mockRoutines.map(w => [w.id, w]));
+  const coreRoutineByCycleDayMap = new Map<number, Routine>([[1, mockRoutines[0]]]);
 
   // P0.1: Future-dated logs must NEVER appear in 7D, 30D, 90D, or ALL analytics
   describe('P0.1 — Upper date boundary enforcement for analytics', () => {
     it('excludes future-dated logs from 7D, 30D, 90D, and ALL analytics queries', () => {
-      const pastLog: SessionLog = {
+      const pastLog: SessionLog = makeTestSessionLog({
         id: 'past_log',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-09-28',
         complete: true,
         durationMinutes: 45,
         sets: {
           bench: [{ id: 's1', weight: '100', reps: '10', done: true }]
         }
-      };
+      });
 
-      const futureLog: SessionLog = {
+      const futureLog: SessionLog = makeTestSessionLog({
         id: 'future_log',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-10-15', // Future relative to eval date 2026-09-30
         complete: true,
         durationMinutes: 90,
@@ -48,7 +49,7 @@ describe('P0 & P1 Pipeline Consistency Regressions', () => {
           bench: [{ id: 's2', weight: '200', reps: '20', done: true }],
           squat: [{ id: 's3', weight: '300', reps: '10', done: true }]
         }
-      };
+      });
 
       const evalDate = new Date('2026-09-30T12:00:00Z');
       const index = buildFitnessIndex([pastLog, futureLog], defsMap);
@@ -58,8 +59,8 @@ describe('P0 & P1 Pipeline Consistency Regressions', () => {
       ranges.forEach(range => {
         const analytics = selectTimeRangeAnalytics(
           index,
-          workoutMap,
-          coreWorkoutByCycleDayMap,
+          routineMap,
+          coreRoutineByCycleDayMap,
           range,
           '2026-09-01',
           undefined,
@@ -97,46 +98,46 @@ describe('P0 & P1 Pipeline Consistency Regressions', () => {
   describe('P1.6 — Canonical PR event consistency', () => {
     it('recognizes higher weight as a PR, same weight with higher reps as a PR, and lower weight as NOT a PR', () => {
       const logs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'log1',
           date: '2026-09-01',
-          workoutId: 'w1',
+          routineId: 'w1',
           complete: true,
           durationMinutes: 40,
           sets: {
             bench: [{ id: 's1', weight: '100', reps: '8', done: true }]
           }
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'log2',
           date: '2026-09-08',
-          workoutId: 'w1',
+          routineId: 'w1',
           complete: true,
           durationMinutes: 40,
           sets: {
             bench: [{ id: 's2', weight: '100', reps: '10', done: true }] // Same weight + higher reps -> PR!
           }
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'log3',
           date: '2026-09-15',
-          workoutId: 'w1',
+          routineId: 'w1',
           complete: true,
           durationMinutes: 40,
           sets: {
             bench: [{ id: 's3', weight: '90', reps: '12', done: true }] // Lower weight -> NOT a weight PR
           }
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'log4',
           date: '2026-09-22',
-          workoutId: 'w1',
+          routineId: 'w1',
           complete: true,
           durationMinutes: 40,
           sets: {
             bench: [{ id: 's4', weight: '105', reps: '6', done: true }] // Higher weight -> PR!
           }
-        }
+        })
       ];
 
       const index = buildFitnessIndex(logs, defsMap);
@@ -158,9 +159,9 @@ describe('P0 & P1 Pipeline Consistency Regressions', () => {
   // P1.7: Set Completion Rate semantics
   describe('P1.7 — Set completion rate and completed-session invariant', () => {
     it('enforces completed-session integrity: only completed sessions contribute to completedSetsByDate', () => {
-      const incompleteLog: SessionLog = {
+      const incompleteLog: SessionLog = makeTestSessionLog({
         id: 'incomplete_session',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-09-28',
         complete: false, // Abandoned session
         durationMinutes: 30,
@@ -171,7 +172,7 @@ describe('P0 & P1 Pipeline Consistency Regressions', () => {
             { id: 's3', weight: '80', reps: '10', done: false } // Not done
           ]
         }
-      };
+      });
 
       const index = buildFitnessIndex([incompleteLog], defsMap);
       expect(index.plannedSetsByDate['2026-09-28']).toBe(3);
@@ -197,27 +198,27 @@ describe('P0 & P1 Pipeline Consistency Regressions', () => {
   // P1 — Prevent future-dated workout logs from entering lifetime calculations
   describe('P1 — Future-dated completed logs cannot contaminate lifetime metrics', () => {
     it('strictly isolates lifetime volume, sets, sessions, PRs, e1RM history, and streaks from future logs', () => {
-      const pastLog: SessionLog = {
+      const pastLog: SessionLog = makeTestSessionLog({
         id: 'past_1',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-09-25',
         complete: true,
         durationMinutes: 45,
         sets: {
           bench: [{ id: 's1', weight: '100', reps: '5', done: true }] // volume = 500
         }
-      };
+      });
 
-      const futureLog: SessionLog = {
+      const futureLog: SessionLog = makeTestSessionLog({
         id: 'future_corrupted',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-10-10', // future relative to 2026-09-30
         complete: true,
         durationMinutes: 60,
         sets: {
           bench: [{ id: 's2', weight: '300', reps: '10', done: true }] // volume = 3000
         }
-      };
+      });
 
       const refDate = new Date('2026-09-30T12:00:00Z');
       const index = buildFitnessIndex([pastLog, futureLog], defsMap, refDate);
@@ -255,30 +256,30 @@ describe('P0 & P1 Pipeline Consistency Regressions', () => {
 
     it('accurately uses injected reference date for calendar training streak instead of system clock', () => {
       const consecutiveLogs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'log_d1',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-04-10',
           complete: true,
           durationMinutes: 45,
           sets: { bench: [{ id: 's1', weight: '100', reps: '10', done: true }] }
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'log_d2',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-04-11',
           complete: true,
           durationMinutes: 45,
           sets: { bench: [{ id: 's2', weight: '100', reps: '10', done: true }] }
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'log_d3',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-04-12',
           complete: true,
           durationMinutes: 45,
           sets: { bench: [{ id: 's3', weight: '100', reps: '10', done: true }] }
-        }
+        })
       ];
 
       // 1. Injected date is exactly day 3 (2026-04-12) -> streak is 3
@@ -297,9 +298,9 @@ describe('P0 & P1 Pipeline Consistency Regressions', () => {
 
     it('keeps eligibleSetRowsByDate and per-date muscle category maps strictly aligned with completed non-future sessions', () => {
       const mixedLogs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'c-1',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-09-28',
           complete: true,
           durationMinutes: 45,
@@ -309,27 +310,27 @@ describe('P0 & P1 Pipeline Consistency Regressions', () => {
               { id: 's2', weight: '100', reps: '10', done: false },
             ],
           },
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'inc-1',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-09-28',
           complete: false,
           durationMinutes: 20,
           sets: {
             squat: [{ id: 's3', weight: '140', reps: '5', done: true }],
           },
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'fut-1',
-          workoutId: 'w1',
+          routineId: 'w1',
           date: '2026-10-10',
           complete: true,
           durationMinutes: 45,
           sets: {
             bench: [{ id: 's4', weight: '120', reps: '5', done: true }],
           },
-        },
+        }),
       ];
 
       const index = buildFitnessIndex(mixedLogs, defsMap, new Date('2026-10-01T12:00:00Z'));

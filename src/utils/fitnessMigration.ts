@@ -552,7 +552,7 @@ export function migrateV2ToV3(input: MigrateV2ToV3Input): MigrateV2ToV3Result {
 
   // 4. Programs
   let programs: TrainingProgram[] = [];
-  if (Array.isArray(input.programs) && input.programs.length > 0) {
+  if (Array.isArray(input.programs)) {
     const seenProg = new Set<string>();
     input.programs.forEach((rawProg, idx) => {
       if (!rawProg || typeof rawProg !== 'object') return;
@@ -1144,7 +1144,6 @@ export function validateAndSanitizeFitnessData(
       routines: payload.routines,
       logs: payload.logs,
       appState: payload.appState,
-      importUnitSystem: options?.importUnitSystem,
     });
 
     const summary: ImportValidationSummary = {
@@ -1553,7 +1552,19 @@ export function loadInitialFitnessData(): {
   ) => {
     const isUpgradeFromLegacy = validated.schemaVersion < CURRENT_SCHEMA_VERSION;
     if (isUpgradeFromLegacy) {
-      safeSetItem(PRE_V3_MIGRATION_BACKUP_KEY, rawSerialized);
+      const backupWrite = safeSetItem(PRE_V3_MIGRATION_BACKUP_KEY, rawSerialized);
+      if (!backupWrite.ok) {
+        throw backupWrite.error;
+      }
+      const backupVerify = safeGetItem(PRE_V3_MIGRATION_BACKUP_KEY);
+      if (!backupVerify.ok || backupVerify.value !== rawSerialized) {
+        throw new SafeStorageError(
+          'storage_unavailable',
+          'getItem',
+          'Pre-v3 migration backup read-back verification failed; original snapshot retained.',
+          PRE_V3_MIGRATION_BACKUP_KEY
+        );
+      }
     }
 
     let migrated: MigrateV2ToV3Result;
@@ -1789,18 +1800,28 @@ export function loadInitialFitnessData(): {
 
   // Backup discrete pre-v3 keys before upgrading
   if (rawWorkouts !== null && rawRoutines === null) {
-    safeSetItem(
-      PRE_V3_MIGRATION_BACKUP_KEY,
-      JSON.stringify({
-        schemaVersion: 2,
-        data: {
-          exerciseDefinitions: rawDefs,
-          workouts: rawWorkouts,
-          logs: rawLogs,
-          appState: rawState,
-        },
-      })
-    );
+    const legacyBackupPayload = JSON.stringify({
+      schemaVersion: 2,
+      data: {
+        exerciseDefinitions: rawDefs,
+        workouts: rawWorkouts,
+        logs: rawLogs,
+        appState: rawState,
+      },
+    });
+    const backupWrite = safeSetItem(PRE_V3_MIGRATION_BACKUP_KEY, legacyBackupPayload);
+    if (!backupWrite.ok) {
+      throw backupWrite.error;
+    }
+    const backupVerify = safeGetItem(PRE_V3_MIGRATION_BACKUP_KEY);
+    if (!backupVerify.ok || backupVerify.value !== legacyBackupPayload) {
+      throw new SafeStorageError(
+        'storage_unavailable',
+        'getItem',
+        'Pre-v3 migration backup read-back verification failed; original legacy keys retained.',
+        PRE_V3_MIGRATION_BACKUP_KEY
+      );
+    }
   }
 
   let migratedV3: MigrateV2ToV3Result;

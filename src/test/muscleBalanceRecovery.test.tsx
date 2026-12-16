@@ -9,6 +9,7 @@ import { buildFitnessIndex } from '../utils/fitnessDerivedSelectors';
 import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
 import { INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
 import { SessionLog } from '../types/fitness';
+import { makeTestExercise, makeTestSessionLog } from './testFixtures';
 
 describe('MuscleBalanceRecovery Component UI & Interaction Suite', () => {
   let container: HTMLDivElement;
@@ -62,19 +63,25 @@ describe('MuscleBalanceRecovery Component UI & Interaction Suite', () => {
 
   it('differentiates when completed sets exist but all are unclassified', () => {
     // Custom exercise with uninformative target
-    const customDef = { id: 'cust_unknown', name: 'Unknown Move', target: 'Unknown' };
-    const customDefsMap = createExerciseDefinitionMap([customDef as any]);
+    const customDef = makeTestExercise({
+      id: 'cust_unknown',
+      name: 'Unknown Move',
+      target: 'Unknown',
+      primaryMuscles: [],
+      secondaryMuscles: [],
+    });
+    const customDefsMap = createExerciseDefinitionMap([customDef]);
 
-    const log: SessionLog = {
+    const log: SessionLog = makeTestSessionLog({
       id: 'log-unclass',
-      workoutId: 'w',
+      routineId: 'w',
       date: '2026-04-10',
       complete: true,
       durationMinutes: 30,
       sets: {
         cust_unknown: [{ id: 's1', weight: '50', reps: '10', done: true }],
       },
-    };
+    });
 
     const index = buildFitnessIndex([log], customDefsMap, '2026-04-14');
     renderWithIndex(index, { startDate: '2026-04-01', endDate: '2026-04-14', referenceDate: '2026-04-14' });
@@ -85,16 +92,16 @@ describe('MuscleBalanceRecovery Component UI & Interaction Suite', () => {
   });
 
   it('toggles coverage breakdown details and explains mapping limitation', () => {
-    const log: SessionLog = {
+    const log: SessionLog = makeTestSessionLog({
       id: 'log-curated',
-      workoutId: 'w',
+      routineId: 'w',
       date: '2026-04-10',
       complete: true,
       durationMinutes: 30,
       sets: {
         e1: [{ id: 's1', weight: '60', reps: '10', done: true }], // Incline DB Press (Curated)
       },
-    };
+    });
 
     const index = buildFitnessIndex([log], defsMap, '2026-04-14');
     renderWithIndex(index, { startDate: '2026-04-01', endDate: '2026-04-14', referenceDate: '2026-04-14' });
@@ -138,9 +145,9 @@ describe('MuscleBalanceRecovery Component UI & Interaction Suite', () => {
   });
 
   it('toggles between top 6 ranked and all 15 anatomical groups', () => {
-    const log: SessionLog = {
+    const log: SessionLog = makeTestSessionLog({
       id: 'log-multi',
-      workoutId: 'w',
+      routineId: 'w',
       date: '2026-04-10',
       complete: true,
       durationMinutes: 45,
@@ -149,7 +156,7 @@ describe('MuscleBalanceRecovery Component UI & Interaction Suite', () => {
         e7: [{ id: 's2', weight: '50', reps: '10', done: true }], // lats, upper_back, biceps
         e14: [{ id: 's3', weight: '30', reps: '10', done: true }], // quads, glutes
       },
-    };
+    });
 
     const index = buildFitnessIndex([log], defsMap, '2026-04-14');
     renderWithIndex(index, { startDate: '2026-04-01', endDate: '2026-04-14', referenceDate: '2026-04-14' });
@@ -197,16 +204,16 @@ describe('MuscleBalanceRecovery Component UI & Interaction Suite', () => {
   });
 
   it('displays residual stimulus with 2-decimal precision and authoritative peak label', () => {
-    const log: SessionLog = {
+    const log: SessionLog = makeTestSessionLog({
       id: 'log-bench',
-      workoutId: 'w',
+      routineId: 'w',
       date: '2026-04-14', // Day 0 relative to referenceDate 2026-04-14
       complete: true,
       durationMinutes: 30,
       sets: {
         e5: [{ id: 's1', weight: '20', reps: '10', done: true }], // Triceps (1.0 WSE)
       },
-    };
+    });
 
     const index = buildFitnessIndex([log], defsMap, '2026-04-14');
     renderWithIndex(index, { startDate: '2026-04-01', endDate: '2026-04-14', referenceDate: '2026-04-14' });
@@ -223,16 +230,16 @@ describe('MuscleBalanceRecovery Component UI & Interaction Suite', () => {
   it('preserves small positive residual values and displays peak rather than zero-stimulus empty state', () => {
     // 1 set trained 13 days ago: small residual stimulus (~0.0028 WSE)
     // Rounds to 0.00 for display, but hasAnyResidual is true and Peak is identified
-    const logSmall: SessionLog = {
+    const logSmall: SessionLog = makeTestSessionLog({
       id: 'log-small-residual',
-      workoutId: 'w',
+      routineId: 'w',
       date: '2026-04-01', // Day 13 relative to 2026-04-14
       complete: true,
       durationMinutes: 30,
       sets: {
         e4: [{ id: 's1', weight: '10', reps: '12', done: true }], // e4 is Cable Lateral Raise: side_delts (primary)
       },
-    };
+    });
 
     const index = buildFitnessIndex([logSmall], defsMap, '2026-04-14');
     renderWithIndex(index, { startDate: '2026-04-01', endDate: '2026-04-14', referenceDate: '2026-04-14' });

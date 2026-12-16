@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach } from 'vitest';
-import { Workout, ExerciseDefinition, SessionLog, SetLog } from '../types/fitness';
+import { Routine, ExerciseDefinition, SessionLog, SetLog } from '../types/fitness';
 import {
   sanitizeSetLog,
   sanitizeSessionLog,
@@ -13,28 +13,32 @@ import {
   buildFitnessIndex
 } from '../utils/fitnessDerivedSelectors';
 import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
+import {
+  makeTestExercise,
+  makeTestRoutine,
+  makeTestRoutineExercise,
+  makeTestSessionLog,
+} from './testFixtures';
 
 describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
   const mockDefs: ExerciseDefinition[] = [
-    { id: 'def_bench', name: 'Barbell Bench Press', target: 'Chest', equipment: 'Barbell' },
-    { id: 'def_incline', name: 'Incline Dumbbell Press', target: 'Upper Chest', equipment: 'Dumbbells' },
-    { id: 'def_triceps', name: 'Tricep Rope Pushdown', target: 'Triceps', equipment: 'Cable' },
-    { id: 'def_squat', name: 'Barbell Back Squat', target: 'Quads', equipment: 'Barbell' }
+    makeTestExercise({ id: 'def_bench', name: 'Barbell Bench Press', target: 'Chest', primaryMuscles: ['chest'], equipment: ['barbell'] }),
+    makeTestExercise({ id: 'def_incline', name: 'Incline Dumbbell Press', target: 'Upper Chest', primaryMuscles: ['chest'], equipment: ['dumbbell'] }),
+    makeTestExercise({ id: 'def_triceps', name: 'Tricep Rope Pushdown', target: 'Triceps', primaryMuscles: ['triceps'], equipment: ['cable'] }),
+    makeTestExercise({ id: 'def_squat', name: 'Barbell Back Squat', target: 'Quads', primaryMuscles: ['quads'], equipment: ['barbell'] }),
   ];
   const defsMap = createExerciseDefinitionMap(mockDefs);
 
-  const mockWorkoutPushA: Workout = {
+  const mockRoutinePushA: Routine = makeTestRoutine({
     id: 'w_push_a',
     name: 'Push Protocol A',
     badge: 'PUSH A',
     type: 'push',
-    isCore: true,
-    cycleDay: 1,
-    exercises: [
-      { exerciseDefinitionId: 'def_bench', sets: 3, reps: '8-10' },
-      { exerciseDefinitionId: 'def_incline', sets: 3, reps: '10-12' }
-    ]
-  };
+    exerciseAssignments: [
+      makeTestRoutineExercise({ id: 'a_bench', exerciseDefinitionId: 'def_bench', order: 0, prescribedSets: 3, prescribedReps: '8-10' }),
+      makeTestRoutineExercise({ id: 'a_incline', exerciseDefinitionId: 'def_incline', order: 1, prescribedSets: 3, prescribedReps: '10-12' }),
+    ],
+  });
 
   beforeEach(() => {
     localStorage.clear();
@@ -68,9 +72,9 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
 
     it('sorts logs by date descending, then ID descending', () => {
       const logs: SessionLog[] = [
-        { id: 'log_b', date: '2026-08-01', workoutId: 'w1', sets: {}, complete: true, durationMinutes: 45 },
-        { id: 'log_a', date: '2026-08-10', workoutId: 'w1', sets: {}, complete: true, durationMinutes: 50 },
-        { id: 'log_c', date: '2026-08-01', workoutId: 'w1', sets: {}, complete: true, durationMinutes: 40 }
+        makeTestSessionLog({ id: 'log_b', date: '2026-08-01', routineId: 'w1', sets: {}, complete: true, durationMinutes: 45 }),
+        makeTestSessionLog({ id: 'log_a', date: '2026-08-10', routineId: 'w1', sets: {}, complete: true, durationMinutes: 50 }),
+        makeTestSessionLog({ id: 'log_c', date: '2026-08-01', routineId: 'w1', sets: {}, complete: true, durationMinutes: 40 }),
       ];
 
       const sorted = getSortedLogsDescending(logs);
@@ -81,9 +85,9 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
     });
 
     it('enforces invariant: only done === true sets count towards volume', () => {
-      const sampleLog: SessionLog = {
+      const sampleLog: SessionLog = makeTestSessionLog({
         id: 'test_log_1',
-        workoutId: 'w_push_a',
+        routineId: 'w_push_a',
         date: '2026-08-12',
         complete: true,
         durationMinutes: 45,
@@ -94,7 +98,7 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
             { id: 's3', weight: '100', reps: '8', done: true } // 800kg
           ]
         }
-      };
+      });
 
       const benchVolume = calculateSetsVolume(sampleLog.sets['def_bench']);
       expect(benchVolume).toBe(1800); // 1000 + 800, s2 ignored
@@ -121,8 +125,8 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
       };
 
       const rawLog = {
-        id: `2026-08-13_${mockWorkoutPushA.id}_1000`,
-        workoutId: mockWorkoutPushA.id,
+        id: `2026-08-13_${mockRoutinePushA.id}_1000`,
+        routineId: mockRoutinePushA.id,
         date: '2026-08-13',
         sets: sessionSets,
         complete: true,
@@ -132,7 +136,7 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
       const validatedLog = sanitizeSessionLog(rawLog);
 
       expect(validatedLog.id).toBe(rawLog.id);
-      expect(validatedLog.workoutId).toBe(mockWorkoutPushA.id);
+      expect(validatedLog.routineId).toBe(mockRoutinePushA.id);
       expect(validatedLog.complete).toBe(true);
       expect(validatedLog.durationMinutes).toBe(48);
       expect(validatedLog.sets['def_bench']).toHaveLength(3);
@@ -147,10 +151,11 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
     it('Test B: In-flight active session is restored intact with original inputs and timestamps', () => {
       const initialStartTime = Date.now() - 25 * 60 * 1000;
       const inFlightSession = {
-        workoutId: mockWorkoutPushA.id,
+        draftSchemaVersion: 2,
+        routineId: mockRoutinePushA.id,
         startTime: initialStartTime,
         sessionSets: {
-          def_bench: [
+          a_bench: [
             { id: 'bench_1', weight: '85', reps: '8', done: true },
             { id: 'bench_2', weight: '85', reps: '7', done: false },
             { id: 'bench_3', weight: '', reps: '', done: false }
@@ -161,19 +166,19 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
       localStorage.setItem('gl_active_session', JSON.stringify(inFlightSession));
       const loaded = JSON.parse(localStorage.getItem('gl_active_session') || '{}');
 
-      expect(loaded.workoutId).toBe(mockWorkoutPushA.id);
+      expect(loaded.routineId).toBe(mockRoutinePushA.id);
       expect(loaded.startTime).toBe(initialStartTime);
-      expect(loaded.sessionSets['def_bench'][0].weight).toBe('85');
-      expect(loaded.sessionSets['def_bench'][0].done).toBe(true);
-      expect(loaded.sessionSets['def_bench'][1].reps).toBe('7');
+      expect(loaded.sessionSets['a_bench'][0].weight).toBe('85');
+      expect(loaded.sessionSets['a_bench'][0].done).toBe(true);
+      expect(loaded.sessionSets['a_bench'][1].reps).toBe('7');
     });
 
     // Test C — Background sync: Start workout → enter data → Firebase snapshot arrives → current session remains untouched
     it('Test C: Background data changes do not overwrite active workout sessionSets once initialized', () => {
-      let isInitialized = true;
-      let activeWorkoutId = mockWorkoutPushA.id;
-      let sessionSets: Record<string, SetLog[]> = {
-        def_bench: [
+      const isInitialized = true;
+      const activeRoutineId = mockRoutinePushA.id;
+      const sessionSets: Record<string, SetLog[]> = {
+        a_bench: [
           { id: 's1', weight: '90', reps: '8', done: true },
           { id: 's2', weight: '90', reps: '8', done: true },
           { id: 's3', weight: '90', reps: '6', done: false }
@@ -181,12 +186,12 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
       };
 
       // Guard evaluation (even when background Firebase logs update)
-      const shouldReinitialize = !isInitialized || activeWorkoutId !== mockWorkoutPushA.id;
+      const shouldReinitialize = !isInitialized || activeRoutineId !== mockRoutinePushA.id;
       expect(shouldReinitialize).toBe(false);
 
       // sessionSets remains untouched
-      expect(sessionSets['def_bench'][0].weight).toBe('90');
-      expect(sessionSets['def_bench'][0].done).toBe(true);
+      expect(sessionSets['a_bench'][0].weight).toBe('90');
+      expect(sessionSets['a_bench'][0].done).toBe(true);
     });
 
     // Test D — Offline: Go offline → complete workout → session remains saved locally → cloud receives exact same log
@@ -196,7 +201,7 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
 
       const completedLog: SessionLog = sanitizeSessionLog({
         id: 'log_offline_123',
-        workoutId: mockWorkoutPushA.id,
+        routineId: mockRoutinePushA.id,
         date: '2026-08-13',
         complete: true,
         durationMinutes: 52,
@@ -221,19 +226,19 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
     // Test E — Multiple exercises: Verify Exercise A sets != Exercise B sets with no cross-contamination
     it('Test E: Multiple exercises maintain separate isolated sets and identity', () => {
       const sessionSets: Record<string, SetLog[]> = {
-        def_bench: [
+        a_bench: [
           { id: 'bench_1', weight: '100', reps: '8', done: true },
           { id: 'bench_2', weight: '100', reps: '8', done: true }
         ],
-        def_incline: [
+        a_incline: [
           { id: 'incline_1', weight: '32', reps: '10', done: true },
           { id: 'incline_2', weight: '32', reps: '10', done: true }
         ]
       };
 
-      expect(sessionSets['def_bench'][0].id).not.toBe(sessionSets['def_incline'][0].id);
-      expect(sessionSets['def_bench'][0].weight).toBe('100');
-      expect(sessionSets['def_incline'][0].weight).toBe('32');
+      expect(sessionSets['a_bench'][0].id).not.toBe(sessionSets['a_incline'][0].id);
+      expect(sessionSets['a_bench'][0].weight).toBe('100');
+      expect(sessionSets['a_incline'][0].weight).toBe('32');
     });
 
     // Test F — Additional sets: 3 programmed sets → Add set → 4th set saved → analytics includes completed 4th set
@@ -247,16 +252,16 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
       // Add 4th set
       benchSets = [...benchSets, { id: 's4', weight: '80', reps: '12', done: true }];
 
-      const log: SessionLog = {
+      const log: SessionLog = makeTestSessionLog({
         id: 'log_extra_set',
-        workoutId: mockWorkoutPushA.id,
+        routineId: mockRoutinePushA.id,
         date: '2026-08-13',
         complete: true,
         durationMinutes: 55,
         sets: {
           def_bench: benchSets
         }
-      };
+      });
 
       expect(log.sets['def_bench']).toHaveLength(4);
       // Volume = 80*10 + 80*10 + 80*10 + 80*12 = 800 + 800 + 800 + 960 = 3360
@@ -274,16 +279,16 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
       // Delete set index 1
       benchSets = benchSets.filter((_, i) => i !== 1);
 
-      const log: SessionLog = {
+      const log: SessionLog = makeTestSessionLog({
         id: 'log_after_delete',
-        workoutId: mockWorkoutPushA.id,
+        routineId: mockRoutinePushA.id,
         date: '2026-08-13',
         complete: true,
         durationMinutes: 40,
         sets: {
           def_bench: benchSets
         }
-      };
+      });
 
       const indexAfterDelete = buildFitnessIndex([log], defsMap);
       const benchMeta = indexAfterDelete.exerciseIndex.get('def_bench');
@@ -294,35 +299,34 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
     });
 
     // Test H — Same exercise in multiple workouts: Push A -> Bench Press, Push B -> Bench Press
-    it('Test H: Combines exercise history across different workout protocols by exerciseDefinitionId', () => {
+    it('Test H: Combines exercise history across different routine protocols by exerciseDefinitionId', () => {
       const logs: Record<string, SessionLog> = {
-        log_push_a: {
+        log_push_a: makeTestSessionLog({
           id: 'log_push_a',
           date: '2026-08-01',
-          workoutId: 'w_push_a', // Push A protocol
+          routineId: 'w_push_a', // Push A protocol
           complete: true,
           durationMinutes: 45,
           sets: {
             def_bench: [{ id: 's1', weight: '100', reps: '8', done: true }]
           }
-        },
-        log_push_b: {
+        }),
+        log_push_b: makeTestSessionLog({
           id: 'log_push_b',
           date: '2026-08-08',
-          workoutId: 'w_push_b', // Push B protocol
+          routineId: 'w_push_b', // Push B protocol
           complete: true,
           durationMinutes: 50,
           sets: {
             def_bench: [{ id: 's2', weight: '110', reps: '5', done: true }]
           }
-        }
+        })
       };
 
-      const defsMap = createExerciseDefinitionMap(mockDefs);
       const index = buildFitnessIndex(Object.values(logs), defsMap);
       const benchEntry = index.exerciseIndex.get('def_bench');
 
-      // Both logs are indexed for def_bench regardless of workoutId
+      // Both logs are indexed for def_bench regardless of routineId
       expect(benchEntry).toBeDefined();
       expect(benchEntry?.sessions).toHaveLength(2);
       expect(benchEntry?.sessions[0].date).toBe('2026-08-08'); // Newer session first
@@ -348,7 +352,7 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
     it('preserves all legitimate workout data and types without discarding valid entries', () => {
       const complexRawLog = {
         id: 'log_2026_08_13_push',
-        workoutId: 'w_push_a',
+        routineId: 'w_push_a',
         date: '2026-08-13',
         durationMinutes: 55,
         complete: true,
@@ -366,7 +370,7 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
 
       const sanitized = sanitizeSessionLog(complexRawLog);
       expect(sanitized.id).toBe('log_2026_08_13_push');
-      expect(sanitized.workoutId).toBe('w_push_a');
+      expect(sanitized.routineId).toBe('w_push_a');
       expect(sanitized.date).toBe('2026-08-13');
       expect(sanitized.durationMinutes).toBe(55);
       expect(sanitized.complete).toBe(true);
@@ -385,7 +389,7 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
     it('handles malformed, missing, or extreme values gracefully', () => {
       const malformedLog = {
         id: 'log_corrupt',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-08-13',
         durationMinutes: -15 as any, // Negative duration
         complete: 'yes' as any, // Non-boolean string strictly parsed to false
@@ -411,10 +415,10 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
   describe('Exercise-History Semantics: Bodyweight & Zero-Weight Support', () => {
     it('correctly includes bodyweight exercises in ghost history, progression, and latest session', () => {
       const logsWithBodyweight: Record<string, SessionLog> = {
-        log_pullups_1: {
+        log_pullups_1: makeTestSessionLog({
           id: 'log_bw_1',
           date: '2026-08-05',
-          workoutId: 'w_pull',
+          routineId: 'w_pull',
           complete: true,
           durationMinutes: 40,
           sets: {
@@ -424,11 +428,11 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
               { id: 'p3', weight: '0', reps: '8', done: true }
             ]
           }
-        },
-        log_pullups_2: {
+        }),
+        log_pullups_2: makeTestSessionLog({
           id: 'log_bw_2',
           date: '2026-08-12',
-          workoutId: 'w_pull',
+          routineId: 'w_pull',
           complete: true,
           durationMinutes: 42,
           sets: {
@@ -438,14 +442,21 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
               { id: 'p6', weight: '', reps: '10', done: true }
             ]
           }
-        }
+        })
       };
 
       // Both bodyweight sessions must appear in index
-      const defsMap = createExerciseDefinitionMap([
-        { id: 'def_pullups', name: 'Pull Ups', target: 'Lats' }
+      const bwDefsMap = createExerciseDefinitionMap([
+        makeTestExercise({
+          id: 'def_pullups',
+          name: 'Pull Ups',
+          target: 'Lats',
+          primaryMuscles: ['lats'],
+          equipment: ['bodyweight'],
+          loadMode: 'bodyweight',
+        }),
       ]);
-      const index = buildFitnessIndex(Object.values(logsWithBodyweight), defsMap);
+      const index = buildFitnessIndex(Object.values(logsWithBodyweight), bwDefsMap);
       const pullupsEntry = index.exerciseIndex.get('def_pullups');
 
       expect(pullupsEntry).toBeDefined();
@@ -492,10 +503,10 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
 
       // 4. Finish session
       const sessionDate = '2026-08-13';
-      const logId = `${sessionDate}_${mockWorkoutPushA.id}_test`;
+      const logId = `${sessionDate}_${mockRoutinePushA.id}_test`;
       const finalLog: SessionLog = sanitizeSessionLog({
         id: logId,
-        workoutId: mockWorkoutPushA.id,
+        routineId: mockRoutinePushA.id,
         date: sessionDate,
         sets: inFlightSessionSets,
         complete: true,
@@ -524,7 +535,6 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
       expect(calculateSetsVolume(historyList[0].sets['def_bench'])).toBe(2900);
 
       // 8. Verification: Canonical index & Analytics reflect the newly logged workout
-      const defsMap = createExerciseDefinitionMap(mockDefs);
       const index = buildFitnessIndex(Object.values(logsState), defsMap);
       const benchMeta = index.exerciseIndex.get('def_bench');
 

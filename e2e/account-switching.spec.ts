@@ -48,6 +48,7 @@ test.describe('Account Switching & Data Isolation E2E (Real Auth + Firestore Emu
 
     // 2. Sign out through the real AccountSection UI
     await navigateToTab(page, 'manage');
+    await page.getByTestId('manage-area-preferences_data').click();
     await expect(page.getByText('account-a@example.com')).toBeVisible();
     await page.getByRole('button', { name: 'Sign Out' }).click();
     await expect(page.getByRole('button', { name: 'Sync with Google' })).toBeVisible();
@@ -88,6 +89,7 @@ test.describe('Account Switching & Data Isolation E2E (Real Auth + Firestore Emu
 
     // 4. Sign out B via UI and sign back in as A
     await navigateToTab(page, 'manage');
+    await page.getByTestId('manage-area-preferences_data').click();
     await page.getByRole('button', { name: 'Sign Out' }).click();
     await expect(page.getByRole('button', { name: 'Sync with Google' })).toBeVisible();
 

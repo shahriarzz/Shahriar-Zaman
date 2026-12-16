@@ -15,10 +15,29 @@ import {
   DEFAULT_PROGRAM_ID,
 } from '../types/initialData';
 import { DEFAULT_USER_PREFERENCES } from '../utils/unitConversion';
+import { format, subDays } from 'date-fns';
 import { FitnessContextType } from '../context/FitnessContext';
-import { buildFitnessIndex } from '../utils/fitnessDerivedSelectors';
+import type { FitnessDerivedData } from '../context/FitnessDerivedContext';
+import {
+  buildFitnessIndex,
+  selectMuscleDistribution,
+  selectWeightSummary,
+} from '../utils/fitnessDerivedSelectors';
 import { buildProgramScheduleResolver } from '../utils/programSchedule';
-import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
+import {
+  createExerciseDefinitionMap,
+  EMPTY_RESOLVED_EXERCISE,
+  getPriorityExercises,
+} from '../utils/exerciseResolver';
+import {
+  calculateAdherence,
+  calculatePerformanceScore,
+  calculatePREvents,
+  calculateStrengthTrend,
+  calculateTrainingFrequency,
+  calculateTrainingStreak,
+  selectVolumeForRange,
+} from '../utils/trainingIntelligence';
 
 export function makeTestPreferences(overrides: Partial<UserPreferences> = {}): UserPreferences {
   return {
@@ -251,17 +270,128 @@ export function buildDerivedDefaultsForTest(
   routines: Routine[] = INITIAL_ROUTINES,
   programs: TrainingProgram[] = [createInitialProgram('2026-01-01')],
   logs: Record<string, SessionLog> = {},
-  referenceDate: Date = new Date('2026-10-15T12:00:00Z')
-) {
+  referenceDate: Date = new Date('2026-10-15T12:00:00Z'),
+  appState: AppState = makeTestAppState()
+): FitnessDerivedData {
   const defsMap = createExerciseDefinitionMap(exerciseDefinitions);
   const routineMap = new Map<string, Routine>(routines.map((r): [string, Routine] => [r.id, r]));
   const index = buildFitnessIndex(logs, defsMap, referenceDate);
-  const activeProgram = programs[0] ?? null;
+  const activeProgram =
+    programs.find((p) => p.id === appState.activeProgramId) ?? programs[0] ?? null;
   const programScheduleResolver = buildProgramScheduleResolver({
     program: activeProgram,
     routines: routineMap,
     logsByDate: index.logsByDate,
     referenceToday: referenceDate,
   });
-  return { defsMap, routineMap, index, activeProgram, programScheduleResolver };
+  const todayStr = format(referenceDate, 'yyyy-MM-dd');
+  const todayDayState = programScheduleResolver.getDayState(referenceDate);
+  const todayRoutine = todayDayState?.expectedRoutine;
+  const nextScheduledSession = programScheduleResolver.getNextScheduledSession(referenceDate);
+  const priorityExercises = getPriorityExercises(exerciseDefinitions, routines, defsMap).map(
+    (p) =>
+      index.exerciseMetaById.get(p.id) || {
+        ...EMPTY_RESOLVED_EXERCISE,
+        id: p.id,
+        name: p.name,
+        target: p.target,
+      }
+  );
+  const weightSummary = selectWeightSummary(appState.weightLog, referenceDate);
+  const muscleDistribution = selectMuscleDistribution(index);
+  const trainingStreak = calculateTrainingStreak({
+    index,
+    now: referenceDate,
+    scheduleResolver: programScheduleResolver,
+    activeProgram,
+    routines: routineMap,
+  });
+  const trainingFrequency = calculateTrainingFrequency({
+    index,
+    now: referenceDate,
+    windowDays: 28,
+  });
+  const currentStartStr = format(subDays(referenceDate, 27), 'yyyy-MM-dd');
+  const comparisonEndStr = format(subDays(referenceDate, 28), 'yyyy-MM-dd');
+  const comparisonStartStr = format(subDays(referenceDate, 55), 'yyyy-MM-dd');
+  const adherenceInsight = calculateAdherence({
+    index,
+    startDate: currentStartStr,
+    endDate: todayStr,
+    now: referenceDate,
+    scheduleResolver: programScheduleResolver,
+    activeProgram,
+    routines: routineMap,
+  });
+  const strengthTrend = calculateStrengthTrend({
+    index,
+    currentRange: { start: currentStartStr, end: todayStr },
+    comparisonRange: { start: comparisonStartStr, end: comparisonEndStr },
+  });
+  const performanceScore = calculatePerformanceScore({
+    adherence: adherenceInsight,
+    strengthTrend,
+    index,
+    now: referenceDate,
+    evaluationWindow: {
+      currentRange: { start: currentStartStr, end: todayStr },
+      previousRange: { start: comparisonStartStr, end: comparisonEndStr },
+    },
+  });
+  const prEvents = calculatePREvents(index, referenceDate);
+
+  return {
+    index,
+    defsMap,
+    routines,
+    routineMap,
+    activeProgram,
+    programScheduleResolver,
+    todayDayState,
+    todayRoutine,
+    nextScheduledSession,
+    priorityExercises,
+    exerciseIndex: index.exerciseIndex,
+    sortedLogs: index.sortedLogsDescending,
+    totalVolume: index.lifetimeStats.totalVolume,
+    totalSets: index.lifetimeStats.totalSets,
+    sessionCount: index.lifetimeStats.totalSessions,
+    streak: trainingStreak.currentStreak,
+    longestStreak: trainingStreak.longestStreak,
+    trainingStreak,
+    trainingFrequency,
+    strengthTrend,
+    adherenceInsight,
+    performanceScore,
+    weightPRs: index.weightPRs,
+    e1RMPRs: index.e1RMPRs,
+    prEvents,
+    muscleDistribution,
+    exerciseFrequency: index.frequencyByExercise,
+    lifetimeStats: index.lifetimeStats,
+    weightSummary,
+    resolveExerciseMeta: (exerciseDefinitionId: string) =>
+      index.exerciseMetaById.get(exerciseDefinitionId) || {
+        ...EMPTY_RESOLVED_EXERCISE,
+        id: exerciseDefinitionId || 'unknown',
+      },
+    getHistoryForExercise: (exerciseDefinitionId: string) => {
+      const entry = index.exerciseIndex.get(exerciseDefinitionId);
+      return entry ? [...entry.sessions] : [];
+    },
+    getLatestForExercise: (exerciseDefinitionId: string) =>
+      index.latestLoggedSessionByExercise.get(exerciseDefinitionId) || null,
+    getLatestForAssignment: (assignmentId: string) =>
+      index.latestLoggedSessionByAssignment?.get(assignmentId) || null,
+    getWeightPRForExercise: (exerciseDefinitionId: string) =>
+      index.weightPRsMap.get(exerciseDefinitionId) || null,
+    getE1RMPRForExercise: (exerciseDefinitionId: string) =>
+      index.e1RMPRsMap.get(exerciseDefinitionId) || null,
+    getStrengthTrendForRange: (currentRange, comparisonRange) =>
+      calculateStrengthTrend({ index, currentRange, comparisonRange }),
+    getVolumeForRange: (startDate, endDate) =>
+      selectVolumeForRange(index, startDate, endDate),
+    currentDate: referenceDate,
+    todayStr,
+  };
 }

@@ -95,15 +95,34 @@ async function waitForDialogReady(page: Page): Promise<void> {
 }
 
 async function scrollElementBelowStickyNav(page: Page, locatorSelector: string, textFilter?: string): Promise<void> {
+  await waitForAnimationsToSettle(page);
   await page.evaluate(
-    ({ sel, text }) => {
-      const candidates = Array.from(document.querySelectorAll(sel)) as HTMLElement[];
-      const target = text
-        ? candidates.find((el) => (el.textContent || '').includes(text))
-        : candidates[0];
+    async ({ sel, text }) => {
+      const findTarget = (): HTMLElement | null => {
+        const candidates = Array.from(document.querySelectorAll(sel)) as HTMLElement[];
+        return (
+          (text ? candidates.find((el) => (el.textContent || '').includes(text)) : candidates[0]) ??
+          null
+        );
+      };
+
+      const target = findTarget();
       if (!target) {
         throw new Error(`Could not find scroll target: ${sel} (${text || 'any'})`);
       }
+
+      // Wait until motion/react entrance transform (e.g. viewEntrance y: 6 -> 0) stabilizes
+      let lastTop = target.getBoundingClientRect().top;
+      for (let i = 0; i < 30; i++) {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        const nextTop = target.getBoundingClientRect().top;
+        if (Math.abs(nextTop - lastTop) < 0.1 && i >= 2) {
+          const motionAncestor = target.closest('[style*="transform"]');
+          if (!motionAncestor) break;
+        }
+        lastTop = nextTop;
+      }
+
       const rect = target.getBoundingClientRect();
       const y = Math.max(0, Math.round(rect.top + window.scrollY - 76));
       window.scrollTo(0, y);
@@ -227,6 +246,13 @@ async function seedDeterministicTrainingHistory(page: Page): Promise<void> {
 
     env.timestamp = Date.now();
     env.data.logs = seededLogs;
+    if (Array.isArray(env.data.programs)) {
+      env.data.programs = env.data.programs.map((p: any) =>
+        p?.schedule?.mode === 'rotation'
+          ? { ...p, schedule: { ...p.schedule, anchorDate: '2026-10-07' } }
+          : p
+      );
+    }
     env.data.appState = {
       ...(env.data.appState || {}),
       cycleStart: '2026-10-07',
@@ -503,10 +529,32 @@ async function auditMobileInteractiveControls(
 
         const hitLeft = Math.min(r.left, r.left + bl + aLeft);
         const hitRight = Math.max(r.right, r.right - br - aRight);
-        const hitTop = Math.min(r.top, r.top + bt + aTop);
-        const hitBottom = Math.max(r.bottom, r.bottom - bb - aBottom);
+        let hitTop = Math.min(r.top, r.top + bt + aTop);
+        let hitBottom = Math.max(r.bottom, r.bottom - bb - aBottom);
+        let clippedByScrollContainer = false;
+
+        // Clip against scrollable vertical overflow containers (e.g. max-h-56 overflow-y-auto pickers)
+        // so scrolled-away buttons below the scrollport are not treated as overlapping controls below the box.
+        let scrollAncestor = el.parentElement;
+        while (scrollAncestor && scrollAncestor !== document.body && scrollAncestor !== document.documentElement) {
+          const acs = window.getComputedStyle(scrollAncestor);
+          if (acs.overflowY === 'auto' || acs.overflowY === 'scroll') {
+            const ar = scrollAncestor.getBoundingClientRect();
+            const nextTop = Math.max(hitTop, ar.top);
+            const nextBottom = Math.min(hitBottom, ar.bottom);
+            if (nextTop > hitTop || nextBottom < hitBottom) {
+              clippedByScrollContainer = true;
+            }
+            hitTop = nextTop;
+            hitBottom = nextBottom;
+          }
+          scrollAncestor = scrollAncestor.parentElement;
+        }
+        if (hitBottom - hitTop <= 1) continue;
+
         const hitW = hitRight - hitLeft;
         const hitH = hitBottom - hitTop;
+        const effectiveHitH = clippedByScrollContainer ? Math.max(hitH, r.height) : hitH;
 
         const testId = el.getAttribute('data-testid') || '';
         const ariaLabel = el.getAttribute('aria-label') || '';
@@ -536,7 +584,7 @@ async function auditMobileInteractiveControls(
 
         // Approved exception 2: StatCard 28px info trigger MUST still expand hit box >= 44x44
         if (ariaLabel.startsWith('Explain ')) {
-          if (hitW >= 43.5 && hitH >= 43.5) continue;
+          if (hitW >= 43.5 && effectiveHitH >= 43.5) continue;
         }
 
         const tag = el.tagName.toLowerCase();
@@ -546,7 +594,7 @@ async function auditMobileInteractiveControls(
           (tag === 'input' && inputType !== 'checkbox' && inputType !== 'radio');
         const minRequiredH = isTextEntry ? (label === 'SessionView' ? 47.5 : 39.5) : 43.5;
 
-        if (hitW < 43.5 || hitH < minRequiredH) {
+        if (hitW < 43.5 || effectiveHitH < minRequiredH) {
           results.push({
             desc: labelText,
             reason: `hit-box ${Math.round(hitW * 10) / 10}x${Math.round(hitH * 10) / 10} < 44x${minRequiredH}`,
@@ -915,7 +963,7 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     const diag = ensurePageStartupDiagnostics(page);
     await navigateToTab(page, 'manage');
     await page.getByRole('button', { name: 'Edit Program' }).click();
-    await page.getByTestId('cycle-slot-1').click();
+    await page.getByTestId('cycle-slot-1').getByRole('button', { name: 'Open Routine' }).click();
     await expect(page.locator('button[aria-controls^="workout-ex-panel-"]').first()).toBeVisible();
     await assertZeroAxeViolations(page, 'WorkoutEditor');
 
@@ -927,7 +975,7 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     const diag = ensurePageStartupDiagnostics(page);
     await navigateToTab(page, 'manage');
     await page.getByRole('button', { name: 'Edit Program' }).click();
-    await page.getByTestId('cycle-slot-1').click();
+    await page.getByTestId('cycle-slot-1').getByRole('button', { name: 'Open Routine' }).click();
 
     const firstExExpand = page.locator('button[aria-controls^="workout-ex-panel-"]').first();
     await firstExExpand.click();
@@ -1157,7 +1205,7 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     await page.getByRole('button', { name: 'Edit Program' }).click();
     await expect(page.getByTestId('cycle-list')).toBeVisible();
     await waitForAnimationsToSettle(page);
-    await page.getByTestId('cycle-slot-1').click();
+    await page.getByTestId('cycle-slot-1').getByRole('button', { name: 'Open Routine' }).click();
     await expect(page.locator('button[aria-controls^="workout-ex-panel-"]').first()).toBeVisible();
     await waitForAnimationsToSettle(page);
     const editorHits = await page.evaluate(() => {
@@ -1288,6 +1336,8 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     await expect(page).toHaveScreenshot('manage-desktop.png', snapOpts);
 
     // Manage signed-out Account & Empty Data Maintenance (0 restore points) — Desktop
+    await page.getByTestId('manage-area-preferences_data').click();
+    await expect(page.getByRole('heading', { name: 'Cloud Account' })).toBeVisible();
     await scrollElementBelowStickyNav(page, 'h2', 'Cloud Account');
     await expect(page).toHaveScreenshot('manage-account-signed-out-desktop.png', snapOpts);
 
@@ -1297,11 +1347,14 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
 
     // Mobile clean baselines
     await page.setViewportSize({ width: 390, height: 844 });
-    await clickPrimaryTab(page, 'manage');
+    await page.getByRole('button', { name: 'Back to Manage' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Manage' })).toBeVisible();
     await page.evaluate(() => window.scrollTo(0, 0));
     await waitForAnimationsToSettle(page);
     await expect(page).toHaveScreenshot('manage-mobile.png', snapOpts);
 
+    await page.getByTestId('manage-area-preferences_data').click();
+    await expect(page.getByRole('heading', { name: 'Cloud Account' })).toBeVisible();
     await scrollElementBelowStickyNav(page, 'h2', 'Cloud Account');
     await expect(page).toHaveScreenshot('manage-account-signed-out-mobile.png', snapOpts);
 
@@ -1417,6 +1470,8 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     await waitForAppReady(page);
     await page.setViewportSize({ width: 1280, height: 900 });
     await clickPrimaryTab(page, 'manage');
+    await page.getByTestId('manage-area-preferences_data').click();
+    await expect(page.getByRole('heading', { name: 'Cloud Account' })).toBeVisible();
     await scrollElementBelowStickyNav(page, 'h2', 'Cloud Account');
     await expect(page.getByText('athlete@gainlog.app')).toBeVisible();
     await expect(page).toHaveScreenshot('manage-account-authenticated-desktop.png', snapOpts);
@@ -1478,9 +1533,9 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     await waitForAnimationsToSettle(page);
     await expect(page).toHaveScreenshot('manage-exercise-library-populated-mobile.png', snapOpts);
 
-    const librarySearch = page.getByPlaceholder('Search exercises by name, muscle group, or tag...');
+    const librarySearch = page.getByPlaceholder('Search by name, alias, muscle, equipment, or tag...');
     await librarySearch.fill('zzzznonexistent');
-    await expect(page.getByText('No exercises match your search')).toBeVisible();
+    await expect(page.getByText('No exercises match your filters')).toBeVisible();
     await waitForAnimationsToSettle(page);
     await expect(page).toHaveScreenshot('manage-exercise-library-empty-mobile.png', snapOpts);
 
@@ -1489,9 +1544,9 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     await expect(page).toHaveScreenshot('manage-exercise-library-empty-desktop.png', snapOpts);
     await librarySearch.fill('');
 
-    // Switch back to Cycle -> WorkoutEditor -> ExerciseEditor
-    await page.getByRole('button', { name: 'Cycle', exact: true }).click();
-    await page.getByTestId('cycle-slot-1').click();
+    // Switch back to Setup -> WorkoutEditor -> ExerciseEditor
+    await page.getByRole('button', { name: 'Setup', exact: true }).click();
+    await page.getByTestId('cycle-slot-1').getByRole('button', { name: 'Open Routine' }).click();
     await page.evaluate(() => window.scrollTo(0, 0));
     await waitForAnimationsToSettle(page);
     await expect(page).toHaveScreenshot('manage-editor-desktop.png', snapOpts);
@@ -1542,7 +1597,7 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     await finishBtn.click();
     await expect(page.getByText('Session Cleared')).toBeVisible();
     await waitForAnimationsToSettle(page);
-    await expect(page).toHaveScreenshot('session-summary-desktop.png', snapOpts);
+    await expect.soft(page).toHaveScreenshot('session-summary-desktop.png', snapOpts);
 
     await page.setViewportSize({ width: 390, height: 844 });
     await waitForAnimationsToSettle(page);
@@ -1584,7 +1639,7 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     // Standard Textarea in ExerciseEditor
     await clickPrimaryTab(page, 'manage');
     await page.getByRole('button', { name: 'Edit Program' }).click();
-    await page.getByTestId('cycle-slot-1').click();
+    await page.getByTestId('cycle-slot-1').getByRole('button', { name: 'Open Routine' }).click();
     await page.locator('button[aria-controls^="workout-ex-panel-"]').first().click();
     await page.getByRole('button', { name: /Edit Prescription/i }).first().click();
     const textareaContrast = await measurePlaceholderAndTextContrast(page, 'textarea');
@@ -1611,9 +1666,9 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole('button', { name: 'Edit Program' }).click();
     await page.getByRole('button', { name: 'Exercises', exact: true }).click();
-    await page.getByPlaceholder('Search exercises by name, muscle group, or tag...').fill('zzzznonexistent');
-    await expect(page.getByText('No exercises match your search')).toBeVisible();
-    const emptyStateActionSelector = 'button:has-text("+ New Exercise")';
+    await page.getByPlaceholder('Search by name, alias, muscle, equipment, or tag...').fill('zzzznonexistent');
+    await expect(page.getByText('No exercises match your filters')).toBeVisible();
+    const emptyStateActionSelector = 'button:has-text("Reset Filters")';
     await assertMinTouchTarget(page, emptyStateActionSelector, 'EmptyState default action mobile @ 390px', 44);
     await page.setViewportSize({ width: 1280, height: 900 });
     const desktopEmptyBtnBox = await page.locator(emptyStateActionSelector).boundingBox();
@@ -1662,7 +1717,7 @@ test.describe('@design-quality GAINLOG Design Quality, Accessibility & Visual Ga
       await expect(page.getByTestId('cycle-list')).toBeVisible();
       await auditMobileInteractiveControls(page, 'CycleEditor', width, allMobileViolations);
 
-      await page.getByTestId('cycle-slot-1').click();
+      await page.getByTestId('cycle-slot-1').getByRole('button', { name: 'Open Routine' }).click();
       await expect(page.locator('button[aria-controls^="workout-ex-panel-"]').first()).toBeVisible();
       await auditMobileInteractiveControls(page, 'WorkoutEditor', width, allMobileViolations);
 

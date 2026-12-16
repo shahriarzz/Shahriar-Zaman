@@ -8,26 +8,17 @@ import { FitnessContext } from '../context/FitnessContext';
 import { FitnessDerivedProvider } from '../context/FitnessDerivedContext';
 import { ConfirmProvider } from '../context/ConfirmContext';
 import { SessionView } from '../components/SessionView';
-import { INITIAL_EXERCISE_DEFINITIONS, INITIAL_WORKOUTS } from '../types/initialData';
+import { INITIAL_EXERCISE_DEFINITIONS, INITIAL_ROUTINES } from '../types/initialData';
+import { createMockFitnessContext, makeTestAppState } from './testFixtures';
 
 function createMockFitnessValue(overrides: Record<string, any> = {}) {
-  return {
-    workouts: INITIAL_WORKOUTS.slice(0, 1),
+  return createMockFitnessContext({
+    routines: INITIAL_ROUTINES.slice(0, 1),
     exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
     logs: {},
-    appState: { cycleStart: '2026-10-01', weightLog: {} },
-    user: null,
-    syncStatus: 'idle',
-    syncError: null,
-    addLog: vi.fn().mockResolvedValue({
-      success: true,
-      localPersisted: true,
-      cloudPersisted: false,
-      cloudAttempted: false
-    }),
-    updateCycleStart: vi.fn().mockResolvedValue(undefined),
-    ...overrides
-  } as any;
+    appState: makeTestAppState({ cycleStart: '2026-10-01', weightLog: {} }),
+    ...overrides,
+  });
 }
 
 describe('Issues #8 & #9 — Active Session Durability & Debounce Flush Lifecycle', () => {
@@ -86,7 +77,7 @@ describe('Issues #8 & #9 — Active Session Durability & Debounce Flush Lifecycl
       root = null;
     });
 
-    expect(removeSpy.mock.calls.filter(c => c[0] === 'gl_active_session')).toHaveLength(0);
+    expect(removeSpy.mock.calls.filter((c) => c[0] === 'gl_active_session')).toHaveLength(0);
     expect(localStorage.getItem('gl_active_session')).toBe(corruptPayload);
   });
 
@@ -105,7 +96,7 @@ describe('Issues #8 & #9 — Active Session Durability & Debounce Flush Lifecycl
           <FitnessDerivedProvider>
             <ActiveSessionProvider>
               <ConfirmProvider>
-                <SessionView workoutId={INITIAL_WORKOUTS[0].id} onExit={vi.fn()} />
+                <SessionView routineId={INITIAL_ROUTINES[0].id} onExit={vi.fn()} />
               </ConfirmProvider>
             </ActiveSessionProvider>
           </FitnessDerivedProvider>
@@ -119,7 +110,7 @@ describe('Issues #8 & #9 — Active Session Durability & Debounce Flush Lifecycl
     // Restore storage writability and click Retry Save
     setItemSpy.mockRestore();
     const retryBtn = Array.from(container.querySelectorAll('button')).find(
-      b => b.textContent?.includes('Retry Save')
+      (b) => b.textContent?.includes('Retry Save')
     ) as HTMLButtonElement;
     expect(retryBtn).toBeTruthy();
 
@@ -128,7 +119,7 @@ describe('Issues #8 & #9 — Active Session Durability & Debounce Flush Lifecycl
     });
 
     expect(container.textContent).not.toContain('DRAFT SAVE ISSUE');
-    expect(localStorage.getItem('gl_active_session')).toContain(INITIAL_WORKOUTS[0].id);
+    expect(localStorage.getItem('gl_active_session')).toContain(INITIAL_ROUTINES[0].id);
   });
 
   it('Issue #8c: surfaces DRAFT CLEAR FAILED banner instead of clean confirmation if clearing gl_active_session fails on finishSession', async () => {
@@ -146,7 +137,7 @@ describe('Issues #8 & #9 — Active Session Durability & Debounce Flush Lifecycl
           <FitnessDerivedProvider>
             <ActiveSessionProvider>
               <ConfirmProvider>
-                <SessionView workoutId={INITIAL_WORKOUTS[0].id} onExit={vi.fn()} />
+                <SessionView routineId={INITIAL_ROUTINES[0].id} onExit={vi.fn()} />
               </ConfirmProvider>
             </ActiveSessionProvider>
           </FitnessDerivedProvider>
@@ -163,7 +154,7 @@ describe('Issues #8 & #9 — Active Session Durability & Debounce Flush Lifecycl
     });
 
     const finishAnywayBtn = Array.from(document.body.querySelectorAll('button')).find(
-      b => b.textContent?.includes('Finish Anyway')
+      (b) => b.textContent?.includes('Finish Anyway')
     ) as HTMLButtonElement;
     expect(finishAnywayBtn).toBeTruthy();
 
@@ -180,7 +171,7 @@ describe('Issues #8 & #9 — Active Session Durability & Debounce Flush Lifecycl
     // Restore removeItem and verify Retry Clear succeeds
     removeSpy.mockRestore();
     const retryClearBtn = Array.from(container.querySelectorAll('button')).find(
-      b => b.textContent?.includes('Retry Clear')
+      (b) => b.textContent?.includes('Retry Clear')
     ) as HTMLButtonElement;
     expect(retryClearBtn).toBeTruthy();
 
@@ -195,7 +186,6 @@ describe('Issues #8 & #9 — Active Session Durability & Debounce Flush Lifecycl
 
   it('Issue #9: flushes pending 250ms debounced set edits synchronously on SessionView unmount and on discrete done toggle', () => {
     const mockFitness = createMockFitnessValue();
-    let showSession = true;
 
     function Wrapper({ show }: { show: boolean }) {
       return (
@@ -203,7 +193,7 @@ describe('Issues #8 & #9 — Active Session Durability & Debounce Flush Lifecycl
           <FitnessDerivedProvider>
             <ActiveSessionProvider>
               <ConfirmProvider>
-                {show ? <SessionView workoutId={INITIAL_WORKOUTS[0].id} onExit={vi.fn()} /> : <div>Left Session</div>}
+                {show ? <SessionView routineId={INITIAL_ROUTINES[0].id} onExit={vi.fn()} /> : <div>Left Session</div>}
               </ConfirmProvider>
             </ActiveSessionProvider>
           </FitnessDerivedProvider>
@@ -213,7 +203,7 @@ describe('Issues #8 & #9 — Active Session Durability & Debounce Flush Lifecycl
 
     root = createRoot(container);
     act(() => {
-      root!.render(<Wrapper show={showSession} />);
+      root!.render(<Wrapper show={true} />);
     });
 
     const inputs = container.querySelectorAll('input');
@@ -232,8 +222,8 @@ describe('Issues #8 & #9 — Active Session Durability & Debounce Flush Lifecycl
     });
 
     const savedAfterUnmount = JSON.parse(localStorage.getItem('gl_active_session')!);
-    const firstExId = INITIAL_WORKOUTS[0].exercises[0].exerciseDefinitionId;
-    expect(savedAfterUnmount.sessionSets[firstExId][0].weight).toBe('142.5');
+    const firstAssignmentId = INITIAL_ROUTINES[0].exerciseAssignments[0].id;
+    expect(savedAfterUnmount.sessionSets[firstAssignmentId][0].weight).toBe('142.5');
 
     // Remount SessionView, toggle discrete done checkbox, and verify immediate synchronous persistence without waiting 250ms
     act(() => {
@@ -245,7 +235,7 @@ describe('Issues #8 & #9 — Active Session Durability & Debounce Flush Lifecycl
       doneBtn.click();
     });
     const afterCheck = JSON.parse(localStorage.getItem('gl_active_session')!);
-    expect(afterCheck.sessionSets[firstExId][0].done).toBe(true);
+    expect(afterCheck.sessionSets[firstAssignmentId][0].done).toBe(true);
 
     // Uncheck discrete done checkbox and verify immediate synchronous persistence as well
     const undoBtn = container.querySelector('button[aria-label="Mark set incomplete"]') as HTMLButtonElement;
@@ -253,6 +243,6 @@ describe('Issues #8 & #9 — Active Session Durability & Debounce Flush Lifecycl
       undoBtn.click();
     });
     const afterUncheck = JSON.parse(localStorage.getItem('gl_active_session')!);
-    expect(afterUncheck.sessionSets[firstExId][0].done).toBe(false);
+    expect(afterUncheck.sessionSets[firstAssignmentId][0].done).toBe(false);
   });
 });

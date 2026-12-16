@@ -10,94 +10,79 @@ import {
   selectExerciseDetailModel,
   selectHistoryExerciseListModel,
 } from '../utils/historySelectors';
-import { ExerciseDefinition, SessionLog, Workout } from '../types/fitness';
+import { ExerciseDefinition, Routine, SessionLog } from '../types/fitness';
 import { buildFitnessIndex } from '../utils/fitnessDerivedSelectors';
 import { calculatePREvents, PREvent } from '../utils/trainingIntelligence';
+import { makeTestExercise, makeTestRoutine, makeTestSessionLog } from './testFixtures';
 
-const makeWorkout = (overrides: Partial<Workout> & { id: string }): Workout => ({
-  name: 'Workout',
-  badge: 'WORK',
-  type: 'push',
-  exercises: [],
-  ...overrides,
-});
+const makeRoutine = (overrides: Partial<Routine> & { id: string }): Routine =>
+  makeTestRoutine({
+    name: 'Routine',
+    badge: 'ROUT',
+    type: 'push',
+    ...overrides,
+  });
 
-const makeExercise = (overrides: Partial<ExerciseDefinition> & { id: string; name: string }): ExerciseDefinition => ({
-  target: 'Chest',
-  ...overrides,
-});
+const makeExercise = (overrides: Partial<ExerciseDefinition> & { id: string; name: string }): ExerciseDefinition =>
+  makeTestExercise(overrides);
 
 describe('historySelectors — Pure History & Exercise Progression Logic', () => {
   describe('compileMonthlySummaries', () => {
     it('excludes future dates and incomplete sessions while attributing unresolved workouts explicitly', () => {
       const today = '2026-10-15';
-      const workouts = new Map<string, Workout>([
-        ['push-a', makeWorkout({ id: 'push-a', name: 'Push A', type: 'push' })],
+      const routines = new Map<string, Routine>([
+        ['push-a', makeRoutine({ id: 'push-a', name: 'Push A', type: 'push' })],
       ]);
 
-      const bench = makeExercise({ id: 'e1', name: 'Barbell Bench Press', target: 'Chest', equipment: 'Barbell' });
-      const exerciseMetaById = new Map([
-        [
-          'e1',
-          {
-            id: 'e1',
-            name: 'Barbell Bench Press',
-            target: 'Chest',
-            category: 'Chest' as const,
-            equipment: 'Barbell',
-            tags: [],
-            instructions: '',
-            resolvedLoadMode: 'external' as const,
-            resolvedMovementPattern: 'horizontal_push' as const,
-          },
-        ],
-      ]);
+      const bench = makeExercise({ id: 'e1', name: 'Barbell Bench Press', target: 'Chest', equipment: ['barbell'] });
+      const exerciseMetaById = buildFitnessIndex({}, new Map([[bench.id, bench]])).exerciseMetaById;
 
       const logs: SessionLog[] = [
-        // Eligible completed known workout
-        {
+        // Eligible completed known routine
+        makeTestSessionLog({
           id: 'log-1',
-          workoutId: 'push-a',
+          routineId: 'push-a',
           date: '2026-10-10',
           complete: true,
           durationMinutes: 45,
           sets: {
             [bench.id]: [{ id: 's1', weight: '100', reps: '5', done: true }],
           },
-        },
-        // Eligible completed unresolved/deleted workout
-        {
+        }),
+        // Eligible completed unresolved/deleted routine
+        makeTestSessionLog({
           id: 'log-unresolved',
-          workoutId: 'deleted-routine-id',
+          routineId: 'deleted-routine-id',
+          routineSnapshot: { name: 'Archived / Removed Routine', type: 'custom' },
           date: '2026-10-12',
           complete: true,
           durationMinutes: 30,
           sets: {
             [bench.id]: [{ id: 's2', weight: '110', reps: '5', done: true }],
           },
-        },
+        }),
         // Incomplete session in same month -> MUST be excluded
-        {
+        makeTestSessionLog({
           id: 'log-incomplete',
-          workoutId: 'push-a',
+          routineId: 'push-a',
           date: '2026-10-13',
           complete: false,
           durationMinutes: 60,
           sets: {
             [bench.id]: [{ id: 's3', weight: '300', reps: '5', done: true }],
           },
-        },
+        }),
         // Future session -> MUST be excluded
-        {
+        makeTestSessionLog({
           id: 'log-future',
-          workoutId: 'push-a',
+          routineId: 'push-a',
           date: '2026-10-20',
           complete: true,
           durationMinutes: 50,
           sets: {
             [bench.id]: [{ id: 's4', weight: '400', reps: '5', done: true }],
           },
-        },
+        }),
       ];
 
       const prEvents: PREvent[] = [
@@ -131,7 +116,7 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
 
       const summaries = compileMonthlySummaries({
         sortedLogs: logs,
-        workoutMap: workouts,
+        routineMap: routines,
         exerciseMetaById,
         prEvents,
         getVolumeForRange: () => 1050,
@@ -155,38 +140,38 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
 
   describe('partitionSessionPREvents & getSessionPREvents', () => {
     it('attributes PRs by exact logId across same-date sessions and restricts legacy date fallback to single-session dates', () => {
-      const morning: SessionLog = {
+      const morning = makeTestSessionLog({
         id: 'log-morning',
-        workoutId: 'push-a',
+        routineId: 'push-a',
         date: '2026-10-10',
         complete: true,
         durationMinutes: 40,
         sets: {},
-      };
-      const evening: SessionLog = {
+      });
+      const evening = makeTestSessionLog({
         id: 'log-evening',
-        workoutId: 'push-a',
+        routineId: 'push-a',
         date: '2026-10-10',
         complete: true,
         durationMinutes: 45,
         sets: {},
-      };
-      const singleDay: SessionLog = {
+      });
+      const singleDay = makeTestSessionLog({
         id: 'log-single',
-        workoutId: 'pull-a',
+        routineId: 'pull-a',
         date: '2026-10-08',
         complete: true,
         durationMinutes: 40,
         sets: {},
-      };
-      const incomplete: SessionLog = {
+      });
+      const incomplete = makeTestSessionLog({
         id: 'log-incomplete',
-        workoutId: 'push-a',
+        routineId: 'push-a',
         date: '2026-10-09',
         complete: false,
         durationMinutes: 10,
         sets: {},
-      };
+      });
 
       const events: PREvent[] = [
         {
@@ -241,22 +226,22 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
     });
 
     it('preserves complementary exact Weight PR + legacy e1RM PR (and vice versa) while deduplicating overlapping PRs', () => {
-      const logA: SessionLog = {
+      const logA = makeTestSessionLog({
         id: 'log-a',
-        workoutId: 'push-a',
+        routineId: 'push-a',
         date: '2026-10-10',
         complete: true,
         durationMinutes: 40,
         sets: {},
-      };
-      const logB: SessionLog = {
+      });
+      const logB = makeTestSessionLog({
         id: 'log-b',
-        workoutId: 'pull-a',
+        routineId: 'pull-a',
         date: '2026-10-11',
         complete: true,
         durationMinutes: 45,
         sets: {},
-      };
+      });
 
       const events: PREvent[] = [
         // Exact Weight PR + complementary legacy e1RM PR on log-a
@@ -362,24 +347,28 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
         id: 'bw-1',
         name: 'Pull-Ups',
         target: 'Lats',
-        equipment: 'Bodyweight',
+        equipment: ['bodyweight'],
+        loadMode: 'bodyweight',
       });
       const assistedDip = makeExercise({
         id: 'as-1',
         name: 'Assisted Dip Machine',
         target: 'Chest',
-        equipment: 'Machine',
+        equipment: ['machine'],
+        loadMode: 'assistance',
       });
       const weightedPullup = makeExercise({
         id: 'wp-1',
         name: 'Weighted Pull-Up',
         target: 'Lats',
+        equipment: ['bodyweight'],
+        loadMode: 'added_load',
       });
 
       const logs: Record<string, SessionLog> = {
-        l1: {
+        l1: makeTestSessionLog({
           id: 'l1',
-          workoutId: 'pull-a',
+          routineId: 'pull-a',
           date: '2026-10-10',
           complete: true,
           durationMinutes: 45,
@@ -388,7 +377,7 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
             'as-1': [{ id: 's2', weight: '25', reps: '10', done: true }],
             'wp-1': [{ id: 's3', weight: '15', reps: '8', done: true }],
           },
-        },
+        }),
       };
       const defsMap = new Map<string, ExerciseDefinition>([
         [bwPullup.id, bwPullup],
@@ -478,10 +467,10 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
 
   describe('selectHistoryExerciseListModel & selectExerciseDetailModel', () => {
     const today = '2026-10-15';
-    const bench = makeExercise({ id: 'bench', name: 'Barbell Bench Press', target: 'Chest', equipment: 'Barbell' });
-    const row = makeExercise({ id: 'row', name: 'Chest-Supported Row', target: 'Back', equipment: 'Machine' });
-    const pullup = makeExercise({ id: 'pullup', name: 'Pull-Ups', target: 'Lats', equipment: 'Bodyweight' });
-    const skippedOnly = makeExercise({ id: 'skipped', name: 'Cable Fly', target: 'Chest', equipment: 'Cable' });
+    const bench = makeExercise({ id: 'bench', name: 'Barbell Bench Press', target: 'Chest', primaryMuscles: ['chest'], equipment: ['barbell'] });
+    const row = makeExercise({ id: 'row', name: 'Chest-Supported Row', target: 'Back', primaryMuscles: ['upper_back'], equipment: ['machine'] });
+    const pullup = makeExercise({ id: 'pullup', name: 'Pull-Ups', target: 'Lats', primaryMuscles: ['lats'], equipment: ['bodyweight'], loadMode: 'bodyweight' });
+    const skippedOnly = makeExercise({ id: 'skipped', name: 'Cable Fly', target: 'Chest', primaryMuscles: ['chest'], equipment: ['cable'] });
 
     const defsMap = new Map<string, ExerciseDefinition>([
       [bench.id, bench],
@@ -490,25 +479,27 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
       [skippedOnly.id, skippedOnly],
     ]);
 
-    const workoutMap = new Map<string, Workout>([
-      ['w-push', makeWorkout({ id: 'w-push', name: 'Push A', type: 'push' })],
-      ['w-pull', makeWorkout({ id: 'w-pull', name: 'Pull A', type: 'pull' })],
-      ['w-upper', makeWorkout({ id: 'w-upper', name: 'Upper Custom', type: 'upper' })],
+    const routineMap = new Map<string, Routine>([
+      ['w-push', makeRoutine({ id: 'w-push', name: 'Push A', type: 'push' })],
+      ['w-pull', makeRoutine({ id: 'w-pull', name: 'Pull A', type: 'pull' })],
+      ['w-upper', makeRoutine({ id: 'w-upper', name: 'Upper Custom', type: 'upper' })],
     ]);
 
     // Bench appears in 2 same-day logs + 2 earlier 90d logs = 4 distinct logIds within 90d!
     const logs: Record<string, SessionLog> = {
-      'b-old': {
+      'b-old': makeTestSessionLog({
         id: 'b-old',
-        workoutId: 'w-push',
+        routineId: 'w-push',
+        routineSnapshot: { name: 'Push A', type: 'push' },
         date: '2026-05-01', // outside 90d window relative to 2026-10-15
         complete: true,
         durationMinutes: 40,
         sets: { bench: [{ id: 's1', weight: '80', reps: '8', done: true }] },
-      },
-      'b-1': {
+      }),
+      'b-1': makeTestSessionLog({
         id: 'b-1',
-        workoutId: 'w-push',
+        routineId: 'w-push',
+        routineSnapshot: { name: 'Push A', type: 'push' },
         date: '2026-09-01',
         complete: true,
         durationMinutes: 40,
@@ -516,26 +507,29 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
           bench: [{ id: 's2', weight: '90', reps: '5', done: true }],
           skipped: [{ id: 'sk1', weight: '20', reps: '12', done: false }], // 0 done sets
         },
-      },
-      'b-2': {
+      }),
+      'b-2': makeTestSessionLog({
         id: 'b-2',
-        workoutId: 'w-push',
+        routineId: 'w-push',
+        routineSnapshot: { name: 'Push A', type: 'push' },
         date: '2026-10-01',
         complete: true,
         durationMinutes: 40,
         sets: { bench: [{ id: 's3', weight: '95', reps: '5', done: true }] },
-      },
-      'b-am': {
+      }),
+      'b-am': makeTestSessionLog({
         id: 'b-am',
-        workoutId: 'w-push',
+        routineId: 'w-push',
+        routineSnapshot: { name: 'Push A', type: 'push' },
         date: '2026-10-10',
         complete: true,
         durationMinutes: 35,
         sets: { bench: [{ id: 's4', weight: '100', reps: '5', done: true }] },
-      },
-      'b-pm': {
+      }),
+      'b-pm': makeTestSessionLog({
         id: 'b-pm',
-        workoutId: 'w-upper',
+        routineId: 'w-upper',
+        routineSnapshot: { name: 'Upper Custom', type: 'upper' },
         date: '2026-10-10',
         complete: true,
         durationMinutes: 35,
@@ -543,25 +537,27 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
           bench: [{ id: 's5', weight: '105', reps: '5', done: true }],
           pullup: [{ id: 'p1', weight: '', reps: '14', done: true }],
         },
-      },
+      }),
       // Incomplete attempt more recent than b-pm -> must NOT override latest completed performance
-      'b-incomplete': {
+      'b-incomplete': makeTestSessionLog({
         id: 'b-incomplete',
-        workoutId: 'w-push',
+        routineId: 'w-push',
+        routineSnapshot: { name: 'Push A', type: 'push' },
         date: '2026-10-14',
         complete: false,
         durationMinutes: 15,
         sets: { bench: [{ id: 's6', weight: '220', reps: '5', done: true }] },
-      },
+      }),
       // Old outside-90d pull exercise (0 sessions in 90d)
-      'r-old': {
+      'r-old': makeTestSessionLog({
         id: 'r-old',
-        workoutId: 'w-pull',
+        routineId: 'w-pull',
+        routineSnapshot: { name: 'Pull A', type: 'pull' },
         date: '2026-04-01',
         complete: true,
         durationMinutes: 40,
         sets: { row: [{ id: 'r1', weight: '70', reps: '10', done: true }] },
-      },
+      }),
     };
 
     const index = buildFitnessIndex(logs, defsMap, today);
@@ -570,7 +566,7 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
     it('omits exercises with 0 completed sets, counts distinct completed logIds in 90d, and applies AND filters + deterministic sorts', () => {
       const base = selectHistoryExerciseListModel({
         index,
-        workoutMap,
+        routineMap,
         filters: { search: '', muscle: 'all', workoutType: 'all', frequency: 'all', sort: 'recent' },
         todayStr: today,
       });
@@ -579,7 +575,7 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
       expect(base.items.some((i) => i.exerciseDefinitionId === 'skipped')).toBe(false);
       const benchItem = base.items.find((i) => i.exerciseDefinitionId === 'bench')!;
       const rowItem = base.items.find((i) => i.exerciseDefinitionId === 'row')!;
-      expect(benchItem.latestPerformanceLabel).toBe('105kg × 5');
+      expect(benchItem.latestPerformanceLabel).toBe('105 × 5');
       expect(benchItem.lastCompletedDate).toBe('2026-10-10');
       expect(benchItem.lastCompletedDisplayDate).toBe('Oct 10');
       expect(benchItem.sessions90dCount).toBe(4);
@@ -596,7 +592,7 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
       // Muscle filter uses Chest -> includes bench only
       const chestOnly = selectHistoryExerciseListModel({
         index,
-        workoutMap,
+        routineMap,
         filters: { search: '', muscle: 'Chest', workoutType: 'all', frequency: 'all', sort: 'recent' },
         todayStr: today,
       });
@@ -605,7 +601,7 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
       // Workout type uses historical completed sessions ONLY ('upper' includes bench + pullup; 'pull' includes row only)
       const upperOnly = selectHistoryExerciseListModel({
         index,
-        workoutMap,
+        routineMap,
         filters: { search: '', muscle: 'all', workoutType: 'upper', frequency: 'all', sort: 'az' },
         todayStr: today,
       });
@@ -614,7 +610,7 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
       // Combined AND filtering: 4plus + Chest
       const freq4Plus = selectHistoryExerciseListModel({
         index,
-        workoutMap,
+        routineMap,
         filters: { search: '', muscle: 'Chest', workoutType: 'all', frequency: '4plus', sort: 'frequent' },
         todayStr: today,
       });
@@ -623,7 +619,7 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
       // 0 frequency over 90d -> row only
       const freqZero = selectHistoryExerciseListModel({
         index,
-        workoutMap,
+        routineMap,
         filters: { search: '', muscle: 'all', workoutType: 'all', frequency: '0', sort: 'recent' },
         todayStr: today,
       });
@@ -636,50 +632,50 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
       // Bravo: newest (2026-10-14), fewest completed sessions (3)
       // Charlie: middle recency (2026-10-05), middle sessions (8)
       const sortDefs = new Map<string, ExerciseDefinition>([
-        ['ex-alpha', makeExercise({ id: 'ex-alpha', name: 'Alpha Lift', target: 'Chest' })],
-        ['ex-bravo', makeExercise({ id: 'ex-bravo', name: 'Bravo Lift', target: 'Back' })],
-        ['ex-charlie', makeExercise({ id: 'ex-charlie', name: 'Charlie Lift', target: 'Legs' })],
+        ['ex-alpha', makeExercise({ id: 'ex-alpha', name: 'Alpha Lift', target: 'Chest', primaryMuscles: ['chest'] })],
+        ['ex-bravo', makeExercise({ id: 'ex-bravo', name: 'Bravo Lift', target: 'Back', primaryMuscles: ['upper_back'] })],
+        ['ex-charlie', makeExercise({ id: 'ex-charlie', name: 'Charlie Lift', target: 'Legs', primaryMuscles: ['quads'] })],
       ]);
       const sortLogs: Record<string, SessionLog> = {};
 
       for (let i = 0; i < 20; i++) {
         const day = String((i % 20) + 1).padStart(2, '0');
-        sortLogs[`alpha-${i}`] = {
+        sortLogs[`alpha-${i}`] = makeTestSessionLog({
           id: `alpha-${i}`,
-          workoutId: 'w-push',
+          routineId: 'w-push',
           date: i === 19 ? '2026-09-01' : `2026-07-${day}`,
           complete: true,
           durationMinutes: 30,
           sets: { 'ex-alpha': [{ id: `sa-${i}`, weight: '60', reps: '8', done: true }] },
-        };
+        });
       }
       for (let i = 0; i < 3; i++) {
-        sortLogs[`bravo-${i}`] = {
+        sortLogs[`bravo-${i}`] = makeTestSessionLog({
           id: `bravo-${i}`,
-          workoutId: 'w-pull',
+          routineId: 'w-pull',
           date: i === 2 ? '2026-10-14' : `2026-10-0${i + 1}`,
           complete: true,
           durationMinutes: 30,
           sets: { 'ex-bravo': [{ id: `sb-${i}`, weight: '70', reps: '8', done: true }] },
-        };
+        });
       }
       for (let i = 0; i < 8; i++) {
         const day = String(i + 1).padStart(2, '0');
-        sortLogs[`charlie-${i}`] = {
+        sortLogs[`charlie-${i}`] = makeTestSessionLog({
           id: `charlie-${i}`,
-          workoutId: 'w-upper',
+          routineId: 'w-upper',
           date: i === 7 ? '2026-10-05' : `2026-09-${day}`,
           complete: true,
           durationMinutes: 30,
           sets: { 'ex-charlie': [{ id: `sc-${i}`, weight: '80', reps: '8', done: true }] },
-        };
+        });
       }
 
       const sortIndex = buildFitnessIndex(sortLogs, sortDefs, today);
 
       const recentSorted = selectHistoryExerciseListModel({
         index: sortIndex,
-        workoutMap,
+        routineMap,
         filters: { search: '', muscle: 'all', workoutType: 'all', frequency: 'all', sort: 'recent' },
         todayStr: today,
       });
@@ -691,7 +687,7 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
 
       const frequentSorted = selectHistoryExerciseListModel({
         index: sortIndex,
-        workoutMap,
+        routineMap,
         filters: { search: '', muscle: 'all', workoutType: 'all', frequency: 'all', sort: 'frequent' },
         todayStr: today,
       });
@@ -703,7 +699,7 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
 
       const azSorted = selectHistoryExerciseListModel({
         index: sortIndex,
-        workoutMap,
+        routineMap,
         filters: { search: '', muscle: 'all', workoutType: 'all', frequency: 'all', sort: 'az' },
         todayStr: today,
       });
@@ -715,77 +711,77 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
 
       // Tie-breakers + 90-day boundary ('2026-07-18' inside vs '2026-07-17' outside relative to '2026-10-15')
       const tieDefs = new Map<string, ExerciseDefinition>([
-        ['id-b', makeExercise({ id: 'id-b', name: 'squat 10', target: 'Legs' })],
-        ['id-a', makeExercise({ id: 'id-a', name: 'Squat 2', target: 'Legs' })],
-        ['id-c-2', makeExercise({ id: 'id-c-2', name: 'Bench Same', target: 'Chest' })],
-        ['id-c-1', makeExercise({ id: 'id-c-1', name: 'Bench Same', target: 'Chest' })],
+        ['id-b', makeExercise({ id: 'id-b', name: 'squat 10', target: 'Legs', primaryMuscles: ['quads'] })],
+        ['id-a', makeExercise({ id: 'id-a', name: 'Squat 2', target: 'Legs', primaryMuscles: ['quads'] })],
+        ['id-c-2', makeExercise({ id: 'id-c-2', name: 'Bench Same', target: 'Chest', primaryMuscles: ['chest'] })],
+        ['id-c-1', makeExercise({ id: 'id-c-1', name: 'Bench Same', target: 'Chest', primaryMuscles: ['chest'] })],
       ]);
       const tieLogs: Record<string, SessionLog> = {
         // Squat 2: trained on 2026-07-18 (inside 90d window) and 2026-10-10 (1 session on Oct 10)
-        't-1': {
+        't-1': makeTestSessionLog({
           id: 't-1',
-          workoutId: 'w-push',
+          routineId: 'w-push',
           date: '2026-07-18',
           complete: true,
           durationMinutes: 20,
           sets: { 'id-a': [{ id: 't1s', weight: '100', reps: '5', done: true }] },
-        },
-        't-2': {
+        }),
+        't-2': makeTestSessionLog({
           id: 't-2',
-          workoutId: 'w-push',
+          routineId: 'w-push',
           date: '2026-10-10',
           complete: true,
           durationMinutes: 20,
           sets: { 'id-a': [{ id: 't2s', weight: '100', reps: '5', done: true }] },
-        },
+        }),
         // squat 10: higher frequency (3 sessions: 2026-07-17 outside 90d + 2 same-day sessions on 2026-10-10)
-        't-3': {
+        't-3': makeTestSessionLog({
           id: 't-3',
-          workoutId: 'w-push',
+          routineId: 'w-push',
           date: '2026-07-17',
           complete: true,
           durationMinutes: 20,
           sets: { 'id-b': [{ id: 't3s', weight: '100', reps: '5', done: true }] },
-        },
-        't-4': {
+        }),
+        't-4': makeTestSessionLog({
           id: 't-4',
-          workoutId: 'w-push',
+          routineId: 'w-push',
           date: '2026-10-10',
           complete: true,
           durationMinutes: 20,
           sets: { 'id-b': [{ id: 't4s', weight: '100', reps: '5', done: true }] },
-        },
-        't-5': {
+        }),
+        't-5': makeTestSessionLog({
           id: 't-5',
-          workoutId: 'w-push',
+          routineId: 'w-push',
           date: '2026-10-10',
           complete: true,
           durationMinutes: 20,
           sets: { 'id-b': [{ id: 't5s', weight: '100', reps: '5', done: true }] },
-        },
+        }),
         // Identical-name pair with equal date/count to verify exerciseDefinitionId tie-breaker & equal-count recency tie-breaker
-        't-6': {
+        't-6': makeTestSessionLog({
           id: 't-6',
-          workoutId: 'w-push',
+          routineId: 'w-push',
           date: '2026-09-10',
           complete: true,
           durationMinutes: 20,
           sets: { 'id-c-2': [{ id: 't6s', weight: '80', reps: '5', done: true }] },
-        },
-        't-7': {
+        }),
+        't-7': makeTestSessionLog({
           id: 't-7',
-          workoutId: 'w-push',
+          routineId: 'w-push',
           date: '2026-09-10',
           complete: true,
           durationMinutes: 20,
           sets: { 'id-c-1': [{ id: 't7s', weight: '80', reps: '5', done: true }] },
-        },
+        }),
       };
       const tieIndex = buildFitnessIndex(tieLogs, tieDefs, today);
 
       const recentTie = selectHistoryExerciseListModel({
         index: tieIndex,
-        workoutMap,
+        routineMap,
         filters: { search: '', muscle: 'all', workoutType: 'all', frequency: 'all', sort: 'recent' },
         todayStr: today,
       });
@@ -804,7 +800,7 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
 
       const azTie = selectHistoryExerciseListModel({
         index: tieIndex,
-        workoutMap,
+        routineMap,
         filters: { search: '', muscle: 'all', workoutType: 'all', frequency: 'all', sort: 'az' },
         todayStr: today,
       });
@@ -822,7 +818,7 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
         exerciseDefinitionId: 'bench',
         range: '30d',
         requestedMetric: 'maxWeight',
-        workoutMap,
+        routineMap,
         prEvents,
         todayStr: today,
       });
@@ -851,7 +847,7 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
         index,
         exerciseDefinitionId: 'pullup',
         range: 'all',
-        workoutMap,
+        routineMap,
         prEvents,
         todayStr: today,
       });
@@ -865,22 +861,22 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
 
       // Weighted lift with one rep-only completed set should skip invalid 0-kg e1rm chart point
       const weightedZeroLogs: Record<string, SessionLog> = {
-        'wz-1': {
+        'wz-1': makeTestSessionLog({
           id: 'wz-1',
-          workoutId: 'w-push',
+          routineId: 'w-push',
           date: '2026-10-11',
           complete: true,
           durationMinutes: 20,
           sets: { bench: [{ id: 's1', weight: '0', reps: '12', done: true }] },
-        },
-        'wz-2': {
+        }),
+        'wz-2': makeTestSessionLog({
           id: 'wz-2',
-          workoutId: 'w-push',
+          routineId: 'w-push',
           date: '2026-10-12',
           complete: true,
           durationMinutes: 20,
           sets: { bench: [{ id: 's2', weight: '100', reps: '5', done: true }] },
-        },
+        }),
       };
       const wzIndex = buildFitnessIndex(weightedZeroLogs, defsMap, today);
       const wzDetail = selectExerciseDetailModel({
@@ -888,7 +884,7 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
         exerciseDefinitionId: 'bench',
         range: 'all',
         requestedMetric: 'e1rm',
-        workoutMap,
+        routineMap,
         prEvents: [],
         todayStr: today,
       });
@@ -898,22 +894,22 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
 
     it('deduplicates overlapping exact and legacy PRs and excludes future PRs/loads cleanly', () => {
       const benchOnlyLogs: Record<string, SessionLog> = {
-        'd-1': {
+        'd-1': makeTestSessionLog({
           id: 'd-1',
-          workoutId: 'w-push',
+          routineId: 'w-push',
           date: '2026-10-08',
           complete: true,
           durationMinutes: 40,
           sets: { bench: [{ id: 's1', weight: '100', reps: '5', done: true }] },
-        },
-        'd-future': {
+        }),
+        'd-future': makeTestSessionLog({
           id: 'd-future',
-          workoutId: 'w-push',
+          routineId: 'w-push',
           date: '2026-10-25',
           complete: true,
           durationMinutes: 40,
           sets: { bench: [{ id: 's2', weight: '180', reps: '5', done: true }] },
-        },
+        }),
       };
       // Build index with future reference date so entry contains d-future, then query with earlier cutoff today='2026-10-15'
       const fullIndex = buildFitnessIndex(benchOnlyLogs, defsMap, '2026-10-30');
@@ -974,7 +970,7 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
         index: fullIndex,
         exerciseDefinitionId: 'bench',
         range: 'all',
-        workoutMap,
+        routineMap,
         prEvents: overlappingPRs,
         todayStr: '2026-10-15',
       });
@@ -985,17 +981,32 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
     });
 
     it('gates weighted-bodyweight added load strictly on non-future completed sets and ignores assisted counterweights & invalid values', () => {
-      const wpDef = makeExercise({ id: 'wp', name: 'Weighted Pull-Up', target: 'Lats' });
-      const assistedDef = makeExercise({ id: 'ap', name: 'Assisted Pull-Up Machine', target: 'Lats', equipment: 'Machine' });
+      const wpDef = makeExercise({
+        id: 'wp',
+        name: 'Weighted Pull-Up',
+        target: 'Lats',
+        primaryMuscles: ['lats'],
+        equipment: ['bodyweight'],
+        loadMode: 'added_load',
+      });
+      const assistedDef = makeExercise({
+        id: 'ap',
+        name: 'Assisted Pull-Up Machine',
+        target: 'Lats',
+        primaryMuscles: ['lats'],
+        equipment: ['machine'],
+        loadMode: 'assistance',
+      });
       const deletedLogExerciseId = 'deleted-custom-ex';
       const customDefs = new Map<string, ExerciseDefinition>([
         [wpDef.id, wpDef],
         [assistedDef.id, assistedDef],
       ]);
       const customLogs: Record<string, SessionLog> = {
-        'wp-bw-only': {
+        'wp-bw-only': makeTestSessionLog({
           id: 'wp-bw-only',
-          workoutId: 'deleted-routine',
+          routineId: 'deleted-routine',
+          routineSnapshot: { name: 'Archived / Removed Routine', type: 'custom' },
           date: '2026-10-10',
           complete: true,
           durationMinutes: 30,
@@ -1012,17 +1023,18 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
               { id: 's5', weight: '50', reps: '10', done: true },
             ],
           },
-        },
-        'wp-future-added': {
+        }),
+        'wp-future-added': makeTestSessionLog({
           id: 'wp-future-added',
-          workoutId: 'w-pull',
+          routineId: 'w-pull',
+          routineSnapshot: { name: 'Pull A', type: 'pull' },
           date: '2026-10-20',
           complete: true,
           durationMinutes: 30,
           sets: {
             wp: [{ id: 's6', weight: '20', reps: '8', done: true }],
           },
-        },
+        }),
       };
 
       const fullIdx = buildFitnessIndex(customLogs, customDefs, '2026-10-25');
@@ -1031,7 +1043,7 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
         index: fullIdx,
         exerciseDefinitionId: 'wp',
         range: 'all',
-        workoutMap,
+        routineMap,
         prEvents: [],
         todayStr: '2026-10-15',
       });
@@ -1046,7 +1058,7 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
         exerciseDefinitionId: 'wp',
         range: 'all',
         requestedMetric: 'maxAddedLoad',
-        workoutMap,
+        routineMap,
         prEvents: [],
         todayStr: '2026-10-25',
       });
@@ -1059,7 +1071,7 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
         index: fullIdx,
         exerciseDefinitionId: 'ap',
         range: 'all',
-        workoutMap,
+        routineMap,
         prEvents: [],
         todayStr: '2026-10-15',
       });
@@ -1072,7 +1084,7 @@ describe('historySelectors — Pure History & Exercise Progression Logic', () =>
       // Deleted exercise + unresolved workout appears cleanly under 'unresolved' workoutType filter
       const listModel = selectHistoryExerciseListModel({
         index: fullIdx,
-        workoutMap,
+        routineMap,
         filters: { search: '', muscle: 'all', workoutType: 'unresolved', frequency: 'all', sort: 'recent' },
         todayStr: '2026-10-15',
       });

@@ -16,6 +16,7 @@ import { buildFitnessIndex } from '../utils/fitnessDerivedSelectors';
 import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
 import { INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
 import { SessionLog } from '../types/fitness';
+import { makeTestExercise, makeTestSessionLog } from './testFixtures';
 
 describe('Muscle Intelligence & Workload Recovery Analytics', () => {
   const defsMap = createExerciseDefinitionMap(INITIAL_EXERCISE_DEFINITIONS);
@@ -69,11 +70,13 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
 
     it('does NOT silently apply curated profile if target has been customized', () => {
       // Modify target of built-in exercise e1 from "Upper Chest" to "Hamstring Glute"
-      const modifiedDef = {
+      const modifiedDef = makeTestExercise({
         id: 'e1',
         name: 'Incline DB Press (Customized)',
         target: 'Hamstrings / Glutes',
-      };
+        primaryMuscles: [],
+        secondaryMuscles: [],
+      });
       const profile = resolveExerciseMuscleProfile(modifiedDef);
 
       // Must fall back to inference, not curated e1 upper chest involvements!
@@ -85,22 +88,26 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
     });
 
     it('falls back to unclassified if customized target cannot be inferred', () => {
-      const unclassifiedDef = {
+      const unclassifiedDef = makeTestExercise({
         id: 'e1',
         name: 'Incline DB Press (Unknown Target)',
         target: 'Special Gizmo Movement',
-      };
+        primaryMuscles: [],
+        secondaryMuscles: [],
+      });
       const profile = resolveExerciseMuscleProfile(unclassifiedDef);
       expect(profile.source).toBe('unclassified');
       expect(profile.involvements).toHaveLength(0);
     });
 
     it('handles custom user-created exercises via conservative inference', () => {
-      const customDef = {
+      const customDef = makeTestExercise({
         id: 'custom-123',
         name: 'Cable Flyes Variant',
         target: 'Chest Isolation',
-      };
+        primaryMuscles: [],
+        secondaryMuscles: [],
+      });
       const profile = resolveExerciseMuscleProfile(customDef);
       expect(profile.source).toBe('inferred');
       expect(profile.involvements).toEqual([
@@ -132,9 +139,9 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
   describe('4. Attribution Coverage Accounting & Denominator Invariant', () => {
     it('counts each completed set in totalEligibleSets exactly once even for multi-muscle exercises', () => {
       // e37 (Weighted Pull-Up) has 3 dynamic muscle involvements: lats, upper_back, biceps
-      const log: SessionLog = {
+      const log: SessionLog = makeTestSessionLog({
         id: 'log-multi-1',
-        workoutId: 'test-workout',
+        routineId: 'test-workout',
         date: '2026-04-10',
         complete: true,
         durationMinutes: 45,
@@ -145,7 +152,7 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
             { id: 's3', weight: '10', reps: '8', done: true },
           ],
         },
-      };
+      });
 
       const index = buildFitnessIndex([log], defsMap, '2026-04-15');
       const coverage = index.muscleAttributionCoverageByDate['2026-04-10'];
@@ -170,13 +177,13 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
     it('tracks mixed curated, inferred, and unclassified exercises transparently', () => {
       const customDefs = createExerciseDefinitionMap([
         ...INITIAL_EXERCISE_DEFINITIONS,
-        { id: 'custom-inferred', name: 'Leg Extension', target: 'Quads Isolation' },
-        { id: 'custom-unclassified', name: 'Random Machine', target: 'Unlisted' },
+        makeTestExercise({ id: 'custom-inferred', name: 'Leg Extension', target: 'Quads Isolation', primaryMuscles: [], secondaryMuscles: [] }),
+        makeTestExercise({ id: 'custom-unclassified', name: 'Random Machine', target: 'Unlisted', primaryMuscles: [], secondaryMuscles: [] }),
       ]);
 
-      const log: SessionLog = {
+      const log: SessionLog = makeTestSessionLog({
         id: 'log-mixed',
-        workoutId: 'mixed',
+        routineId: 'mixed',
         date: '2026-04-10',
         complete: true,
         durationMinutes: 40,
@@ -185,7 +192,7 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
           'custom-inferred': [{ id: 's2', weight: '40', reps: '12', done: true }], // Inferred (1 set)
           'custom-unclassified': [{ id: 's3', weight: '30', reps: '10', done: true }], // Unclassified (1 set)
         },
-      };
+      });
 
       const index = buildFitnessIndex([log], customDefs, '2026-04-15');
       const cov = index.muscleAttributionCoverageByDate['2026-04-10'];
@@ -213,9 +220,9 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
   describe('5. Stimulus Consolidation & 14-Day Deterministic Residual Decay', () => {
     it('consolidates multiple sessions/exercises on the same date before applying decay', () => {
       // 2 sessions on 2026-04-10: session 1 has 2 sets of e5 (triceps), session 2 has 2 sets of e21 (triceps)
-      const log1: SessionLog = {
+      const log1: SessionLog = makeTestSessionLog({
         id: 'log-day-1',
-        workoutId: 'w1',
+        routineId: 'w1',
         date: '2026-04-10',
         complete: true,
         durationMinutes: 30,
@@ -225,11 +232,11 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
             { id: 's2', weight: '20', reps: '10', done: true },
           ],
         },
-      };
+      });
 
-      const log2: SessionLog = {
+      const log2: SessionLog = makeTestSessionLog({
         id: 'log-day-2',
-        workoutId: 'w2',
+        routineId: 'w2',
         date: '2026-04-10',
         complete: true,
         durationMinutes: 30,
@@ -239,7 +246,7 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
             { id: 's4', weight: '20', reps: '10', done: true },
           ],
         },
-      };
+      });
 
       const index = buildFitnessIndex([log1, log2], defsMap, '2026-04-15');
       expect(index.muscleStimulusByDate['2026-04-10'].triceps).toBe(4.0); // 2 + 2 = 4 WSE
@@ -250,38 +257,38 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
       // Day 0: 2026-04-14 -> 2^0 = 1.0
       // Day 2: 2026-04-12 -> 2^(-2/2) = 0.5
       // Day 4: 2026-04-10 -> 2^(-4/2) = 0.25
-      const logDay0: SessionLog = {
+      const logDay0: SessionLog = makeTestSessionLog({
         id: 'log-d0',
-        workoutId: 'w',
+        routineId: 'w',
         date: '2026-04-14',
         complete: true,
         durationMinutes: 30,
         sets: {
           e5: [{ id: 's1', weight: '20', reps: '10', done: true }], // 1 set triceps = 1.0 WSE
         },
-      };
+      });
 
-      const logDay2: SessionLog = {
+      const logDay2: SessionLog = makeTestSessionLog({
         id: 'log-d2',
-        workoutId: 'w',
+        routineId: 'w',
         date: '2026-04-12',
         complete: true,
         durationMinutes: 30,
         sets: {
           e5: [{ id: 's2', weight: '20', reps: '10', done: true }], // 1 set triceps = 1.0 WSE
         },
-      };
+      });
 
-      const logDay4: SessionLog = {
+      const logDay4: SessionLog = makeTestSessionLog({
         id: 'log-d4',
-        workoutId: 'w',
+        routineId: 'w',
         date: '2026-04-10',
         complete: true,
         durationMinutes: 30,
         sets: {
           e5: [{ id: 's3', weight: '20', reps: '10', done: true }], // 1 set triceps = 1.0 WSE
         },
-      };
+      });
 
       const index = buildFitnessIndex([logDay0, logDay2, logDay4], defsMap, '2026-04-14');
       const recovery = selectMuscleRecovery(index, '2026-04-14');
@@ -295,16 +302,16 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
 
     it('excludes sessions older than 13 days from 14-day recovery window while preserving lifetime date', () => {
       // 20 days ago: 2026-03-25
-      const oldLog: SessionLog = {
+      const oldLog: SessionLog = makeTestSessionLog({
         id: 'log-old',
-        workoutId: 'w',
+        routineId: 'w',
         date: '2026-03-25',
         complete: true,
         durationMinutes: 30,
         sets: {
           e31: [{ id: 's1', weight: '50', reps: '15', done: true }], // calves
         },
-      };
+      });
 
       const index = buildFitnessIndex([oldLog], defsMap, '2026-04-14');
       const recovery = selectMuscleRecovery(index, '2026-04-14');
@@ -321,16 +328,16 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
   describe('6. 15-Group View All & Zero-Exposure Differentiation', () => {
     it('includes all 15 anatomical groups in allGroups with 0 WSE for unaddressed groups', () => {
       // Only Chest was trained
-      const chestLog: SessionLog = {
+      const chestLog: SessionLog = makeTestSessionLog({
         id: 'log-chest-only',
-        workoutId: 'w',
+        routineId: 'w',
         date: '2026-04-10',
         complete: true,
         durationMinutes: 30,
         sets: {
           e12: [{ id: 's1', weight: '30', reps: '10', done: true }], // Pec Deck: chest + front_delts
         },
-      };
+      });
 
       const index = buildFitnessIndex([chestLog], defsMap, '2026-04-14');
       const balance = selectMuscleBalanceForRange(index, '2026-04-01', '2026-04-14');
@@ -346,9 +353,9 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
   describe('7. Canonical Invariant Parity Verification', () => {
     it('preserves existing volumeByMuscle, setsByMuscle, frequencyByMuscle, PRs, and streaks identically', () => {
       const logs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'log-1',
-          workoutId: 'push-a',
+          routineId: 'push-a',
           date: '2026-04-10',
           complete: true,
           durationMinutes: 45,
@@ -358,10 +365,10 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
               { id: 's2', weight: '26', reps: '8', done: true },
             ],
           },
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'log-2',
-          workoutId: 'pull-a',
+          routineId: 'pull-a',
           date: '2026-04-11',
           complete: true,
           durationMinutes: 40,
@@ -370,7 +377,7 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
               { id: 's3', weight: '60', reps: '10', done: true },
             ],
           },
-        },
+        }),
       ];
 
       const index = buildFitnessIndex(logs, defsMap, '2026-04-12');
@@ -685,9 +692,9 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
       expect(profile.involvements.map(i => i.muscle)).toEqual(['forearms']);
       expect(profile.involvements.some(i => i.muscle === 'biceps')).toBe(false);
 
-      const log: SessionLog = {
+      const log: SessionLog = makeTestSessionLog({
         id: 'log-e33',
-        workoutId: 'w',
+        routineId: 'w',
         date: '2026-04-10',
         complete: true,
         durationMinutes: 20,
@@ -697,7 +704,7 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
             { id: 's2', weight: '30', reps: '15', done: true },
           ],
         },
-      };
+      });
 
       const index = buildFitnessIndex([log], defsMap, '2026-04-14');
       const balance = selectMuscleBalanceForRange(index, '2026-04-01', '2026-04-14');
@@ -744,11 +751,13 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
     });
 
     it('safely falls back to inference when exercise target was modified', () => {
-      const modifiedDef = {
+      const modifiedDef = makeTestExercise({
         id: 'e1',
         name: 'Incline DB Press',
         target: 'Biceps Isolation', // modified from 'Upper Chest'
-      };
+        primaryMuscles: [],
+        secondaryMuscles: [],
+      });
       const resolved = resolveExerciseMuscleProfile(modifiedDef);
       expect(resolved.source).toBe('inferred');
       expect(resolved.involvements.map(i => i.muscle)).toContain('biceps');
@@ -757,9 +766,9 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
 
   describe('11. Top 6 Groups vs Full 15 Groups Separation Contract', () => {
     it('returns top 6 ranked in groups and full 15 in allGroups', () => {
-      const log: SessionLog = {
+      const log: SessionLog = makeTestSessionLog({
         id: 'log-full',
-        workoutId: 'w',
+        routineId: 'w',
         date: '2026-04-10',
         complete: true,
         durationMinutes: 45,
@@ -769,7 +778,7 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
           e14: [{ id: 's3', weight: '30', reps: '10', done: true }],
           e15: [{ id: 's4', weight: '80', reps: '10', done: true }],
         },
-      };
+      });
 
       const index = buildFitnessIndex([log], defsMap, '2026-04-14');
       const balance = selectMuscleBalanceForRange(index, '2026-04-01', '2026-04-14');
@@ -790,9 +799,9 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
       // 7D current: 2026-04-22..2026-04-28, prior: 2026-04-15..2026-04-21
       // 14D current: 2026-04-15..2026-04-28, prior: 2026-04-01..2026-04-14
       const logs: SessionLog[] = [
-        {
+        makeTestSessionLog({
           id: 'l-cur-7d',
-          workoutId: 'w',
+          routineId: 'w',
           date: '2026-04-26',
           complete: true,
           durationMinutes: 40,
@@ -803,10 +812,10 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
               { id: 's3', weight: '20', reps: '12', done: true },
             ],
           },
-        },
-        {
+        }),
+        makeTestSessionLog({
           id: 'l-prior-7d',
-          workoutId: 'w',
+          routineId: 'w',
           date: '2026-04-18',
           complete: true,
           durationMinutes: 40,
@@ -816,7 +825,7 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
               { id: 's5', weight: '20', reps: '12', done: true },
             ],
           },
-        },
+        }),
       ];
 
       const index = buildFitnessIndex(logs, defsMap, '2026-04-28');

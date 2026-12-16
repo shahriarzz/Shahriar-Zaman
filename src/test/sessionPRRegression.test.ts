@@ -1,48 +1,57 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
-import { Workout, ExerciseDefinition, SetLog, SessionLog } from '../types/fitness';
+import { Routine, ExerciseDefinition, SetLog, SessionLog } from '../types/fitness';
 import { calculateSessionPRs, SessionPR } from '../components/SessionView';
 import { WeightPRRecord, E1RMPRRecord, buildFitnessIndex } from '../utils/fitnessDerivedSelectors';
 import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
 import { sanitizeSessionLog } from '../utils/fitnessCalculations';
+import {
+  makeTestExercise,
+  makeTestRoutine,
+  makeTestRoutineExercise,
+  makeTestSessionLog,
+} from './testFixtures';
 
 describe('Session Summary PR Pre-Persistence Detection Regression Suite', () => {
   const mockDefs: ExerciseDefinition[] = [
-    { id: 'def_bench', name: 'Barbell Bench Press', target: 'Chest', equipment: 'Barbell' },
-    { id: 'def_incline', name: 'Incline Dumbbell Press', target: 'Upper Chest', equipment: 'Dumbbells' },
-    { id: 'def_squat', name: 'Barbell Back Squat', target: 'Quads', equipment: 'Barbell' }
+    makeTestExercise({ id: 'def_bench', name: 'Barbell Bench Press', target: 'Chest', primaryMuscles: ['chest'], equipment: ['barbell'] }),
+    makeTestExercise({ id: 'def_incline', name: 'Incline Dumbbell Press', target: 'Upper Chest', primaryMuscles: ['chest'], equipment: ['dumbbell'] }),
+    makeTestExercise({ id: 'def_squat', name: 'Barbell Back Squat', target: 'Quads', primaryMuscles: ['quads'], equipment: ['barbell'] }),
   ];
 
   const defsMap = createExerciseDefinitionMap(mockDefs);
 
-  const mockWorkout: Workout = {
+  const mockRoutine: Routine = makeTestRoutine({
     id: 'w_push',
     name: 'Push Routine',
     badge: 'PUSH',
     type: 'push',
-    isCore: true,
-    cycleDay: 1,
-    exercises: [
-      { exerciseDefinitionId: 'def_bench', sets: 3, reps: '8-10' },
-      { exerciseDefinitionId: 'def_incline', sets: 3, reps: '10-12' }
-    ]
-  };
+    exerciseAssignments: [
+      makeTestRoutineExercise({ id: 'a_bench', exerciseDefinitionId: 'def_bench', order: 0, prescribedSets: 3, prescribedReps: '8-10' }),
+      makeTestRoutineExercise({ id: 'a_incline', exerciseDefinitionId: 'def_incline', order: 1, prescribedSets: 3, prescribedReps: '10-12' }),
+    ],
+  });
+
+  const makeSingleBenchRoutine = (prescribedSets = 1, prescribedReps = '10'): Routine =>
+    makeTestRoutine({
+      id: 'w_single',
+      name: 'Single Routine',
+      badge: 'PUSH',
+      type: 'push',
+      exerciseAssignments: [
+        makeTestRoutineExercise({ id: 'a_bench', exerciseDefinitionId: 'def_bench', order: 0, prescribedSets, prescribedReps }),
+      ],
+    });
 
   it('1. New exercise + completed set -> Session Summary shows "1 PR" (baseline established)', () => {
     const sessionSets: Record<string, SetLog[]> = {
-      def_bench: [
+      a_bench: [
         { id: 's1', weight: '80', reps: '10', done: true }
       ]
     };
 
     const prs = calculateSessionPRs({
-      workout: {
-        id: 'w_single',
-        name: 'Single Routine',
-        badge: 'PUSH',
-        type: 'push',
-        exercises: [{ exerciseDefinitionId: 'def_bench', sets: 1, reps: '10' }]
-      },
+      routine: makeSingleBenchRoutine(1, '10'),
       sessionSets,
       exerciseDefinitions: mockDefs,
       getWeightPRForExercise: () => null,
@@ -71,22 +80,16 @@ describe('Session Summary PR Pre-Persistence Detection Regression Suite', () => 
     };
 
     const sessionSets: Record<string, SetLog[]> = {
-      def_bench: [
+      a_bench: [
         { id: 's1', weight: '105', reps: '5', done: true }
       ]
     };
 
     const prs = calculateSessionPRs({
-      workout: {
-        id: 'w_single',
-        name: 'Single Routine',
-        badge: 'PUSH',
-        type: 'push',
-        exercises: [{ exerciseDefinitionId: 'def_bench', sets: 1, reps: '5' }]
-      },
+      routine: makeSingleBenchRoutine(1, '5'),
       sessionSets,
       exerciseDefinitions: mockDefs,
-      getWeightPRForExercise: (id) => id === 'def_bench' ? prevWeightPR : null,
+      getWeightPRForExercise: (id) => (id === 'def_bench' ? prevWeightPR : null),
       getE1RMPRForExercise: () => ({
         exerciseDefinitionId: 'def_bench',
         exerciseName: 'Barbell Bench Press',
@@ -121,22 +124,16 @@ describe('Session Summary PR Pre-Persistence Detection Regression Suite', () => 
     };
 
     const sessionSets: Record<string, SetLog[]> = {
-      def_bench: [
+      a_bench: [
         { id: 's1', weight: '100', reps: '9', done: true }
       ]
     };
 
     const prs = calculateSessionPRs({
-      workout: {
-        id: 'w_single',
-        name: 'Single Routine',
-        badge: 'PUSH',
-        type: 'push',
-        exercises: [{ exerciseDefinitionId: 'def_bench', sets: 1, reps: '8' }]
-      },
+      routine: makeSingleBenchRoutine(1, '8'),
       sessionSets,
       exerciseDefinitions: mockDefs,
-      getWeightPRForExercise: (id) => id === 'def_bench' ? prevWeightPR : null,
+      getWeightPRForExercise: (id) => (id === 'def_bench' ? prevWeightPR : null),
       getE1RMPRForExercise: () => ({
         exerciseDefinitionId: 'def_bench',
         exerciseName: 'Barbell Bench Press',
@@ -170,22 +167,16 @@ describe('Session Summary PR Pre-Persistence Detection Regression Suite', () => 
     };
 
     const sessionSets: Record<string, SetLog[]> = {
-      def_bench: [
+      a_bench: [
         { id: 's1', weight: '90', reps: '8', done: true }
       ]
     };
 
     const prs = calculateSessionPRs({
-      workout: {
-        id: 'w_single',
-        name: 'Single Routine',
-        badge: 'PUSH',
-        type: 'push',
-        exercises: [{ exerciseDefinitionId: 'def_bench', sets: 1, reps: '8' }]
-      },
+      routine: makeSingleBenchRoutine(1, '8'),
       sessionSets,
       exerciseDefinitions: mockDefs,
-      getWeightPRForExercise: (id) => id === 'def_bench' ? prevWeightPR : null,
+      getWeightPRForExercise: (id) => (id === 'def_bench' ? prevWeightPR : null),
       getE1RMPRForExercise: () => ({
         exerciseDefinitionId: 'def_bench',
         exerciseName: 'Barbell Bench Press',
@@ -212,22 +203,16 @@ describe('Session Summary PR Pre-Persistence Detection Regression Suite', () => 
     };
 
     const sessionSets: Record<string, SetLog[]> = {
-      def_bench: [
+      a_bench: [
         { id: 's1', weight: '100', reps: '8', done: true }
       ]
     };
 
     const prs = calculateSessionPRs({
-      workout: {
-        id: 'w_single',
-        name: 'Single Routine',
-        badge: 'PUSH',
-        type: 'push',
-        exercises: [{ exerciseDefinitionId: 'def_bench', sets: 1, reps: '8' }]
-      },
+      routine: makeSingleBenchRoutine(1, '8'),
       sessionSets,
       exerciseDefinitions: mockDefs,
-      getWeightPRForExercise: (id) => id === 'def_bench' ? prevWeightPR : null,
+      getWeightPRForExercise: (id) => (id === 'def_bench' ? prevWeightPR : null),
       getE1RMPRForExercise: () => ({
         exerciseDefinitionId: 'def_bench',
         exerciseName: 'Barbell Bench Press',
@@ -255,22 +240,16 @@ describe('Session Summary PR Pre-Persistence Detection Regression Suite', () => 
 
     // 110kg x 8 is both higher weight (110 > 100) and higher e1RM (110*1.267 = 139.3 > 100*1.167 = 116.7)
     const sessionSets: Record<string, SetLog[]> = {
-      def_bench: [
+      a_bench: [
         { id: 's1', weight: '110', reps: '8', done: true }
       ]
     };
 
     const prs = calculateSessionPRs({
-      workout: {
-        id: 'w_single',
-        name: 'Single Routine',
-        badge: 'PUSH',
-        type: 'push',
-        exercises: [{ exerciseDefinitionId: 'def_bench', sets: 1, reps: '8' }]
-      },
+      routine: makeSingleBenchRoutine(1, '8'),
       sessionSets,
       exerciseDefinitions: mockDefs,
-      getWeightPRForExercise: (id) => id === 'def_bench' ? prevWeightPR : null,
+      getWeightPRForExercise: (id) => (id === 'def_bench' ? prevWeightPR : null),
       getE1RMPRForExercise: () => ({
         exerciseDefinitionId: 'def_bench',
         exerciseName: 'Barbell Bench Press',
@@ -291,16 +270,16 @@ describe('Session Summary PR Pre-Persistence Detection Regression Suite', () => 
   it('7. After addLog() updates the canonical index, the previously detected PR snapshot still remains visible in Session Summary', () => {
     // Initial historical state with a prior PR of 100kg x 8
     const historicalLogs: SessionLog[] = [
-      {
+      makeTestSessionLog({
         id: 'log_prev',
-        workoutId: 'w_push',
+        routineId: 'w_push',
         date: '2026-01-01',
         durationMinutes: 45,
         complete: true,
         sets: {
           def_bench: [{ id: 's_hist', weight: '100', reps: '8', done: true }]
         }
-      }
+      })
     ];
 
     // Build pre-session canonical index
@@ -310,12 +289,12 @@ describe('Session Summary PR Pre-Persistence Detection Regression Suite', () => 
 
     // Today's workout achieves 105kg x 8
     const todaySets: Record<string, SetLog[]> = {
-      def_bench: [{ id: 's_today', weight: '105', reps: '8', done: true }]
+      a_bench: [{ id: 's_today', weight: '105', reps: '8', done: true }]
     };
 
     // STEP A: Snapshot PRs BEFORE persistence
     const snapshotPRs: SessionPR[] = calculateSessionPRs({
-      workout: mockWorkout,
+      routine: mockRoutine,
       sessionSets: todaySets,
       exerciseDefinitions: mockDefs,
       getWeightPRForExercise: getPreSessionWeightPR,
@@ -328,11 +307,11 @@ describe('Session Summary PR Pre-Persistence Detection Regression Suite', () => 
     // STEP B: Persist today's workout into logs and rebuild the canonical index
     const todayLog: SessionLog = sanitizeSessionLog({
       id: 'log_today',
-      workoutId: 'w_push',
+      routineId: 'w_push',
       date: '2026-01-02',
       durationMinutes: 45,
       complete: true,
-      sets: todaySets
+      sets: { def_bench: todaySets.a_bench }
     });
     const updatedLogs = [...historicalLogs, todayLog];
     const postSessionIndex = buildFitnessIndex(updatedLogs, defsMap);
@@ -343,7 +322,7 @@ describe('Session Summary PR Pre-Persistence Detection Regression Suite', () => 
     const postSessionWeightPR = (id: string) => postSessionIndex.weightPRsMap.get(id) || null;
     const postSessionE1RMPR = (id: string) => postSessionIndex.e1RMPRsMap.get(id) || null;
     const recalculatedPRs = calculateSessionPRs({
-      workout: mockWorkout,
+      routine: mockRoutine,
       sessionSets: todaySets,
       exerciseDefinitions: mockDefs,
       getWeightPRForExercise: postSessionWeightPR,
@@ -377,16 +356,16 @@ describe('Session Summary PR Pre-Persistence Detection Regression Suite', () => 
     };
 
     const sessionSets: Record<string, SetLog[]> = {
-      def_bench: [
+      a_bench: [
         { id: 's1', weight: '105', reps: '8', done: true }
       ],
-      def_incline: [
+      a_incline: [
         { id: 's2', weight: '32', reps: '10', done: true }
       ]
     };
 
     const prs = calculateSessionPRs({
-      workout: mockWorkout,
+      routine: mockRoutine,
       sessionSets,
       exerciseDefinitions: mockDefs,
       getWeightPRForExercise: (id) => {
@@ -441,13 +420,13 @@ describe('Session Summary PR Pre-Persistence Detection Regression Suite', () => 
     };
 
     const sessionSets: Record<string, SetLog[]> = {
-      def_bench: [
+      a_bench: [
         { id: 's1', weight: '90', reps: '8', done: true }
       ]
     };
 
     const prs = calculateSessionPRs({
-      workout: mockWorkout,
+      routine: mockRoutine,
       sessionSets,
       exerciseDefinitions: mockDefs,
       getWeightPRForExercise: () => prevBenchPR,
@@ -489,19 +468,13 @@ describe('Session Summary PR Pre-Persistence Detection Regression Suite', () => 
 
     // Today: 90kg x 10 reps (e1RM = 90 * (1 + 10/30) = 120kg > 100kg)
     const sessionSets: Record<string, SetLog[]> = {
-      def_bench: [
+      a_bench: [
         { id: 's1', weight: '90', reps: '10', done: true }
       ]
     };
 
     const prs = calculateSessionPRs({
-      workout: {
-        id: 'w_single',
-        name: 'Single Routine',
-        badge: 'PUSH',
-        type: 'push',
-        exercises: [{ exerciseDefinitionId: 'def_bench', sets: 1, reps: '10' }]
-      },
+      routine: makeSingleBenchRoutine(1, '10'),
       sessionSets,
       exerciseDefinitions: mockDefs,
       getWeightPRForExercise: () => prevWeightPR,
@@ -521,20 +494,14 @@ describe('Session Summary PR Pre-Persistence Detection Regression Suite', () => 
 
   it('11. Incomplete sets (done: false) or 0 values are not counted towards PRs', () => {
     const sessionSets: Record<string, SetLog[]> = {
-      def_bench: [
+      a_bench: [
         { id: 's1', weight: '150', reps: '10', done: false },
         { id: 's2', weight: '0', reps: '0', done: true }
       ]
     };
 
     const prs = calculateSessionPRs({
-      workout: {
-        id: 'w_single',
-        name: 'Single Routine',
-        badge: 'PUSH',
-        type: 'push',
-        exercises: [{ exerciseDefinitionId: 'def_bench', sets: 2, reps: '10' }]
-      },
+      routine: makeSingleBenchRoutine(2, '10'),
       sessionSets,
       exerciseDefinitions: mockDefs,
       getWeightPRForExercise: () => null,

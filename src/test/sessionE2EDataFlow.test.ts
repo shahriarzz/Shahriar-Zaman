@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach } from 'vitest';
-import { ExerciseDefinition, Workout, SessionLog } from '../types/fitness';
+import { ACTIVE_SESSION_DRAFT_VERSION, ExerciseDefinition, Routine, SessionLog } from '../types/fitness';
 import {
   calculateSetsVolume,
   calculateE1RM,
@@ -24,27 +24,30 @@ import {
   resolveExercise
 } from '../utils/exerciseResolver';
 import { ActiveSession } from '../hooks/useActiveSession';
+import {
+  makeTestExercise,
+  makeTestRoutine,
+  makeTestRoutineExercise,
+} from './testFixtures';
 
 describe('End-to-End Session Data-Flow Regression Test Suite', () => {
   const sampleDefinitions: ExerciseDefinition[] = [
-    { id: 'def_bench_press', name: 'Barbell Bench Press', target: 'Chest', equipment: 'Barbell' },
-    { id: 'def_incline_db', name: 'Incline Dumbbell Press', target: 'Upper Chest', equipment: 'Dumbbells' },
-    { id: 'def_tricep_pushdown', name: 'Cable Tricep Pushdown', target: 'Triceps', equipment: 'Cable' }
+    makeTestExercise({ id: 'def_bench_press', name: 'Barbell Bench Press', target: 'Chest', primaryMuscles: ['chest'], equipment: ['barbell'] }),
+    makeTestExercise({ id: 'def_incline_db', name: 'Incline Dumbbell Press', target: 'Upper Chest', primaryMuscles: ['chest'], equipment: ['dumbbell'] }),
+    makeTestExercise({ id: 'def_tricep_pushdown', name: 'Cable Tricep Pushdown', target: 'Triceps', primaryMuscles: ['triceps'], equipment: ['cable'] }),
   ];
 
-  const sampleWorkout: Workout = {
+  const sampleRoutine: Routine = makeTestRoutine({
     id: 'w_push_hypertrophy',
     name: 'Push Hypertrophy Day',
     badge: 'PUSH A',
     type: 'push',
-    isCore: true,
-    cycleDay: 1,
-    exercises: [
-      { exerciseDefinitionId: 'def_bench_press', sets: 3, reps: '8-10', rest: '90s', note: 'Pause on chest' },
-      { exerciseDefinitionId: 'def_incline_db', sets: 3, reps: '10-12', rest: '60s' },
-      { exerciseDefinitionId: 'def_tricep_pushdown', sets: 3, reps: '12-15', rest: '60s' }
-    ]
-  };
+    exerciseAssignments: [
+      makeTestRoutineExercise({ id: 'assign_bench', exerciseDefinitionId: 'def_bench_press', order: 0, prescribedSets: 3, prescribedReps: '8-10', restSeconds: 90, note: 'Pause on chest' }),
+      makeTestRoutineExercise({ id: 'assign_incline', exerciseDefinitionId: 'def_incline_db', order: 1, prescribedSets: 3, prescribedReps: '10-12', restSeconds: 60 }),
+      makeTestRoutineExercise({ id: 'assign_tricep', exerciseDefinitionId: 'def_tricep_pushdown', order: 2, prescribedSets: 3, prescribedReps: '12-15', restSeconds: 60 }),
+    ],
+  });
 
   const defsMap = createExerciseDefinitionMap(sampleDefinitions);
 
@@ -54,24 +57,34 @@ describe('End-to-End Session Data-Flow Regression Test Suite', () => {
 
   it('executes a complete end-to-end workout lifecycle: start -> expand -> log -> edit -> delete -> finish -> reload -> verify consistency across Dashboard, History, Analytics', () => {
     const sessionDate = dk();
-    const sessionId = `log_${sessionDate}_${sampleWorkout.id}`;
+    const sessionId = `log_${sessionDate}_${sampleRoutine.id}`;
 
     // 1. STARTS A PROGRAMMED WORKOUT (initialize ActiveSession)
     const initialActiveSession: ActiveSession = {
-      workoutId: sampleWorkout.id,
+      draftSchemaVersion: ACTIVE_SESSION_DRAFT_VERSION,
+      routineId: sampleRoutine.id,
+      routineSnapshot: {
+        name: sampleRoutine.name,
+        type: sampleRoutine.type,
+      },
+      exerciseSnapshots: {
+        assign_bench: { routineExerciseId: 'assign_bench', exerciseDefinitionId: 'def_bench_press', name: 'Barbell Bench Press', primaryMuscles: ['chest'], secondaryMuscles: [], equipment: ['barbell'], loadMode: 'external', trackingMode: 'weight_reps' },
+        assign_incline: { routineExerciseId: 'assign_incline', exerciseDefinitionId: 'def_incline_db', name: 'Incline Dumbbell Press', primaryMuscles: ['chest'], secondaryMuscles: [], equipment: ['dumbbell'], loadMode: 'external', trackingMode: 'weight_reps' },
+        assign_tricep: { routineExerciseId: 'assign_tricep', exerciseDefinitionId: 'def_tricep_pushdown', name: 'Cable Tricep Pushdown', primaryMuscles: ['triceps'], secondaryMuscles: [], equipment: ['cable'], loadMode: 'external', trackingMode: 'weight_reps' },
+      },
       startTime: Date.now() - 45 * 60 * 1000, // 45 minutes ago
       sessionSets: {
-        def_bench_press: [
+        assign_bench: [
           { id: 'set_bench_1', weight: '', reps: '', done: false },
           { id: 'set_bench_2', weight: '', reps: '', done: false },
           { id: 'set_bench_3', weight: '', reps: '', done: false }
         ],
-        def_incline_db: [
+        assign_incline: [
           { id: 'set_inc_1', weight: '', reps: '', done: false },
           { id: 'set_inc_2', weight: '', reps: '', done: false },
           { id: 'set_inc_3', weight: '', reps: '', done: false }
         ],
-        def_tricep_pushdown: [
+        assign_tricep: [
           { id: 'set_tri_1', weight: '', reps: '', done: false },
           { id: 'set_tri_2', weight: '', reps: '', done: false },
           { id: 'set_tri_3', weight: '', reps: '', done: false }
@@ -85,35 +98,45 @@ describe('End-to-End Session Data-Flow Regression Test Suite', () => {
     // 3. LOGS MULTIPLE SETS
     const activeSets = { ...initialActiveSession.sessionSets };
     // Log Set 1 for Bench Press: 100kg x 8 reps (done: true)
-    activeSets.def_bench_press[0] = { id: 'set_bench_1', weight: '100', reps: '8', done: true };
+    activeSets.assign_bench[0] = { id: 'set_bench_1', weight: '100', reps: '8', done: true };
     // Log Set 2 for Bench Press: 100kg x 8 reps (done: true)
-    activeSets.def_bench_press[1] = { id: 'set_bench_2', weight: '100', reps: '8', done: true };
+    activeSets.assign_bench[1] = { id: 'set_bench_2', weight: '100', reps: '8', done: true };
     // Log Set 3 for Bench Press: 105kg x 6 reps (done: true)
-    activeSets.def_bench_press[2] = { id: 'set_bench_3', weight: '105', reps: '6', done: true };
+    activeSets.assign_bench[2] = { id: 'set_bench_3', weight: '105', reps: '6', done: true };
     // Add extra Set 4 for Bench Press: 110kg x 4 reps (done: true)
-    activeSets.def_bench_press.push({ id: 'set_bench_4', weight: '110', reps: '4', done: true });
+    activeSets.assign_bench.push({ id: 'set_bench_4', weight: '110', reps: '4', done: true });
 
     // Also log Incline DB sets
-    activeSets.def_incline_db[0] = { id: 'set_inc_1', weight: '32', reps: '10', done: true };
-    activeSets.def_incline_db[1] = { id: 'set_inc_2', weight: '32', reps: '10', done: true };
+    activeSets.assign_incline[0] = { id: 'set_inc_1', weight: '32', reps: '10', done: true };
+    activeSets.assign_incline[1] = { id: 'set_inc_2', weight: '32', reps: '10', done: true };
 
     // 4. EDITS ONE SET (Change Set 2 of Bench from 100kg x 8 to 102.5kg x 8)
-    activeSets.def_bench_press[1] = { id: 'set_bench_2', weight: '102.5', reps: '8', done: true };
+    activeSets.assign_bench[1] = { id: 'set_bench_2', weight: '102.5', reps: '8', done: true };
 
     // 5. DELETES ONE SET (Delete Set 4 of Bench)
-    activeSets.def_bench_press = activeSets.def_bench_press.filter(s => s.id !== 'set_bench_4');
+    activeSets.assign_bench = activeSets.assign_bench.filter((s) => s.id !== 'set_bench_4');
 
-    expect(activeSets.def_bench_press).toHaveLength(3);
-    expect(activeSets.def_bench_press[1].weight).toBe('102.5');
+    expect(activeSets.assign_bench).toHaveLength(3);
+    expect(activeSets.assign_bench[1].weight).toBe('102.5');
 
-    // 6. FINISHES THE SESSION
+    // 6. FINISHES THE SESSION (persisting canonical exerciseDefinitionId-keyed sets)
     const completedSessionLog: SessionLog = sanitizeSessionLog({
       id: sessionId,
-      workoutId: sampleWorkout.id,
+      routineId: sampleRoutine.id,
       date: sessionDate,
       complete: true,
       durationMinutes: 45,
-      sets: activeSets
+      routineSnapshot: initialActiveSession.routineSnapshot,
+      exerciseSnapshots: {
+        def_bench_press: initialActiveSession.exerciseSnapshots.assign_bench,
+        def_incline_db: initialActiveSession.exerciseSnapshots.assign_incline,
+        def_tricep_pushdown: initialActiveSession.exerciseSnapshots.assign_tricep,
+      },
+      sets: {
+        def_bench_press: activeSets.assign_bench,
+        def_incline_db: activeSets.assign_incline,
+        def_tricep_pushdown: activeSets.assign_tricep,
+      },
     });
 
     // Save completed session to persistent storage and clear active session
@@ -153,7 +176,7 @@ describe('End-to-End Session Data-Flow Regression Test Suite', () => {
     const historySession = historyLogs[0];
     expect(historySession.id).toBe(sessionId);
     expect(historySession.date).toBe(sessionDate);
-    expect(historySession.workoutId).toBe(sampleWorkout.id);
+    expect(historySession.routineId).toBe(sampleRoutine.id);
     expect(calculateSetsVolume(Object.values(historySession.sets).flat())).toBe(expectedSessionVolume);
     expect(getCompletedSets(historySession.sets['def_bench_press'])).toHaveLength(3);
     expect(getCompletedSets(historySession.sets['def_incline_db'])).toHaveLength(2);
@@ -191,8 +214,8 @@ describe('End-to-End Session Data-Flow Regression Test Suite', () => {
     expect(muscleDist.sets.Chest).toBe(5);
 
     const exerciseFreq = selectExerciseFrequency(index);
-    const benchFreq = exerciseFreq.find(e => e.exerciseDefinitionId === 'def_bench_press');
-    const inclineFreq = exerciseFreq.find(e => e.exerciseDefinitionId === 'def_incline_db');
+    const benchFreq = exerciseFreq.find((e) => e.exerciseDefinitionId === 'def_bench_press');
+    const inclineFreq = exerciseFreq.find((e) => e.exerciseDefinitionId === 'def_incline_db');
     expect(benchFreq).toEqual({
       exerciseDefinitionId: 'def_bench_press',
       name: 'Barbell Bench Press',
@@ -212,7 +235,7 @@ describe('End-to-End Session Data-Flow Regression Test Suite', () => {
     // 1. Total Volume
     expect(dashboardStats.totalVolume).toBe(rawSessionVolume);
     expect(index.volumeByDate[sessionDate]).toBe(expectedSessionVolume);
-    expect(index.volumeByWorkout[sampleWorkout.id]).toBe(expectedSessionVolume);
+    expect(index.volumeByRoutine[sampleRoutine.id]).toBe(expectedSessionVolume);
 
     // 2. Sets and Reps
     const benchSets = historySession.sets['def_bench_press'];
@@ -239,11 +262,11 @@ describe('End-to-End Session Data-Flow Regression Test Suite', () => {
     expect(benchE1RMPR?.maxEpley).toBe(calculateE1RM(102.5, 8));
 
     // 6. Weight PR
-    expect(weightPRs.find(pr => pr.exerciseDefinitionId === 'def_bench_press')?.weight).toBe(105);
+    expect(weightPRs.find((pr) => pr.exerciseDefinitionId === 'def_bench_press')?.weight).toBe(105);
 
     // 7. Workout/Session count
     expect(dashboardStats.totalSessions).toBe(1);
     expect(dashboardStats.measuredSessionsCount).toBe(1);
-    expect(index.logsByWorkout[sampleWorkout.id]).toHaveLength(1);
+    expect(index.logsByRoutine[sampleRoutine.id]).toHaveLength(1);
   });
 });

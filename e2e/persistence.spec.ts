@@ -37,6 +37,7 @@ test.describe('Browser Persistence & IndexedDB Recovery (Real Chromium)', () => 
 
     // Create savepoint BEFORE later workout draft / mutation so restoring reverts to 82.4 without post-savepoint changes
     await navigateToTab(page, 'manage');
+    await page.getByTestId('manage-area-preferences_data').click();
     await page.getByRole('button', { name: 'Create Savepoint' }).click();
     await expect(page.getByText('Manual restore savepoint created successfully.')).toBeVisible();
 
@@ -89,6 +90,7 @@ test.describe('Browser Persistence & IndexedDB Recovery (Real Chromium)', () => 
     // 3. Reload after IndexedDB checkpoint creation: checkpoints survive reload in real Chromium IndexedDB and restore via UI
     await page.reload();
     await navigateToTab(page, 'manage');
+    await page.getByTestId('manage-area-preferences_data').click();
     await expect(page.getByText('Manual Vault Savepoint').first()).toBeVisible();
 
     const manualRestoreBtn = page

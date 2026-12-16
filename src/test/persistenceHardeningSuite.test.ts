@@ -34,14 +34,21 @@ import { ConfirmContext } from '../context/ConfirmContext';
 import { SessionView } from '../components/SessionView';
 import { Layout } from '../components/Layout';
 import { AccountSection } from '../components/manage/AccountSection';
-import { Workout, SessionLog, AppState } from '../types/fitness';
-import { INITIAL_WORKOUTS, INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
-import { buildFitnessIndex } from '../utils/fitnessDerivedSelectors';
+import { Routine, TrainingProgram, SessionLog, AppState } from '../types/fitness';
+import { INITIAL_ROUTINES, INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
 import {
   trackDeletedId,
   getDeletedIdsTracker,
   filterTombstonesExcludingSnapshot
 } from '../utils/fitnessSyncHelpers';
+import {
+  createMockFitnessContext,
+  buildDerivedDefaultsForTest,
+  makeTestAppState,
+  makeTestProgram,
+  makeTestRoutine,
+  makeTestSessionLog,
+} from './testFixtures';
 import * as backupDb from '../utils/fitnessBackupDb';
 import * as syncHelpers from '../utils/fitnessSyncHelpers';
 import * as firestoreService from '../services/fitnessFirestore';
@@ -382,15 +389,29 @@ function createTransactionAwareMockIndexedDB(): MockIdbControls {
 }
 
 describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
-  const dummyWorkouts: Workout[] = [{ id: 'w1', name: 'Push', badge: 'PUSH', type: 'push', exercises: [] }];
+  const dummyRoutines: Routine[] = [makeTestRoutine({ id: 'w1', name: 'Push', badge: 'PUSH', type: 'push', exerciseAssignments: [] })];
+  const dummyPrograms: TrainingProgram[] = [
+    makeTestProgram({
+      id: 'p1',
+      name: 'Split',
+      routineIds: ['w1'],
+      schedule: {
+        mode: 'rotation',
+        cycleLength: 1,
+        anchorDate: '2026-01-01',
+        slots: [{ position: 1, kind: 'routine', routineId: 'w1' }],
+      },
+    }),
+  ];
   const dummyLogs: Record<string, SessionLog> = {
-    l1: { id: 'l1', workoutId: 'w1', date: '2026-03-01', complete: true, durationMinutes: 45, sets: {} }
+    l1: makeTestSessionLog({ id: 'l1', routineId: 'w1', date: '2026-03-01', complete: true, durationMinutes: 45, sets: {} })
   };
-  const dummyAppState: AppState = { cycleStart: '2026-01-01' };
+  const dummyAppState: AppState = makeTestAppState({ activeProgramId: 'p1', cycleStart: '2026-01-01' });
 
   const createCheckpoint = (timestamp: number, desc = 'Checkpoint'): AutoBackupEntry => ({
     timestamp: new Date(timestamp).toISOString(),
-    workouts: dummyWorkouts,
+    programs: dummyPrograms,
+    routines: dummyRoutines,
     logs: dummyLogs,
     appState: dummyAppState,
     exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
@@ -529,14 +550,16 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         hookResult = useFitnessBackups({
           user: null,
           exerciseDefsRef: { current: INITIAL_EXERCISE_DEFINITIONS },
-          workoutsRef: { current: dummyWorkouts },
+          programsRef: { current: dummyPrograms },
+          routinesRef: { current: dummyRoutines },
           logsRef: { current: dummyLogs },
           appStateRef: { current: dummyAppState },
           commitFitnessSnapshot: vi.fn((partial) => ({
             success: true,
             snapshot: {
               exerciseDefinitions: partial.exerciseDefinitions ?? [],
-              workouts: partial.workouts ?? dummyWorkouts,
+              programs: partial.programs ?? dummyPrograms,
+              routines: partial.routines ?? dummyRoutines,
               logs: partial.logs ?? dummyLogs,
               appState: partial.appState ?? dummyAppState
             }
@@ -559,7 +582,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
 
       // Request a new backup BEFORE hydration finishes
       const queuedSavePromise = hookResult.pushAutoBackup(
-        dummyWorkouts,
+        dummyPrograms,
+        dummyRoutines,
         dummyLogs,
         dummyAppState,
         'auto-session',
@@ -603,14 +627,16 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         hookResult = useFitnessBackups({
           user: null,
           exerciseDefsRef: { current: INITIAL_EXERCISE_DEFINITIONS },
-          workoutsRef: { current: dummyWorkouts },
+          programsRef: { current: dummyPrograms },
+          routinesRef: { current: dummyRoutines },
           logsRef: { current: dummyLogs },
           appStateRef: { current: dummyAppState },
           commitFitnessSnapshot: vi.fn((partial) => ({
             success: true,
             snapshot: {
               exerciseDefinitions: partial.exerciseDefinitions ?? [],
-              workouts: partial.workouts ?? dummyWorkouts,
+              programs: partial.programs ?? dummyPrograms,
+              routines: partial.routines ?? dummyRoutines,
               logs: partial.logs ?? dummyLogs,
               appState: partial.appState ?? dummyAppState
             }
@@ -655,7 +681,7 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       let createPromise!: Promise<any>;
       let resetDuringCreatePromise!: Promise<any>;
       await act(async () => {
-        createPromise = hookResult.pushAutoBackup(dummyWorkouts, dummyLogs, dummyAppState, 'manual', 'InFlight');
+        createPromise = hookResult.pushAutoBackup(dummyPrograms, dummyRoutines, dummyLogs, dummyAppState, 'manual', 'InFlight');
         await new Promise(r => setTimeout(r, 5));
         resetDuringCreatePromise = hookResult.clearAutoBackupsForAccountReset();
         resolvePut();
@@ -672,8 +698,10 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         () => new Promise<void>(res => { resolvePreImport = res; })
       );
       const validJson = JSON.stringify({
-        schemaVersion: 2,
-        workouts: dummyWorkouts,
+        schemaVersion: 3,
+        exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
+        programs: dummyPrograms,
+        routines: dummyRoutines,
         logs: dummyLogs,
         appState: dummyAppState
       });
@@ -689,7 +717,7 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
 
       // 4. IDB clear failure retains previous cache & legacy metadata cleanly
       await act(async () => {
-        await hookResult.pushAutoBackup(dummyWorkouts, dummyLogs, dummyAppState, 'manual', 'Keep Me');
+        await hookResult.pushAutoBackup(dummyPrograms, dummyRoutines, dummyLogs, dummyAppState, 'manual', 'Keep Me');
       });
       expect(hookResult.getAutoBackups()).toHaveLength(1);
       expect(localStorage.getItem('gl_auto_backups_meta')).not.toBeNull();
@@ -744,14 +772,16 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         hookResult = useFitnessBackups({
           user: null,
           exerciseDefsRef: { current: INITIAL_EXERCISE_DEFINITIONS },
-          workoutsRef: { current: dummyWorkouts },
+          programsRef: { current: dummyPrograms },
+          routinesRef: { current: dummyRoutines },
           logsRef: { current: dummyLogs },
           appStateRef: { current: dummyAppState },
           commitFitnessSnapshot: vi.fn((partial) => ({
             success: true,
             snapshot: {
               exerciseDefinitions: partial.exerciseDefinitions ?? [],
-              workouts: partial.workouts ?? dummyWorkouts,
+              programs: partial.programs ?? dummyPrograms,
+              routines: partial.routines ?? dummyRoutines,
               logs: partial.logs ?? dummyLogs,
               appState: partial.appState ?? dummyAppState
             }
@@ -774,7 +804,7 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       let rClear: any;
       await act(async () => {
         // Invalid restore targeting non-existent checkpoint while ready runs cleanly -> fails restore -> recovers error -> next queued ops execute
-        const pCreate = hookResult.pushAutoBackup(dummyWorkouts, dummyLogs, dummyAppState, 'manual', 'Queued 1');
+        const pCreate = hookResult.pushAutoBackup(dummyPrograms, dummyRoutines, dummyLogs, dummyAppState, 'manual', 'Queued 1');
         const pClear = hookResult.clearAutoBackups();
         const pRestoreAfterClear = hookResult.restoreAutoBackup(c1.timestamp); // Will fail because checkpoint was cleared, zero DB writes
         [rCreate, rClear, rRejectedRestore] = await Promise.all([pCreate, pClear, pRestoreAfterClear]);
@@ -808,23 +838,27 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       const getLogsSpy = vi.spyOn(firestoreService, 'getLogs').mockImplementation(async (uid) => {
         if (uid === uidA) {
           return {
-            log_deleted_offline_A: { id: 'log_deleted_offline_A', workoutId: 'w1', date: '2026-03-01', complete: true, durationMinutes: 30, sets: {} },
-            log_keep_A: { id: 'log_keep_A', workoutId: 'w1', date: '2026-03-02', complete: true, durationMinutes: 35, sets: {} }
+            log_deleted_offline_A: makeTestSessionLog({ id: 'log_deleted_offline_A', routineId: 'w1', date: '2026-03-01', complete: true, durationMinutes: 30, sets: {} }),
+            log_keep_A: makeTestSessionLog({ id: 'log_keep_A', routineId: 'w1', date: '2026-03-02', complete: true, durationMinutes: 35, sets: {} })
           };
         }
         return {
-          log_deleted_offline_A: { id: 'log_deleted_offline_A', workoutId: 'w1', date: '2026-03-01', complete: true, durationMinutes: 30, sets: {} }
+          log_deleted_offline_A: makeTestSessionLog({ id: 'log_deleted_offline_A', routineId: 'w1', date: '2026-03-01', complete: true, durationMinutes: 30, sets: {} })
         };
       });
       vi.spyOn(firestoreService, 'getExerciseDefinitions').mockResolvedValue([]);
-      vi.spyOn(firestoreService, 'getWorkouts').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getPrograms').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getRoutines').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getLegacyWorkouts').mockResolvedValue([]);
       vi.spyOn(firestoreService, 'getAppState').mockResolvedValue(null);
       vi.spyOn(firestoreService, 'saveAppState').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveExerciseDefinitionsBatch').mockResolvedValue(undefined);
-      vi.spyOn(firestoreService, 'saveWorkoutsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveProgramsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveRoutinesBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveLogsBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'subscribeExerciseDefinitions').mockReturnValue(vi.fn());
-      vi.spyOn(firestoreService, 'subscribeWorkouts').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribePrograms').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribeRoutines').mockReturnValue(vi.fn());
       vi.spyOn(firestoreService, 'subscribeLogs').mockReturnValue(vi.fn());
       vi.spyOn(firestoreService, 'subscribeAppState').mockReturnValue(vi.fn());
 
@@ -880,8 +914,9 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       // Verify filterTombstonesExcludingSnapshot protects records present in snapshot
       const filtered = filterTombstonesExcludingSnapshot(getDeletedIdsTracker(uid), {
         exerciseDefinitions: [],
-        workouts: [],
-        logs: { log_restored_1: { id: 'log_restored_1', workoutId: 'w1', date: '2026-03-01', complete: true, durationMinutes: 40, sets: {} } }
+        programs: [],
+        routines: [],
+        logs: { log_restored_1: makeTestSessionLog({ id: 'log_restored_1', routineId: 'w1', date: '2026-03-01', complete: true, durationMinutes: 40, sets: {} }) }
       });
       expect(filtered.logs).toEqual(['log_still_deleted_2']);
 
@@ -891,8 +926,9 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         kind: 'restore',
         snapshot: {
           exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-          workouts: dummyWorkouts,
-          logs: { log_restored_1: { id: 'log_restored_1', workoutId: 'w1', date: '2026-03-01', complete: true, durationMinutes: 40, sets: {} } },
+          programs: dummyPrograms,
+          routines: dummyRoutines,
+          logs: { log_restored_1: makeTestSessionLog({ id: 'log_restored_1', routineId: 'w1', date: '2026-03-01', complete: true, durationMinutes: 40, sets: {} }) },
           appState: dummyAppState
         },
         sourceTimestamp: '2026-03-01T10:00:00.000Z',
@@ -910,7 +946,7 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       vi.spyOn(firestoreService, 'saveAppState').mockRejectedValueOnce(new Error('Cloud down'));
       const c1 = createCheckpoint(1700000400000, 'Restore Point');
       c1.logs = {
-        log_restored_1: { id: 'log_restored_1', workoutId: 'w1', date: '2026-03-01', complete: true, durationMinutes: 40, sets: {} }
+        log_restored_1: makeTestSessionLog({ id: 'log_restored_1', routineId: 'w1', date: '2026-03-01', complete: true, durationMinutes: 40, sets: {} })
       };
       idb.autoBackupsStore.set(c1.timestamp, c1);
 
@@ -919,14 +955,16 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         hookResult = useFitnessBackups({
           user: { uid } as any,
           exerciseDefsRef: { current: INITIAL_EXERCISE_DEFINITIONS },
-          workoutsRef: { current: dummyWorkouts },
+          programsRef: { current: dummyPrograms },
+          routinesRef: { current: dummyRoutines },
           logsRef: { current: dummyLogs },
           appStateRef: { current: dummyAppState },
           commitFitnessSnapshot: vi.fn((partial) => ({
             success: true,
             snapshot: {
               exerciseDefinitions: partial.exerciseDefinitions ?? INITIAL_EXERCISE_DEFINITIONS,
-              workouts: partial.workouts ?? dummyWorkouts,
+              programs: partial.programs ?? dummyPrograms,
+              routines: partial.routines ?? dummyRoutines,
               logs: partial.logs ?? dummyLogs,
               appState: partial.appState ?? dummyAppState
             }
@@ -953,7 +991,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       // Now retryPendingCloudSync succeeds -> clears pending record + UID tombstones
       vi.spyOn(firestoreService, 'saveAppState').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveExerciseDefinitionsBatch').mockResolvedValue(undefined);
-      vi.spyOn(firestoreService, 'saveWorkoutsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveProgramsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveRoutinesBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveLogsBatch').mockResolvedValue(undefined);
 
       // Stub firestore getDocs/collection for syncCloudDataWithRestored
@@ -977,15 +1016,19 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         return vi.fn();
       });
       vi.spyOn(firestoreService, 'getExerciseDefinitions').mockResolvedValue([]);
-      vi.spyOn(firestoreService, 'getWorkouts').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getPrograms').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getRoutines').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getLegacyWorkouts').mockResolvedValue([]);
       vi.spyOn(firestoreService, 'getLogs').mockResolvedValue({});
       vi.spyOn(firestoreService, 'getAppState').mockResolvedValue(null);
       vi.spyOn(firestoreService, 'saveAppState').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveExerciseDefinitionsBatch').mockResolvedValue(undefined);
-      vi.spyOn(firestoreService, 'saveWorkoutsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveProgramsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveRoutinesBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveLogsBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'subscribeExerciseDefinitions').mockReturnValue(vi.fn());
-      vi.spyOn(firestoreService, 'subscribeWorkouts').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribePrograms').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribeRoutines').mockReturnValue(vi.fn());
       vi.spyOn(firestoreService, 'subscribeLogs').mockReturnValue(vi.fn());
       vi.spyOn(firestoreService, 'subscribeAppState').mockReturnValue(vi.fn());
 
@@ -1012,24 +1055,28 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       });
 
       const setDefsMock = vi.fn();
-      const setWorkoutsMock = vi.fn();
+      const setProgramsMock = vi.fn();
+      const setRoutinesMock = vi.fn();
       const setLogsMock = vi.fn();
       const setAppStateMock = vi.fn();
       const exerciseDefsRef = { current: INITIAL_EXERCISE_DEFINITIONS };
-      const workoutsRef = { current: dummyWorkouts };
+      const programsRef = { current: dummyPrograms };
+      const routinesRef = { current: dummyRoutines };
       const logsRef = { current: dummyLogs };
       const appStateRef = { current: dummyAppState };
 
       const commitSnapshotMock = (partial: any) => {
         if (partial.exerciseDefinitions !== undefined) setDefsMock(partial.exerciseDefinitions);
-        if (partial.workouts !== undefined) setWorkoutsMock(partial.workouts);
+        if (partial.programs !== undefined) setProgramsMock(partial.programs);
+        if (partial.routines !== undefined) setRoutinesMock(partial.routines);
         if (partial.logs !== undefined) setLogsMock(partial.logs);
         if (partial.appState !== undefined) setAppStateMock(partial.appState);
         return {
           success: true,
           snapshot: {
             exerciseDefinitions: partial.exerciseDefinitions ?? exerciseDefsRef.current,
-            workouts: partial.workouts ?? workoutsRef.current,
+            programs: partial.programs ?? programsRef.current,
+            routines: partial.routines ?? routinesRef.current,
             logs: partial.logs ?? logsRef.current,
             appState: partial.appState ?? appStateRef.current
           }
@@ -1040,7 +1087,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       const SyncHarness = () => {
         syncResult = useFitnessSync({
           exerciseDefsRef,
-          workoutsRef,
+          programsRef,
+          routinesRef,
           logsRef,
           appStateRef,
           commitFitnessSnapshot: commitSnapshotMock,
@@ -1108,17 +1156,19 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
 
   describe('Item 10, 11, 12 & 17 — Real useFitnessLogs.addLog() & SessionView Local Durability Gate', () => {
     it('exercises real useFitnessLogs.addLog() across local failure, cloud failure, unauthenticated success, and authenticated success', async () => {
-      const sampleLog: SessionLog = {
+      const sampleLog: SessionLog = makeTestSessionLog({
         id: 'log_real_1',
-        workoutId: 'push-a',
+        routineId: 'push-a',
         date: '2026-04-01',
         durationMinutes: 45,
         complete: true,
         sets: { e1: [{ id: 's-real-1', reps: '8', weight: '100', done: true }] }
-      };
+      });
 
       const logsRef = { current: {} as Record<string, SessionLog> };
-      const workoutsRef = { current: INITIAL_WORKOUTS };
+      const programsRef = { current: dummyPrograms };
+      const routinesRef = { current: INITIAL_ROUTINES };
+      const exerciseDefsRef = { current: INITIAL_EXERCISE_DEFINITIONS };
       const appStateRef = { current: dummyAppState };
       const pushBackupSpy = vi.fn().mockResolvedValue({ success: true });
       const setSyncStatusSpy = vi.fn();
@@ -1136,7 +1186,9 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
           user: userVal,
           logsRef,
           appStateRef,
-          workoutsRef,
+          programsRef,
+          routinesRef,
+          exerciseDefsRef,
           commitFitnessSnapshot: commitMock,
           pushAutoBackup: pushBackupSpy,
           setSyncStatus: setSyncStatusSpy,
@@ -1165,7 +1217,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         success: true,
         snapshot: {
           exerciseDefinitions: [],
-          workouts: INITIAL_WORKOUTS,
+          programs: dummyPrograms,
+          routines: INITIAL_ROUTINES,
           logs: partial.logs ?? {},
           appState: dummyAppState
         }
@@ -1210,61 +1263,19 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
     it('SessionView rejects undefined addLog() return value and preserves the active workout draft', async () => {
       const clearActiveSessionSpy = vi.fn();
       const undefinedAddLog = vi.fn().mockResolvedValue(undefined);
-      const mockContext: FitnessContextType = {
-        user: null,
-        loading: false,
-        syncStatus: 'idle',
-        syncError: null,
-        login: vi.fn(),
-        logout: vi.fn(),
-        retrySync: vi.fn(),
-        accountResetStatus: 'idle',
-        accountResetError: null,
-        retryAccountReset: vi.fn().mockResolvedValue({ success: true }),
-        exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-        workouts: INITIAL_WORKOUTS,
-        logs: {},
-        appState: { cycleStart: '2026-04-01' },
-        databaseLifecycleState: { phase: 'ready' },
-        retryStorageCommit: vi.fn().mockReturnValue({ success: true }),
-        addExerciseDefinition: vi.fn(),
-        updateExerciseDefinition: vi.fn(),
-        deleteExerciseDefinition: vi.fn(),
-        setWorkouts: vi.fn(),
-        assignExerciseToWorkout: vi.fn(),
-        removeExerciseFromWorkout: vi.fn(),
-        updateWorkoutExerciseProgramming: vi.fn(),
-        deleteWorkout: vi.fn(),
+      const mockContext: FitnessContextType = createMockFitnessContext({
+        appState: makeTestAppState({ cycleStart: '2026-04-01' }),
         addLog: undefinedAddLog as any,
-        deleteLog: vi.fn(),
-        resetLogs: vi.fn(),
-        updateCycleStart: vi.fn(),
-        commitFitnessSnapshot: vi.fn((partial) => ({
-          success: true,
-          snapshot: {
-            exerciseDefinitions: partial.exerciseDefinitions ?? INITIAL_EXERCISE_DEFINITIONS,
-            workouts: partial.workouts ?? INITIAL_WORKOUTS,
-            logs: partial.logs ?? {},
-            appState: partial.appState ?? { cycleStart: '2026-04-01' }
-          }
-        })),
         clearActiveSession: clearActiveSessionSpy,
-        logBodyWeight: vi.fn(),
-        deleteBodyWeight: vi.fn(),
-        pushAutoBackup: vi.fn().mockResolvedValue({ success: true }),
-        getAutoBackups: vi.fn().mockReturnValue([]),
-        clearAutoBackups: vi.fn().mockResolvedValue({ success: true }),
-        restoreAutoBackup: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'restored_locally' }),
-        createManualBackup: vi.fn().mockResolvedValue({ success: true, message: '' }),
-        exportBackup: vi.fn().mockReturnValue('{}'),
-        importBackup: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'restored_locally' }),
-        retryPendingCloudSync: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'fully_synced' }),
-        isBackupsLoading: false,
-        hasPendingCloudSync: false,
-        pendingCloudSyncError: null
-      };
+      });
 
-      const derivedIndex = buildFitnessIndex([], new Map(INITIAL_EXERCISE_DEFINITIONS.map(d => [d.id, d])), '2026-04-01');
+      const derivedDefaults = buildDerivedDefaultsForTest(
+        INITIAL_EXERCISE_DEFINITIONS,
+        INITIAL_ROUTINES,
+        mockContext.programs,
+        {},
+        new Date('2026-04-01T12:00:00Z')
+      );
 
       root = createRoot(container);
       await act(async () => {
@@ -1275,18 +1286,12 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
             React.createElement(
               FitnessDerivedContext.Provider,
               {
-                value: {
-                  index: derivedIndex,
-                  getLatestForExercise: () => null,
-                  getWeightPRForExercise: () => null,
-                  getE1RMPRForExercise: () => null,
-                  getHistoryForExercise: () => []
-                } as any
+                value: derivedDefaults as any
               },
               React.createElement(
                 ConfirmContext.Provider,
                 { value: { confirm: vi.fn().mockResolvedValue(true) } },
-                React.createElement(SessionView, { workoutId: 'push-a', onExit: vi.fn() })
+                React.createElement(SessionView, { routineId: 'push-a', onExit: vi.fn() })
               )
             )
           )
@@ -1322,7 +1327,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         kind: 'restore',
         snapshot: {
           exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-          workouts: dummyWorkouts,
+          programs: dummyPrograms,
+          routines: dummyRoutines,
           logs: dummyLogs,
           appState: dummyAppState
         },
@@ -1362,19 +1368,21 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       const uid = 'u-crash-safe';
       const c1 = createCheckpoint(1700000600000, 'Crash Recovery Checkpoint');
       c1.logs = {
-        log_restored_crash: { id: 'log_restored_crash', workoutId: 'w1', date: '2026-04-02', complete: true, durationMinutes: 50, sets: {} }
+        log_restored_crash: makeTestSessionLog({ id: 'log_restored_crash', routineId: 'w1', date: '2026-04-02', complete: true, durationMinutes: 50, sets: {} })
       };
       idb.autoBackupsStore.set(c1.timestamp, c1);
 
       const exerciseDefsRef = { current: INITIAL_EXERCISE_DEFINITIONS };
-      const workoutsRef = { current: dummyWorkouts };
+      const programsRef = { current: dummyPrograms };
+      const routinesRef = { current: dummyRoutines };
       const logsRef = { current: dummyLogs };
       const appStateRef = { current: dummyAppState };
       const commitFn = vi.fn((partial: any) => ({
         success: true,
         snapshot: {
           exerciseDefinitions: partial.exerciseDefinitions ?? exerciseDefsRef.current,
-          workouts: partial.workouts ?? workoutsRef.current,
+          programs: partial.programs ?? programsRef.current,
+          routines: partial.routines ?? routinesRef.current,
           logs: partial.logs ?? logsRef.current,
           appState: partial.appState ?? appStateRef.current
         }
@@ -1385,7 +1393,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         hookResult = useFitnessBackups({
           user: { uid } as any,
           exerciseDefsRef,
-          workoutsRef,
+          programsRef,
+          routinesRef,
           logsRef,
           appStateRef,
           commitFitnessSnapshot: commitFn
@@ -1435,8 +1444,10 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
 
       // Case B: Interruption during syncCloudDataWithRestored (orphan cleanup / upload stage) on importBackup
       const importJson = JSON.stringify({
-        schemaVersion: 2,
-        workouts: dummyWorkouts,
+        schemaVersion: 3,
+        exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
+        programs: dummyPrograms,
+        routines: dummyRoutines,
         logs: c1.logs,
         appState: dummyAppState
       });
@@ -1530,14 +1541,16 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       trackDeletedId('logs', 'log_keep_tomb', uid);
 
       const exerciseDefsRef = { current: INITIAL_EXERCISE_DEFINITIONS };
-      const workoutsRef = { current: dummyWorkouts };
+      const programsRef = { current: dummyPrograms };
+      const routinesRef = { current: dummyRoutines };
       const logsRef = { current: dummyLogs };
       const appStateRef = { current: dummyAppState };
       const commitFn = vi.fn((partial: any) => ({
         success: true,
         snapshot: {
           exerciseDefinitions: partial.exerciseDefinitions ?? exerciseDefsRef.current,
-          workouts: partial.workouts ?? workoutsRef.current,
+          programs: partial.programs ?? programsRef.current,
+          routines: partial.routines ?? routinesRef.current,
           logs: partial.logs ?? logsRef.current,
           appState: partial.appState ?? appStateRef.current
         }
@@ -1548,7 +1561,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         hookResult = useFitnessBackups({
           user: { uid } as any,
           exerciseDefsRef,
-          workoutsRef,
+          programsRef,
+          routinesRef,
           logsRef,
           appStateRef,
           commitFitnessSnapshot: commitFn
@@ -1580,7 +1594,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         kind: 'restore',
         snapshot: {
           exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-          workouts: dummyWorkouts,
+          programs: dummyPrograms,
+          routines: dummyRoutines,
           logs: dummyLogs,
           appState: dummyAppState
         },
@@ -1645,17 +1660,18 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       const uid = 'u-tomb-guard';
       const restoredLogId = 'log_restored_tombstoned';
       trackDeletedId('logs', restoredLogId, uid);
-      trackDeletedId('workouts', 'wo_restored_tombstoned', uid);
+      trackDeletedId('routines', 'wo_restored_tombstoned', uid);
       trackDeletedId('defs', 'def_restored_tombstoned', uid);
 
       await savePendingCloudReconciliationToDb({
         uid,
         kind: 'restore',
         snapshot: {
-          exerciseDefinitions: [{ id: 'def_restored_tombstoned', name: 'Bench', target: 'Chest', tags: ['compound'] }],
-          workouts: [{ id: 'wo_restored_tombstoned', name: 'Push', badge: 'PUSH', type: 'push', exercises: [] }],
+          exerciseDefinitions: [{ id: 'def_restored_tombstoned', name: 'Bench', target: 'Chest', primaryMuscles: ['chest'], secondaryMuscles: [], equipment: ['barbell'], loadMode: 'external', trackingMode: 'weight_reps', tags: ['compound'] }],
+          programs: dummyPrograms,
+          routines: [makeTestRoutine({ id: 'wo_restored_tombstoned', name: 'Push', badge: 'PUSH', type: 'push', exerciseAssignments: [] })],
           logs: {
-            [restoredLogId]: { id: restoredLogId, workoutId: 'wo_restored_tombstoned', date: '2026-04-03', complete: true, durationMinutes: 45, sets: {} }
+            [restoredLogId]: makeTestSessionLog({ id: restoredLogId, routineId: 'wo_restored_tombstoned', date: '2026-04-03', complete: true, durationMinutes: 45, sets: {} })
           },
           appState: dummyAppState
         },
@@ -1672,18 +1688,22 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       });
 
       const delDefSpy = vi.spyOn(firestoreService, 'deleteExerciseDefinition').mockResolvedValue(undefined);
-      const delWoSpy = vi.spyOn(firestoreService, 'deleteWorkout').mockResolvedValue(undefined);
+      const delRoutineSpy = vi.spyOn(firestoreService, 'deleteRoutine').mockResolvedValue(undefined);
       const delLogSpy = vi.spyOn(firestoreService, 'deleteLog').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'getExerciseDefinitions').mockResolvedValue([]);
-      vi.spyOn(firestoreService, 'getWorkouts').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getPrograms').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getRoutines').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getLegacyWorkouts').mockResolvedValue([]);
       vi.spyOn(firestoreService, 'getLogs').mockResolvedValue({});
       vi.spyOn(firestoreService, 'getAppState').mockResolvedValue(null);
       vi.spyOn(firestoreService, 'saveAppState').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveExerciseDefinitionsBatch').mockResolvedValue(undefined);
-      vi.spyOn(firestoreService, 'saveWorkoutsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveProgramsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveRoutinesBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveLogsBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'subscribeExerciseDefinitions').mockReturnValue(vi.fn());
-      vi.spyOn(firestoreService, 'subscribeWorkouts').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribePrograms').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribeRoutines').mockReturnValue(vi.fn());
       vi.spyOn(firestoreService, 'subscribeLogs').mockReturnValue(vi.fn());
       vi.spyOn(firestoreService, 'subscribeAppState').mockReturnValue(vi.fn());
 
@@ -1693,14 +1713,16 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       );
 
       const exerciseDefsRef = { current: INITIAL_EXERCISE_DEFINITIONS };
-      const workoutsRef = { current: dummyWorkouts };
+      const programsRef = { current: dummyPrograms };
+      const routinesRef = { current: dummyRoutines };
       const logsRef = { current: dummyLogs };
       const appStateRef = { current: dummyAppState };
       const commitSnapshot = vi.fn((partial: any) => ({
         success: true,
         snapshot: {
           exerciseDefinitions: partial.exerciseDefinitions ?? exerciseDefsRef.current,
-          workouts: partial.workouts ?? workoutsRef.current,
+          programs: partial.programs ?? programsRef.current,
+          routines: partial.routines ?? routinesRef.current,
           logs: partial.logs ?? logsRef.current,
           appState: partial.appState ?? appStateRef.current
         }
@@ -1710,7 +1732,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       const SyncHarness = () => {
         syncHook = useFitnessSync({
           exerciseDefsRef,
-          workoutsRef,
+          programsRef,
+          routinesRef,
           logsRef,
           appStateRef,
           commitFitnessSnapshot: commitSnapshot
@@ -1730,7 +1753,7 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
 
       // CRITICAL: ZERO cloud deletion functions may execute when pending state is unknown!
       expect(delDefSpy).not.toHaveBeenCalled();
-      expect(delWoSpy).not.toHaveBeenCalled();
+      expect(delRoutineSpy).not.toHaveBeenCalled();
       expect(delLogSpy).not.toHaveBeenCalled();
       expect(syncHook.syncStatus).toBe('failed');
       expect(syncHook.syncError).toContain('Aborted background sync before tombstone purge');
@@ -1743,7 +1766,7 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       });
 
       expect(delDefSpy).not.toHaveBeenCalled();
-      expect(delWoSpy).not.toHaveBeenCalled();
+      expect(delRoutineSpy).not.toHaveBeenCalled();
       expect(delLogSpy).not.toHaveBeenCalled();
       expect(syncHook.syncStatus).toBe('synced');
     });
@@ -1756,7 +1779,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         kind: 'restore',
         snapshot: {
           exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-          workouts: dummyWorkouts,
+          programs: dummyPrograms,
+          routines: dummyRoutines,
           logs: dummyLogs,
           appState: dummyAppState
         },
@@ -1768,14 +1792,16 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       await savePendingCloudReconciliationToDb(pending);
 
       const exerciseDefsRef = { current: INITIAL_EXERCISE_DEFINITIONS };
-      const workoutsRef = { current: dummyWorkouts };
+      const programsRef = { current: dummyPrograms };
+      const routinesRef = { current: dummyRoutines };
       const logsRef = { current: dummyLogs };
       const appStateRef = { current: dummyAppState };
       const commitFn = vi.fn((partial: any) => ({
         success: true,
         snapshot: {
           exerciseDefinitions: partial.exerciseDefinitions ?? exerciseDefsRef.current,
-          workouts: partial.workouts ?? workoutsRef.current,
+          programs: partial.programs ?? programsRef.current,
+          routines: partial.routines ?? routinesRef.current,
           logs: partial.logs ?? logsRef.current,
           appState: partial.appState ?? appStateRef.current
         }
@@ -1786,7 +1812,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         hookResult = useFitnessBackups({
           user: { uid } as any,
           exerciseDefsRef,
-          workoutsRef,
+          programsRef,
+          routinesRef,
           logsRef,
           appStateRef,
           commitFitnessSnapshot: commitFn
@@ -1855,7 +1882,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         kind: 'restore',
         snapshot: {
           exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-          workouts: dummyWorkouts,
+          programs: dummyPrograms,
+          routines: dummyRoutines,
           logs: dummyLogs,
           appState: dummyAppState
         },
@@ -1871,15 +1899,19 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         return vi.fn();
       });
       vi.spyOn(firestoreService, 'getExerciseDefinitions').mockResolvedValue([]);
-      vi.spyOn(firestoreService, 'getWorkouts').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getPrograms').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getRoutines').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getLegacyWorkouts').mockResolvedValue([]);
       vi.spyOn(firestoreService, 'getLogs').mockResolvedValue({});
       vi.spyOn(firestoreService, 'getAppState').mockResolvedValue(null);
       vi.spyOn(firestoreService, 'saveAppState').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveExerciseDefinitionsBatch').mockResolvedValue(undefined);
-      vi.spyOn(firestoreService, 'saveWorkoutsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveProgramsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveRoutinesBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveLogsBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'subscribeExerciseDefinitions').mockReturnValue(vi.fn());
-      vi.spyOn(firestoreService, 'subscribeWorkouts').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribePrograms').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribeRoutines').mockReturnValue(vi.fn());
       vi.spyOn(firestoreService, 'subscribeLogs').mockReturnValue(vi.fn());
       vi.spyOn(firestoreService, 'subscribeAppState').mockReturnValue(vi.fn());
       vi.spyOn(syncHelpers, 'syncCloudDataWithRestored').mockResolvedValue(undefined);
@@ -1953,26 +1985,26 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
 
       // commitFitnessSnapshot persists once and subsequent effect with same refs skips redundant serialization
       stringifySpy.mockClear();
-      const nextAppState: AppState = { cycleStart: '2026-06-01', updatedAt: 555 };
+      const nextAppState: AppState = makeTestAppState({ cycleStart: '2026-06-01', updatedAt: 555 });
       await act(async () => {
         dataHook.commitFitnessSnapshot({ appState: nextAppState });
       });
       const callsRightAfterCommit = stringifySpy.mock.calls.length;
-      // 1 payload + 3 mirror keys = 4 calls total (NOT double-serialized in useEffect!)
-      expect(callsRightAfterCommit).toBe(4);
+      // 1 payload + 4 mirror keys = 5 calls total (NOT double-serialized in useEffect!)
+      expect(callsRightAfterCommit).toBe(5);
 
       // Unrelated state setter update triggers single persistence pass cleanly
       stringifySpy.mockClear();
       await act(async () => {
-        dataHook.setAppState({ cycleStart: '2026-06-02', updatedAt: 556 });
+        dataHook.setAppState(makeTestAppState({ cycleStart: '2026-06-02', updatedAt: 556 }));
       });
-      expect(stringifySpy.mock.calls.length).toBe(4);
+      expect(stringifySpy.mock.calls.length).toBe(5);
       expect(JSON.parse(localStorage.getItem('gl_database_snapshot')!).data.appState.cycleStart).toBe('2026-06-02');
 
       // Rapid consecutive commits persist latest snapshot cleanly
       await act(async () => {
-        dataHook.commitFitnessSnapshot({ appState: { cycleStart: '2026-06-03', updatedAt: 557 } });
-        dataHook.commitFitnessSnapshot({ appState: { cycleStart: '2026-06-04', updatedAt: 558 } });
+        dataHook.commitFitnessSnapshot({ appState: makeTestAppState({ cycleStart: '2026-06-03', updatedAt: 557 }) });
+        dataHook.commitFitnessSnapshot({ appState: makeTestAppState({ cycleStart: '2026-06-04', updatedAt: 558 }) });
       });
       expect(JSON.parse(localStorage.getItem('gl_database_snapshot')!).data.appState.cycleStart).toBe('2026-06-04');
 
@@ -1981,58 +2013,18 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         throw new Error('QuotaExceededError');
       });
       await act(async () => {
-        expect(() => dataHook.commitFitnessSnapshot({ appState: { cycleStart: '2026-06-05' } })).toThrow('QuotaExceededError');
+        expect(() => dataHook.commitFitnessSnapshot({ appState: makeTestAppState({ cycleStart: '2026-06-05' }) })).toThrow('QuotaExceededError');
       });
       expect(dataHook.databaseLifecycleState.phase).toBe('storage_error');
       setItemSpy.mockRestore();
     });
 
     it('Item 12 — AccountSection does not render duplicate account-reset banner while Layout renders the global reset banner', async () => {
-      const mockCtx: FitnessContextType = {
-        user: null,
-        loading: false,
-        syncStatus: 'idle',
-        syncError: null,
-        login: vi.fn(),
-        logout: vi.fn(),
-        retrySync: vi.fn(),
+      const mockCtx: FitnessContextType = createMockFitnessContext({
         accountResetStatus: 'failed',
         accountResetError: 'Backup wipe blocked',
-        retryAccountReset: vi.fn().mockResolvedValue({ success: true }),
-        exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-        workouts: INITIAL_WORKOUTS,
-        logs: {},
-        appState: { cycleStart: '2026-04-01' },
-        databaseLifecycleState: { phase: 'ready' },
-        retryStorageCommit: vi.fn().mockReturnValue({ success: true }),
-        addExerciseDefinition: vi.fn(),
-        updateExerciseDefinition: vi.fn(),
-        deleteExerciseDefinition: vi.fn(),
-        setWorkouts: vi.fn(),
-        assignExerciseToWorkout: vi.fn(),
-        removeExerciseFromWorkout: vi.fn(),
-        updateWorkoutExerciseProgramming: vi.fn(),
-        deleteWorkout: vi.fn(),
-        addLog: vi.fn(),
-        deleteLog: vi.fn(),
-        resetLogs: vi.fn(),
-        updateCycleStart: vi.fn(),
-        commitFitnessSnapshot: vi.fn(),
-        clearActiveSession: vi.fn(),
-        logBodyWeight: vi.fn(),
-        deleteBodyWeight: vi.fn(),
-        pushAutoBackup: vi.fn().mockResolvedValue({ success: true }),
-        getAutoBackups: vi.fn().mockReturnValue([]),
-        clearAutoBackups: vi.fn().mockResolvedValue({ success: true }),
-        restoreAutoBackup: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'restored_locally' }),
-        createManualBackup: vi.fn().mockResolvedValue({ success: true, message: '' }),
-        exportBackup: vi.fn().mockReturnValue('{}'),
-        importBackup: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'restored_locally' }),
-        retryPendingCloudSync: vi.fn().mockResolvedValue({ success: true, message: '', restoreStatus: 'fully_synced' }),
-        isBackupsLoading: false,
-        hasPendingCloudSync: false,
-        pendingCloudSyncError: null
-      };
+        appState: makeTestAppState({ cycleStart: '2026-04-01' }),
+      });
 
       root = createRoot(container);
       await act(async () => {
@@ -2061,22 +2053,23 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
   describe('Final Closure Patch P0 — Real-Persistence Local Recovery, Conflict Detection & Commit Contract Enforcement', () => {
     it('crash after pending record persistence BEFORE local commit recovers real gl_database_snapshot on retry, including when commit+cleanup both fail', async () => {
       const uid = 'u-real-crash-before-commit';
-      const baselineAppState: AppState = { cycleStart: '2026-04-01', updatedAt: 100 };
+      const baselineAppState: AppState = makeTestAppState({ cycleStart: '2026-04-01', updatedAt: 100 });
       const baselineLogs: Record<string, SessionLog> = {
-        log_base_1: { id: 'log_base_1', workoutId: 'w1', date: '2026-04-01', complete: true, durationMinutes: 30, sets: {} }
+        log_base_1: makeTestSessionLog({ id: 'log_base_1', routineId: 'w1', date: '2026-04-01', complete: true, durationMinutes: 30, sets: {} })
       };
       persistFitnessDatabase({
         exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-        workouts: dummyWorkouts,
+        programs: dummyPrograms,
+        routines: dummyRoutines,
         logs: baselineLogs,
         appState: baselineAppState
       });
 
       const checkpointToRestore = createCheckpoint(1700001000000, 'Target Checkpoint');
       checkpointToRestore.logs = {
-        log_restored_real: { id: 'log_restored_real', workoutId: 'w1', date: '2026-04-05', complete: true, durationMinutes: 60, sets: {} }
+        log_restored_real: makeTestSessionLog({ id: 'log_restored_real', routineId: 'w1', date: '2026-04-05', complete: true, durationMinutes: 60, sets: {} })
       };
-      checkpointToRestore.appState = { cycleStart: '2026-04-05', updatedAt: 500 };
+      checkpointToRestore.appState = makeTestAppState({ cycleStart: '2026-04-05', updatedAt: 500 });
       idb.autoBackupsStore.set(checkpointToRestore.timestamp, checkpointToRestore);
 
       let dataHook: any;
@@ -2086,7 +2079,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         backupsHook = useFitnessBackups({
           user: { uid } as any,
           exerciseDefsRef: dataHook.exerciseDefsRef,
-          workoutsRef: dataHook.workoutsRef,
+          programsRef: dataHook.programsRef,
+          routinesRef: dataHook.routinesRef,
           logsRef: dataHook.logsRef,
           appStateRef: dataHook.appStateRef,
           commitFitnessSnapshot: dataHook.commitFitnessSnapshot
@@ -2166,14 +2160,15 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       const uid = 'u-real-crash-after-commit';
       persistFitnessDatabase({
         exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-        workouts: dummyWorkouts,
+        programs: dummyPrograms,
+        routines: dummyRoutines,
         logs: {},
-        appState: { cycleStart: '2026-04-01', updatedAt: 100 }
+        appState: makeTestAppState({ cycleStart: '2026-04-01', updatedAt: 100 })
       });
 
       const restoredCp = createCheckpoint(1700001100000, 'Restored Then Edited');
       restoredCp.logs = {
-        log_restored_post: { id: 'log_restored_post', workoutId: 'w1', date: '2026-04-06', complete: true, durationMinutes: 40, sets: {} }
+        log_restored_post: makeTestSessionLog({ id: 'log_restored_post', routineId: 'w1', date: '2026-04-06', complete: true, durationMinutes: 40, sets: {} })
       };
       idb.autoBackupsStore.set(restoredCp.timestamp, restoredCp);
 
@@ -2187,7 +2182,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         backupsHook = useFitnessBackups({
           user: { uid } as any,
           exerciseDefsRef: dataHook.exerciseDefsRef,
-          workoutsRef: dataHook.workoutsRef,
+          programsRef: dataHook.programsRef,
+          routinesRef: dataHook.routinesRef,
           logsRef: dataHook.logsRef,
           appStateRef: dataHook.appStateRef,
           commitFitnessSnapshot: dataHook.commitFitnessSnapshot
@@ -2223,7 +2219,7 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
 
       const subsequentLogs: Record<string, SessionLog> = {
         ...dataHook.logsRef.current,
-        log_after_restore_edit: { id: 'log_after_restore_edit', workoutId: 'w1', date: '2026-04-07', complete: true, durationMinutes: 25, sets: {} }
+        log_after_restore_edit: makeTestSessionLog({ id: 'log_after_restore_edit', routineId: 'w1', date: '2026-04-07', complete: true, durationMinutes: 25, sets: {} })
       };
       act(() => {
         dataHook.commitFitnessSnapshot({ logs: subsequentLogs });
@@ -2254,11 +2250,12 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
 
       const snapshotA: any = {
         exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-        workouts: dummyWorkouts,
+        programs: dummyPrograms,
+        routines: dummyRoutines,
         logs: {
-          log_A_pending_recover: { id: 'log_A_pending_recover', workoutId: 'w1', date: '2026-04-08', complete: true, durationMinutes: 55, sets: {} }
+          log_A_pending_recover: makeTestSessionLog({ id: 'log_A_pending_recover', routineId: 'w1', date: '2026-04-08', complete: true, durationMinutes: 55, sets: {} })
         },
-        appState: { cycleStart: '2026-04-08', updatedAt: 800 }
+        appState: makeTestAppState({ cycleStart: '2026-04-08', updatedAt: 800 })
       };
 
       await savePendingCloudReconciliationToDb({
@@ -2267,9 +2264,10 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         operationId: 'op-switch-A-1',
         baselineFingerprint: computeSnapshotFingerprint({
           exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-          workouts: INITIAL_WORKOUTS,
+          programs: dummyPrograms,
+          routines: INITIAL_ROUTINES,
           logs: {},
-          appState: { cycleStart: '2026-04-01' }
+          appState: makeTestAppState({ cycleStart: '2026-04-01' })
         }),
         snapshot: snapshotA,
         sourceTimestamp: '2026-04-08T10:00:00.000Z',
@@ -2285,15 +2283,19 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         return vi.fn();
       });
       vi.spyOn(firestoreService, 'getExerciseDefinitions').mockResolvedValue([]);
-      vi.spyOn(firestoreService, 'getWorkouts').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getPrograms').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getRoutines').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getLegacyWorkouts').mockResolvedValue([]);
       vi.spyOn(firestoreService, 'getLogs').mockResolvedValue({});
       vi.spyOn(firestoreService, 'getAppState').mockResolvedValue(null);
       vi.spyOn(firestoreService, 'saveAppState').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveExerciseDefinitionsBatch').mockResolvedValue(undefined);
-      vi.spyOn(firestoreService, 'saveWorkoutsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveProgramsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveRoutinesBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveLogsBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'subscribeExerciseDefinitions').mockReturnValue(vi.fn());
-      vi.spyOn(firestoreService, 'subscribeWorkouts').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribePrograms').mockReturnValue(vi.fn());
+      vi.spyOn(firestoreService, 'subscribeRoutines').mockReturnValue(vi.fn());
       vi.spyOn(firestoreService, 'subscribeLogs').mockReturnValue(vi.fn());
       vi.spyOn(firestoreService, 'subscribeAppState').mockReturnValue(vi.fn());
       vi.spyOn(syncHelpers, 'syncCloudDataWithRestored').mockResolvedValue(undefined);
@@ -2343,9 +2345,10 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         operationId: 'op-conflict-A-2',
         baselineFingerprint: computeSnapshotFingerprint({
           exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-          workouts: INITIAL_WORKOUTS,
+          programs: dummyPrograms,
+          routines: INITIAL_ROUTINES,
           logs: {},
-          appState: { cycleStart: '2026-04-01' }
+          appState: makeTestAppState({ cycleStart: '2026-04-01' })
         }),
         snapshot: snapshotA,
         sourceTimestamp: '2026-04-09T10:00:00.000Z',
@@ -2356,14 +2359,14 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       trackDeletedId('logs', 'log_conflict_tomb', uidA);
 
       await act(async () => {
-        await ctx.addLog('log_newer_user_edit', {
+        await ctx.addLog('log_newer_user_edit', makeTestSessionLog({
           id: 'log_newer_user_edit',
-          workoutId: INITIAL_WORKOUTS[0].id,
+          routineId: INITIAL_ROUTINES[0].id,
           date: '2026-04-09',
           complete: true,
           durationMinutes: 42,
           sets: {}
-        });
+        }));
       });
 
       const saveStateSpy = vi.spyOn(firestoreService, 'saveAppState').mockClear();
@@ -2387,14 +2390,16 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       trackDeletedId('logs', 'tomb_contract_1', uid);
 
       const exerciseDefsRef = { current: INITIAL_EXERCISE_DEFINITIONS };
-      const workoutsRef = { current: dummyWorkouts };
+      const programsRef = { current: dummyPrograms };
+      const routinesRef = { current: dummyRoutines };
       const logsRef = { current: dummyLogs };
       const appStateRef = { current: dummyAppState };
       const commitReturnFalse = vi.fn((partial: any) => ({
         success: false,
         snapshot: {
           exerciseDefinitions: partial.exerciseDefinitions ?? exerciseDefsRef.current,
-          workouts: partial.workouts ?? workoutsRef.current,
+          programs: partial.programs ?? programsRef.current,
+          routines: partial.routines ?? routinesRef.current,
           logs: partial.logs ?? logsRef.current,
           appState: partial.appState ?? appStateRef.current
         }
@@ -2403,8 +2408,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       const saveStateSpy = vi.spyOn(firestoreService, 'saveAppState').mockResolvedValue(undefined);
       const syncRestoredSpy = vi.spyOn(syncHelpers, 'syncCloudDataWithRestored').mockResolvedValue(undefined);
       const deleteLogCloudSpy = vi.spyOn(firestoreService, 'deleteLog').mockResolvedValue(undefined);
-      const deleteWorkoutCloudSpy = vi.spyOn(firestoreService, 'deleteWorkout').mockResolvedValue(undefined);
-      const deleteDefCloudSpy = vi.spyOn(firestoreService, 'deleteExerciseDefinitionWithWorkouts').mockResolvedValue(undefined);
+      const saveRoutineCloudSpy = vi.spyOn(firestoreService, 'saveRoutine').mockResolvedValue(undefined);
+      const deleteDefCloudSpy = vi.spyOn(firestoreService, 'deleteExerciseDefinition').mockResolvedValue(undefined);
 
       let backupsAuth: any;
       let backupsUnauth: any;
@@ -2418,7 +2423,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         const b = useFitnessBackups({
           user: userObj,
           exerciseDefsRef,
-          workoutsRef,
+          programsRef,
+          routinesRef,
           logsRef,
           appStateRef,
           commitFitnessSnapshot: commitReturnFalse
@@ -2432,7 +2438,9 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
           user: userObj,
           logsRef,
           appStateRef,
-          workoutsRef,
+          programsRef,
+          routinesRef,
+          exerciseDefsRef,
           commitFitnessSnapshot: commitReturnFalse,
           pushAutoBackup: b.pushAutoBackup,
           setSyncStatus: setSyncStatusSpy,
@@ -2440,7 +2448,9 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         });
         workoutsHook = useFitnessWorkouts({
           user: userObj,
-          workoutsRef,
+          programsRef,
+          routinesRef,
+          exerciseDefsRef,
           logsRef,
           appStateRef,
           commitFitnessSnapshot: commitReturnFalse,
@@ -2451,7 +2461,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         exercisesHook = useFitnessExercises({
           user: userObj,
           exerciseDefsRef,
-          workoutsRef,
+          programsRef,
+          routinesRef,
           logsRef,
           appStateRef,
           commitFitnessSnapshot: commitReturnFalse,
@@ -2479,7 +2490,7 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       expect(syncRestoredSpy).not.toHaveBeenCalled();
       expect(idb.pendingCloudStore.has(uid)).toBe(false);
 
-      const importJson = JSON.stringify({ schemaVersion: 2, workouts: dummyWorkouts, logs: dummyLogs, appState: dummyAppState });
+      const importJson = JSON.stringify({ schemaVersion: 3, exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS, programs: dummyPrograms, routines: dummyRoutines, logs: dummyLogs, appState: dummyAppState });
       let importAuthFail: any;
       await act(async () => {
         importAuthFail = await backupsAuth.importBackup(importJson);
@@ -2495,14 +2506,16 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         operationId: 'op-commit-false-retry',
         baselineFingerprint: computeSnapshotFingerprint({
           exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-          workouts: dummyWorkouts,
+          programs: dummyPrograms,
+          routines: dummyRoutines,
           logs: dummyLogs,
           appState: dummyAppState
         }),
         snapshot: {
           exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-          workouts: dummyWorkouts,
-          logs: { log_diff: { id: 'log_diff', workoutId: 'w1', date: '2026-04-09', complete: true, durationMinutes: 30, sets: {} } },
+          programs: dummyPrograms,
+          routines: dummyRoutines,
+          logs: { log_diff: makeTestSessionLog({ id: 'log_diff', routineId: 'w1', date: '2026-04-09', complete: true, durationMinutes: 30, sets: {} }) },
           appState: dummyAppState
         },
         sourceTimestamp: c1.timestamp,
@@ -2523,10 +2536,10 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
 
       // 3. Domain mutation hooks abort before tombstones or cloud writes when commit returns { success: false }
       await expect(logsHook.deleteLog('log_1')).rejects.toThrow(/did not report success/i);
-      await expect(workoutsHook.deleteWorkout('w1')).rejects.toThrow(/did not report success/i);
-      await expect(exercisesHook.deleteExerciseDefinition('bench')).rejects.toThrow(/did not report success/i);
+      await expect(workoutsHook.archiveRoutine('w1')).rejects.toThrow(/did not report success/i);
+      await expect(exercisesHook.permanentlyDeleteUnusedExerciseDefinition('bench')).rejects.toThrow(/did not report success/i);
       expect(deleteLogCloudSpy).not.toHaveBeenCalled();
-      expect(deleteWorkoutCloudSpy).not.toHaveBeenCalled();
+      expect(saveRoutineCloudSpy).not.toHaveBeenCalled();
       expect(deleteDefCloudSpy).not.toHaveBeenCalled();
 
       // 4. Unauthenticated restore & import also reject { success: false }
@@ -2546,7 +2559,7 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       // 5. useFitnessSync background merge & realtime listeners surface failure when commit returns { success: false }
       let authCb: any;
       let defsListener: any;
-      let workoutsListener: any;
+      let routinesListener: any;
       let logsListener: any;
       let stateListener: any;
 
@@ -2555,19 +2568,23 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         return vi.fn();
       });
       vi.spyOn(firestoreService, 'getExerciseDefinitions').mockResolvedValue([]);
-      vi.spyOn(firestoreService, 'getWorkouts').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getPrograms').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getRoutines').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getLegacyWorkouts').mockResolvedValue([]);
       vi.spyOn(firestoreService, 'getLogs').mockResolvedValue({});
       vi.spyOn(firestoreService, 'getAppState').mockResolvedValue(null);
       vi.spyOn(firestoreService, 'saveAppState').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveExerciseDefinitionsBatch').mockResolvedValue(undefined);
-      vi.spyOn(firestoreService, 'saveWorkoutsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveProgramsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveRoutinesBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveLogsBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'subscribeExerciseDefinitions').mockImplementation((_uid, cb) => {
         defsListener = cb;
         return vi.fn();
       });
-      vi.spyOn(firestoreService, 'subscribeWorkouts').mockImplementation((_uid, cb) => {
-        workoutsListener = cb;
+      vi.spyOn(firestoreService, 'subscribePrograms').mockImplementation(() => vi.fn());
+      vi.spyOn(firestoreService, 'subscribeRoutines').mockImplementation((_uid, cb) => {
+        routinesListener = cb;
         return vi.fn();
       });
       vi.spyOn(firestoreService, 'subscribeLogs').mockImplementation((_uid, cb) => {
@@ -2583,7 +2600,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       const SyncContractHarness = () => {
         syncHook = useFitnessSync({
           exerciseDefsRef,
-          workoutsRef,
+          programsRef,
+          routinesRef,
           logsRef,
           appStateRef,
           commitFitnessSnapshot: commitReturnFalse
@@ -2611,13 +2629,13 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
 
       act(() => {
         syncHook.setSyncStatus('synced');
-        workoutsListener([{ type: 'added', doc: { id: 'rt-wo', data: () => ({ name: 'RT Workout', badge: 'RT', type: 'push', exercises: [], updatedAt: 999999 }), metadata: { hasPendingWrites: false } } }]);
+        routinesListener([{ type: 'added', doc: { id: 'rt-wo', data: () => ({ name: 'RT Routine', badge: 'RT', type: 'push', exerciseAssignments: [], updatedAt: 999999 }), metadata: { hasPendingWrites: false } } }]);
       });
       expect(syncHook.syncStatus).toBe('failed');
 
       act(() => {
         syncHook.setSyncStatus('synced');
-        logsListener([{ type: 'added', doc: { id: 'rt-log', data: () => ({ workoutId: 'w1', date: '2026-04-10', complete: true, durationMinutes: 20, sets: {}, updatedAt: 999999 }), metadata: { hasPendingWrites: false } } }]);
+        logsListener([{ type: 'added', doc: { id: 'rt-log', data: () => ({ routineId: 'w1', date: '2026-04-10', complete: true, durationMinutes: 20, sets: {}, updatedAt: 999999 }), metadata: { hasPendingWrites: false } } }]);
       });
       expect(syncHook.syncStatus).toBe('failed');
 
@@ -2635,9 +2653,10 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       let pendingActive = true;
 
       const exerciseDefsRef = { current: [...INITIAL_EXERCISE_DEFINITIONS] };
-      const workoutsRef = { current: [] as any[] };
+      const programsRef = { current: [...dummyPrograms] };
+      const routinesRef = { current: [...dummyRoutines] };
       const logsRef = { current: {} as Record<string, any> };
-      const appStateRef = { current: { cycleStart: '2026-04-10', weightLog: { '2026-04-10': 78.2 }, updatedAt: 1000 } as any };
+      const appStateRef = { current: makeTestAppState({ cycleStart: '2026-04-10', weightLog: { '2026-04-10': 78.2 }, updatedAt: 1000 }) as any };
 
       const commitSpy = vi.fn((partial: any) => {
         if (partial.appState) appStateRef.current = partial.appState;
@@ -2645,7 +2664,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
           success: true,
           snapshot: {
             exerciseDefinitions: exerciseDefsRef.current,
-            workouts: workoutsRef.current,
+            programs: programsRef.current,
+            routines: routinesRef.current,
             logs: logsRef.current,
             appState: appStateRef.current
           }
@@ -2657,19 +2677,23 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         return vi.fn();
       });
       vi.spyOn(firestoreService, 'getExerciseDefinitions').mockResolvedValue([]);
-      vi.spyOn(firestoreService, 'getWorkouts').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getPrograms').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getRoutines').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getLegacyWorkouts').mockResolvedValue([]);
       vi.spyOn(firestoreService, 'getLogs').mockResolvedValue({});
-      vi.spyOn(firestoreService, 'getAppState').mockResolvedValue({
+      vi.spyOn(firestoreService, 'getAppState').mockResolvedValue(makeTestAppState({
         cycleStart: '2026-04-10',
         weightLog: { '2026-04-10': 95 },
         updatedAt: 999999
-      });
+      }));
       vi.spyOn(firestoreService, 'saveAppState').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveExerciseDefinitionsBatch').mockResolvedValue(undefined);
-      vi.spyOn(firestoreService, 'saveWorkoutsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveProgramsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveRoutinesBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveLogsBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'subscribeExerciseDefinitions').mockImplementation(() => vi.fn());
-      vi.spyOn(firestoreService, 'subscribeWorkouts').mockImplementation(() => vi.fn());
+      vi.spyOn(firestoreService, 'subscribePrograms').mockImplementation(() => vi.fn());
+      vi.spyOn(firestoreService, 'subscribeRoutines').mockImplementation(() => vi.fn());
       vi.spyOn(firestoreService, 'subscribeLogs').mockImplementation(() => vi.fn());
       vi.spyOn(firestoreService, 'subscribeAppState').mockImplementation((_uid, cb) => {
         stateListener = cb;
@@ -2679,7 +2703,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       const SyncRollbackGuardHarness = () => {
         useFitnessSync({
           exerciseDefsRef,
-          workoutsRef,
+          programsRef,
+          routinesRef,
           logsRef,
           appStateRef,
           commitFitnessSnapshot: commitSpy,
@@ -2725,28 +2750,33 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       const resetEvents: string[] = [];
 
       const exerciseDefsRef = { current: [...INITIAL_EXERCISE_DEFINITIONS] };
-      const workoutsRef = { current: [...dummyWorkouts] };
+      const programsRef = { current: [...dummyPrograms] };
+      const routinesRef = { current: [...dummyRoutines] };
       const logsRef = {
         current: {
-          log_a: { id: 'log_a', workoutId: 'w1', date: '2026-04-10', complete: true, durationMinutes: 30, sets: {} }
+          log_a: makeTestSessionLog({ id: 'log_a', routineId: 'w1', date: '2026-04-10', complete: true, durationMinutes: 30, sets: {} })
         } as Record<string, SessionLog>
       };
-      const appStateRef = { current: { cycleStart: '2026-04-01', updatedAt: 100 } as AppState };
+      const appStateRef = { current: makeTestAppState({ cycleStart: '2026-04-01', updatedAt: 100 }) as AppState };
 
       vi.spyOn(await import('../lib/firebase'), 'onAuthStateChanged').mockImplementation((_auth, cb: any) => {
         authCb = cb;
         return vi.fn();
       });
       vi.spyOn(firestoreService, 'getExerciseDefinitions').mockResolvedValue([]);
-      vi.spyOn(firestoreService, 'getWorkouts').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getPrograms').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getRoutines').mockResolvedValue([]);
+      vi.spyOn(firestoreService, 'getLegacyWorkouts').mockResolvedValue([]);
       vi.spyOn(firestoreService, 'getLogs').mockResolvedValue({});
       vi.spyOn(firestoreService, 'getAppState').mockResolvedValue(null);
       vi.spyOn(firestoreService, 'saveAppState').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveExerciseDefinitionsBatch').mockResolvedValue(undefined);
-      vi.spyOn(firestoreService, 'saveWorkoutsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveProgramsBatch').mockResolvedValue(undefined);
+      vi.spyOn(firestoreService, 'saveRoutinesBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'saveLogsBatch').mockResolvedValue(undefined);
       vi.spyOn(firestoreService, 'subscribeExerciseDefinitions').mockImplementation(() => vi.fn());
-      vi.spyOn(firestoreService, 'subscribeWorkouts').mockImplementation(() => vi.fn());
+      vi.spyOn(firestoreService, 'subscribePrograms').mockImplementation(() => vi.fn());
+      vi.spyOn(firestoreService, 'subscribeRoutines').mockImplementation(() => vi.fn());
       vi.spyOn(firestoreService, 'subscribeLogs').mockImplementation(() => vi.fn());
       vi.spyOn(firestoreService, 'subscribeAppState').mockImplementation(() => vi.fn());
 
@@ -2754,7 +2784,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
         success: true,
         snapshot: {
           exerciseDefinitions: partial.exerciseDefinitions ?? exerciseDefsRef.current,
-          workouts: partial.workouts ?? workoutsRef.current,
+          programs: partial.programs ?? programsRef.current,
+          routines: partial.routines ?? routinesRef.current,
           logs: partial.logs ?? logsRef.current,
           appState: partial.appState ?? appStateRef.current
         }
@@ -2776,7 +2807,8 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       const SyncResetRaceHarness = () => {
         syncHook = useFitnessSync({
           exerciseDefsRef,
-          workoutsRef,
+          programsRef,
+          routinesRef,
           logsRef,
           appStateRef,
           commitFitnessSnapshot: stableCommit,
@@ -2827,7 +2859,7 @@ describe('Persistence, Account Isolation & Lifecycle Hardening Suite', () => {
       expect(syncHook.user?.uid).toBe(uidB);
 
       logsRef.current = {
-        log_b: { id: 'log_b', workoutId: 'w1', date: '2026-04-11', complete: true, durationMinutes: 25, sets: {} }
+        log_b: makeTestSessionLog({ id: 'log_b', routineId: 'w1', date: '2026-04-11', complete: true, durationMinutes: 25, sets: {} })
       };
       let switchDone = false;
       let switchPromise!: Promise<void>;

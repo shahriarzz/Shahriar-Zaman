@@ -3,8 +3,13 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { INITIAL_EXERCISE_DEFINITIONS, INITIAL_WORKOUTS } from '../types/initialData';
-import { Workout } from '../types/fitness';
+import {
+  INITIAL_EXERCISE_DEFINITIONS,
+  INITIAL_ROUTINES,
+  createInitialProgram,
+} from '../types/initialData';
+import { Routine, TrainingProgram } from '../types/fitness';
+import { makeTestAppState, makeTestProgram, makeTestRoutine, makeTestRoutineExercise } from './testFixtures';
 
 const mockBatchOps: Array<{ kind: 'set' | 'delete'; path: string; data?: any }>[] = [];
 let activeBatchOps: Array<{ kind: 'set' | 'delete'; path: string; data?: any }> = [];
@@ -13,6 +18,8 @@ const {
   mockGetRedirectResult,
   mockOnAuthStateChanged,
   mockSignInWithGoogle,
+  mockDeleteDoc,
+  mockSetDoc,
 } = vi.hoisted(() => ({
   mockGetRedirectResult: vi.fn().mockRejectedValue(new Error('OAuth redirect session expired')),
   mockOnAuthStateChanged: vi.fn((_auth: any, cb: (user: any) => void) => {
@@ -25,6 +32,8 @@ const {
       { code: 'auth/operation-not-supported-in-this-environment' }
     )
   ),
+  mockDeleteDoc: vi.fn().mockResolvedValue(undefined),
+  mockSetDoc: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock('@capacitor/core', () => ({
@@ -45,8 +54,8 @@ vi.mock('../lib/firebase', async (importOriginal) => {
         : segments.join('/'),
     }),
     collection: (_db: any, ...segments: string[]) => ({ path: segments.join('/') }),
-    setDoc: vi.fn().mockResolvedValue(undefined),
-    deleteDoc: vi.fn().mockResolvedValue(undefined),
+    setDoc: mockSetDoc,
+    deleteDoc: mockDeleteDoc,
     getDoc: vi.fn(),
     getDocs: vi.fn(),
     onSnapshot: vi.fn(() => () => {}),
@@ -67,7 +76,7 @@ vi.mock('../lib/firebase', async (importOriginal) => {
   };
 });
 
-import { deleteExerciseDefinitionWithWorkouts } from '../services/fitnessFirestore';
+import { saveRoutinesBatch, deleteRoutinesBatch } from '../services/fitnessFirestore';
 import { useFitnessExercises } from '../hooks/useFitnessExercises';
 import { useFitnessWorkouts } from '../hooks/useFitnessWorkouts';
 import { useFitnessSync } from '../hooks/useFitnessSync';
@@ -83,60 +92,61 @@ describe('Audit Batch A & Native Auth Boundary Tests', () => {
     vi.clearAllMocks();
   });
 
-  it('deleteExerciseDefinitionWithWorkouts orders setWorkouts before deleteDef and chunks cleanly > 400 ops (AUD-P1-001)', async () => {
-    const workouts: Workout[] = Array.from({ length: 405 }, (_, i) => ({
-      id: `wo-${i}`,
-      name: `Workout ${i}`,
-      badge: 'PUSH',
-      type: 'push',
-      exercises: [],
-    }));
+  it('saveRoutinesBatch and deleteRoutinesBatch chunk cleanly across > 400 Firestore batch ops (AUD-P1-001)', async () => {
+    const routines: Routine[] = Array.from({ length: 405 }, (_, i) =>
+      makeTestRoutine({
+        id: `rt-${i}`,
+        name: `Routine ${i}`,
+        badge: 'PUSH',
+        type: 'push',
+        exerciseAssignments: [],
+      })
+    );
 
-    await deleteExerciseDefinitionWithWorkouts('uid-123', 'ex-del', workouts);
+    await saveRoutinesBatch('uid-123', routines);
 
     expect(mockBatchOps.length).toBe(2);
     expect(mockBatchOps[0].length).toBe(400);
     expect(mockBatchOps[0].every(op => op.kind === 'set')).toBe(true);
+    expect(mockBatchOps[1].length).toBe(5);
+    expect(mockBatchOps[1].every(op => op.kind === 'set')).toBe(true);
+    expect(mockBatchOps[1][4].path).toBe('users/uid-123/routines/rt-404');
+    expect(activeBatchOps.length).toBe(5);
 
-    expect(mockBatchOps[1].length).toBe(6);
-    expect(mockBatchOps[1].slice(0, 5).every(op => op.kind === 'set')).toBe(true);
-    expect(mockBatchOps[1][5]).toEqual({ kind: 'delete', path: 'users/uid-123/exerciseDefinitions/ex-del' });
-    expect(activeBatchOps.length).toBe(6);
+    mockBatchOps.length = 0;
+    await deleteRoutinesBatch('uid-123', routines.map(r => r.id));
+    expect(mockBatchOps.length).toBe(2);
+    expect(mockBatchOps[0].length).toBe(400);
+    expect(mockBatchOps[0].every(op => op.kind === 'delete')).toBe(true);
+    expect(mockBatchOps[1].length).toBe(5);
+    expect(mockBatchOps[1][4]).toEqual({ kind: 'delete', path: 'users/uid-123/routines/rt-404' });
   });
 
-  it('useFitnessExercises.deleteExerciseDefinition stamps updatedAt ONLY on modified workouts', async () => {
-    const unmodifiedUpdatedAt = 12345;
-    const initialWos: Workout[] = [
-      {
-        id: 'wo-affected',
-        name: 'Affected',
+  it('useFitnessExercises.archiveExerciseDefinition preserves routine references non-destructively while permanentlyDeleteUnusedExerciseDefinition guards referenced defs', async () => {
+    const initialRoutines: Routine[] = [
+      makeTestRoutine({
+        id: 'rt-used',
+        name: 'Used Routine',
         badge: 'PUSH',
         type: 'push',
-        exercises: [{ exerciseDefinitionId: 'e1', sets: 3, reps: '8' }],
-        updatedAt: unmodifiedUpdatedAt,
-      },
-      {
-        id: 'wo-untouched',
-        name: 'Untouched',
-        badge: 'PULL',
-        type: 'pull',
-        exercises: [{ exerciseDefinitionId: 'e2', sets: 3, reps: '8' }],
-        updatedAt: unmodifiedUpdatedAt,
-      },
+        exerciseAssignments: [makeTestRoutineExercise({ id: 're-1', exerciseDefinitionId: 'e1' })],
+      }),
     ];
+    const initialPrograms: TrainingProgram[] = [makeTestProgram(createInitialProgram('2026-10-01'))];
 
     const exerciseDefsRef = { current: [...INITIAL_EXERCISE_DEFINITIONS] };
-    const workoutsRef = { current: [...initialWos] };
+    const programsRef = { current: [...initialPrograms] };
+    const routinesRef = { current: [...initialRoutines] };
     const logsRef = { current: {} };
-    const appStateRef = { current: { cycleStart: '2026-10-01' } };
-    let committedWorkouts: Workout[] = [];
+    const appStateRef = { current: makeTestAppState({ cycleStart: '2026-10-01' }) };
     const commitFitnessSnapshot = vi.fn((partial: any) => {
-      if (partial.workouts) committedWorkouts = partial.workouts;
+      if (partial.exerciseDefinitions) exerciseDefsRef.current = partial.exerciseDefinitions;
       return {
         success: true,
         snapshot: {
           exerciseDefinitions: partial.exerciseDefinitions ?? exerciseDefsRef.current,
-          workouts: partial.workouts ?? workoutsRef.current,
+          programs: partial.programs ?? programsRef.current,
+          routines: partial.routines ?? routinesRef.current,
           logs: logsRef.current,
           appState: appStateRef.current,
         },
@@ -151,11 +161,12 @@ describe('Audit Batch A & Native Auth Boundary Tests', () => {
       hookApi = useFitnessExercises({
         user: { uid: 'uid-abc' } as any,
         exerciseDefsRef,
-        workoutsRef,
+        programsRef,
+        routinesRef,
         logsRef,
         appStateRef,
         commitFitnessSnapshot,
-        pushAutoBackup: vi.fn().mockResolvedValue(undefined),
+        pushAutoBackup: vi.fn().mockResolvedValue({ success: true }),
         setSyncStatus: vi.fn(),
         setSyncError: vi.fn(),
       });
@@ -167,43 +178,48 @@ describe('Audit Batch A & Native Auth Boundary Tests', () => {
         root.render(React.createElement(Harness));
       });
 
+      // Archiving an in-use exercise marks archivedAt without mutating routinesRef
       await act(async () => {
-        await hookApi!.deleteExerciseDefinition('e1');
+        await hookApi!.archiveExerciseDefinition('e1');
       });
+      const archivedDef = exerciseDefsRef.current.find(d => d.id === 'e1')!;
+      expect(typeof archivedDef.archivedAt).toBe('number');
+      expect(routinesRef.current[0].exerciseAssignments).toHaveLength(1);
+      expect(mockSetDoc).toHaveBeenCalledTimes(1);
 
-      const affected = committedWorkouts.find(w => w.id === 'wo-affected')!;
-      const untouched = committedWorkouts.find(w => w.id === 'wo-untouched')!;
-      expect(affected.exercises).toHaveLength(0);
-      expect(affected.updatedAt).not.toBe(unmodifiedUpdatedAt);
-      expect(untouched.updatedAt).toBe(unmodifiedUpdatedAt);
+      // Permanent purge refuses while referenced in routine
+      const blockedPurge = await hookApi!.permanentlyDeleteUnusedExerciseDefinition('e1');
+      expect(blockedPurge.success).toBe(false);
+      expect(mockDeleteDoc).not.toHaveBeenCalled();
 
-      // Cloud batch wrote ONLY the 1 modified workout + 1 deleteDef (not wo-untouched!)
-      expect(mockBatchOps).toHaveLength(1);
-      expect(mockBatchOps[0]).toHaveLength(2);
-      expect(mockBatchOps[0][0].path).toBe('users/uid-abc/workouts/wo-affected');
-      expect(mockBatchOps[0][1]).toEqual({ kind: 'delete', path: 'users/uid-abc/exerciseDefinitions/e1' });
+      // Unreferenced exercise definition can be purged permanently
+      const cleanPurge = await hookApi!.permanentlyDeleteUnusedExerciseDefinition('e2');
+      expect(cleanPurge.success).toBe(true);
+      expect(mockDeleteDoc).toHaveBeenCalledTimes(1);
     } finally {
       act(() => root.unmount());
       container.remove();
     }
   });
 
-  it('useFitnessWorkouts.updateWorkout updates only the single target workout (AUD-P2-004)', async () => {
-    const initialWos = INITIAL_WORKOUTS.slice(0, 2);
+  it('useFitnessWorkouts.updateRoutine updates only the single target routine (AUD-P2-004)', async () => {
+    const initialRoutines = INITIAL_ROUTINES.slice(0, 2);
     const exerciseDefsRef = { current: [...INITIAL_EXERCISE_DEFINITIONS] };
-    const workoutsRef = { current: [...initialWos] };
+    const programsRef = { current: [createInitialProgram('2026-10-01')] };
+    const routinesRef = { current: [...initialRoutines] };
     const logsRef = { current: {} };
-    const appStateRef = { current: { cycleStart: '2026-10-01' } };
+    const appStateRef = { current: makeTestAppState({ cycleStart: '2026-10-01' }) };
     const commitFitnessSnapshot = vi.fn((partial: any) => ({
       success: true,
       snapshot: {
         exerciseDefinitions: exerciseDefsRef.current,
-        workouts: partial.workouts ?? workoutsRef.current,
+        programs: programsRef.current,
+        routines: partial.routines ?? routinesRef.current,
         logs: logsRef.current,
         appState: appStateRef.current,
       },
     }));
-    const pushAutoBackup = vi.fn().mockResolvedValue(undefined);
+    const pushAutoBackup = vi.fn().mockResolvedValue({ success: true });
 
     let hookApi: ReturnType<typeof useFitnessWorkouts> | null = null;
     const container = document.createElement('div');
@@ -212,7 +228,9 @@ describe('Audit Batch A & Native Auth Boundary Tests', () => {
     const Harness = () => {
       hookApi = useFitnessWorkouts({
         user: null,
-        workoutsRef,
+        programsRef,
+        routinesRef,
+        exerciseDefsRef,
         logsRef,
         appStateRef,
         commitFitnessSnapshot,
@@ -228,15 +246,15 @@ describe('Audit Batch A & Native Auth Boundary Tests', () => {
         root.render(React.createElement(Harness));
       });
 
-      const modifiedTarget: Workout = { ...initialWos[0], name: 'Renamed Push A' };
+      const modifiedTarget: Routine = { ...initialRoutines[0], name: 'Renamed Push A' };
       await act(async () => {
-        await hookApi!.updateWorkout(modifiedTarget, { syncCloud: false, recordBackup: false });
+        await hookApi!.updateRoutine(modifiedTarget, { syncCloud: false, recordBackup: false });
       });
 
       expect(commitFitnessSnapshot).toHaveBeenCalledTimes(1);
-      const passedWorkouts = commitFitnessSnapshot.mock.calls[0][0].workouts as Workout[];
-      expect(passedWorkouts[0].name).toBe('Renamed Push A');
-      expect(passedWorkouts[1]).toBe(initialWos[1]);
+      const passedRoutines = commitFitnessSnapshot.mock.calls[0][0].routines as Routine[];
+      expect(passedRoutines[0].name).toBe('Renamed Push A');
+      expect(passedRoutines[1]).toBe(initialRoutines[1]);
       expect(pushAutoBackup).not.toHaveBeenCalled();
     } finally {
       act(() => root.unmount());
@@ -249,20 +267,23 @@ describe('Audit Batch A & Native Auth Boundary Tests', () => {
     document.body.appendChild(container);
     const root = createRoot(container);
     let syncState: ReturnType<typeof useFitnessSync> | null = null;
+    const initialPrograms = [createInitialProgram('2026-10-01')];
 
     const Probe: React.FC = () => {
       syncState = useFitnessSync({
         exerciseDefsRef: { current: INITIAL_EXERCISE_DEFINITIONS },
-        workoutsRef: { current: INITIAL_WORKOUTS },
+        programsRef: { current: initialPrograms },
+        routinesRef: { current: INITIAL_ROUTINES },
         logsRef: { current: {} },
-        appStateRef: { current: { cycleStart: '2026-10-01' } },
+        appStateRef: { current: makeTestAppState({ cycleStart: '2026-10-01' }) },
         commitFitnessSnapshot: vi.fn(() => ({
           success: true,
           snapshot: {
             exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-            workouts: INITIAL_WORKOUTS,
+            programs: initialPrograms,
+            routines: INITIAL_ROUTINES,
             logs: {},
-            appState: { cycleStart: '2026-10-01' },
+            appState: makeTestAppState({ cycleStart: '2026-10-01' }),
           },
         })),
       });

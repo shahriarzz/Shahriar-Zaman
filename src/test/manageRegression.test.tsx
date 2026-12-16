@@ -11,9 +11,14 @@ import { ProgramIdentityCard } from '../components/manage/ProgramIdentityCard';
 import { AccountSection } from '../components/manage/AccountSection';
 import { DataMaintenanceSection } from '../components/manage/DataMaintenanceSection';
 import { ConfirmProvider } from '../context/ConfirmContext';
-import { FitnessContext, FitnessContextType } from '../context/FitnessContext';
-import { INITIAL_WORKOUTS, INITIAL_EXERCISE_DEFINITIONS } from '../types/initialData';
-import { Workout } from '../types/fitness';
+import { FitnessContext } from '../context/FitnessContext';
+import {
+  INITIAL_ROUTINES,
+  INITIAL_EXERCISE_DEFINITIONS,
+  createInitialProgram,
+} from '../types/initialData';
+import { Routine, TrainingProgram } from '../types/fitness';
+import { createMockFitnessContext, makeTestProgram, makeTestRoutine, makeTestRoutineExercise } from './testFixtures';
 
 vi.mock('../utils/haptics', () => ({
   haptics: {
@@ -34,65 +39,6 @@ function setInputValue(input: HTMLInputElement | HTMLTextAreaElement, value: str
   nativeSetter?.call(input, value);
   input.dispatchEvent(new Event('input', { bubbles: true }));
   input.dispatchEvent(new Event('change', { bubbles: true }));
-}
-
-function createMockFitnessContext(overrides: Partial<FitnessContextType> = {}): FitnessContextType {
-  return {
-    user: null,
-    loading: false,
-    syncStatus: 'idle',
-    syncError: null,
-    login: vi.fn().mockResolvedValue(undefined),
-    logout: vi.fn().mockResolvedValue(undefined),
-    retrySync: vi.fn(),
-    accountResetStatus: 'idle',
-    accountResetError: null,
-    retryAccountReset: vi.fn().mockResolvedValue({ success: true }),
-    exerciseDefinitions: INITIAL_EXERCISE_DEFINITIONS,
-    workouts: INITIAL_WORKOUTS,
-    logs: {},
-    appState: { cycleStart: '2026-10-01' },
-    databaseLifecycleState: { phase: 'ready' },
-    retryStorageCommit: vi.fn().mockReturnValue({ success: true }),
-    addExerciseDefinition: vi.fn().mockResolvedValue({
-      id: 'ex-new-custom',
-      name: 'Hammer Curl',
-      target: 'Biceps',
-      equipment: 'Dumbbell',
-      instructions: '',
-      tags: [],
-    }),
-    updateExerciseDefinition: vi.fn(),
-    deleteExerciseDefinition: vi.fn(),
-    setWorkouts: vi.fn(),
-    assignExerciseToWorkout: vi.fn(),
-    removeExerciseFromWorkout: vi.fn(),
-    updateWorkoutExerciseProgramming: vi.fn(),
-    deleteWorkout: vi.fn(),
-    addLog: vi.fn().mockResolvedValue({ success: true, localPersisted: true, cloudPersisted: false, cloudAttempted: false }),
-    deleteLog: vi.fn(),
-    resetLogs: vi.fn().mockResolvedValue(undefined),
-    updateCycleStart: vi.fn().mockResolvedValue(undefined),
-    commitFitnessSnapshot: vi.fn(),
-    activeSession: null,
-    startActiveSession: vi.fn(),
-    updateActiveSessionSets: vi.fn(),
-    clearActiveSession: vi.fn(),
-    logBodyWeight: vi.fn(),
-    deleteBodyWeight: vi.fn(),
-    pushAutoBackup: vi.fn().mockResolvedValue({ success: true }),
-    getAutoBackups: vi.fn().mockReturnValue([]),
-    clearAutoBackups: vi.fn().mockResolvedValue({ success: true }),
-    restoreAutoBackup: vi.fn().mockResolvedValue({ success: true, message: 'Restored', restoreStatus: 'restored_locally' }),
-    createManualBackup: vi.fn().mockResolvedValue({ success: true, message: 'Savepoint created' }),
-    exportBackup: vi.fn().mockReturnValue('{"workouts":[],"logs":{}}'),
-    importBackup: vi.fn().mockResolvedValue({ success: true, message: 'Backup imported successfully', restoreStatus: 'restored_locally' }),
-    retryPendingCloudSync: vi.fn().mockResolvedValue({ success: true, message: 'Synced', restoreStatus: 'fully_synced' }),
-    isBackupsLoading: false,
-    hasPendingCloudSync: false,
-    pendingCloudSyncError: null,
-    ...overrides,
-  };
 }
 
 describe('Manage Subsystem Regression & Defect Verification Suite', () => {
@@ -117,21 +63,37 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
   describe('1. WorkoutEditor Index-Safe Mutation & Exercise Management', () => {
     const defA = INITIAL_EXERCISE_DEFINITIONS[0];
     const defB = INITIAL_EXERCISE_DEFINITIONS[1];
-    const baseWorkout: Workout = {
+    const baseRoutine: Routine = makeTestRoutine({
       id: 'wo-push-test',
       name: 'Push Protocol Test',
       badge: 'PUSH TEST',
       type: 'push',
-      isCore: true,
-      cycleDay: 1,
-      exercises: [
-        { exerciseDefinitionId: defA.id, sets: 3, reps: '8-10', rest: '90s', tags: [], note: '' },
-        { exerciseDefinitionId: defB.id, sets: 4, reps: '12', rest: '60s', tags: [], note: '' },
+      exerciseAssignments: [
+        makeTestRoutineExercise({
+          id: 'assign-a',
+          exerciseDefinitionId: defA.id,
+          order: 0,
+          prescribedSets: 3,
+          prescribedReps: '8-10',
+          restSeconds: 90,
+          tags: [],
+          note: '',
+        }),
+        makeTestRoutineExercise({
+          id: 'assign-b',
+          exerciseDefinitionId: defB.id,
+          order: 1,
+          prescribedSets: 4,
+          prescribedReps: '12',
+          restSeconds: 60,
+          tags: [],
+          note: '',
+        }),
       ],
-    };
+    });
 
-    it('updates sets, reps, rest, note, and priority/daily tags strictly on the targeted exercise row without mutating sibling rows', () => {
-      const onSaveWorkout = vi.fn();
+    it('updates sets, reps, rest, note, and priority/daily tags strictly on the targeted exercise row and commits on Save Routine', async () => {
+      const onSaveRoutine = vi.fn().mockResolvedValue(undefined);
       const mockFitness = createMockFitnessContext();
 
       act(() => {
@@ -139,9 +101,9 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
           <FitnessContext.Provider value={mockFitness}>
             <ConfirmProvider>
               <WorkoutEditor
-                workout={baseWorkout}
-                allWorkouts={[baseWorkout]}
-                onSaveWorkout={onSaveWorkout}
+                routine={baseRoutine}
+                allRoutines={[baseRoutine]}
+                onSaveRoutine={onSaveRoutine}
                 onOpenExerciseEditor={vi.fn()}
                 onBack={vi.fn()}
               />
@@ -150,7 +112,6 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
         );
       });
 
-      // Expand only the second exercise (index 1)
       const expandButtons = Array.from(
         container.querySelectorAll('button[aria-controls^="workout-ex-panel-"]')
       ).filter((b) => b.getAttribute('aria-label') !== 'Expand exercise details') as HTMLButtonElement[];
@@ -160,19 +121,15 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
         expandButtons[1].click();
       });
 
-      expect(container.querySelector(`#workout-ex-panel-${defA.id}-0`)).toBeNull();
-      const secondPanel = container.querySelector(`#workout-ex-panel-${defB.id}-1`);
+      expect(container.querySelector('#workout-ex-panel-assign-a')).toBeNull();
+      const secondPanel = container.querySelector('#workout-ex-panel-assign-b');
       expect(secondPanel).toBeTruthy();
 
-      // Increase sets on row 1 (4 -> 5) and ensure row 0 remains untouched (sets === 3)
+      // Increase sets on row 1 (4 -> 5)
       const incBtn = secondPanel!.querySelector('button[aria-label="Increase sets"]') as HTMLButtonElement;
       act(() => {
         incBtn.click();
       });
-      expect(onSaveWorkout).toHaveBeenCalledTimes(1);
-      let saved = onSaveWorkout.mock.calls[0][0] as Workout;
-      expect(saved.exercises[0].sets).toBe(3);
-      expect(saved.exercises[1].sets).toBe(5);
 
       // Update rep range on row 1
       const repInput = Array.from(secondPanel!.querySelectorAll('input')).find(
@@ -181,9 +138,6 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
       act(() => {
         setInputValue(repInput, '15');
       });
-      saved = onSaveWorkout.mock.calls[1][0] as Workout;
-      expect(saved.exercises[0].reps).toBe('8-10');
-      expect(saved.exercises[1].reps).toBe('15');
 
       // Toggle Priority chip on row 1
       const priorityBtn = Array.from(secondPanel!.querySelectorAll('button')).find((b) =>
@@ -192,13 +146,29 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
       act(() => {
         priorityBtn.click();
       });
-      saved = onSaveWorkout.mock.calls[2][0] as Workout;
-      expect(saved.exercises[0].tags).toEqual([]);
-      expect(saved.exercises[1].tags).toEqual(['priority']);
+
+      // Draft edits do not fire onSaveRoutine until Save Routine is clicked
+      expect(onSaveRoutine).not.toHaveBeenCalled();
+
+      const saveBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.trim() === 'Save Routine'
+      ) as HTMLButtonElement;
+      await act(async () => {
+        saveBtn.click();
+      });
+
+      expect(onSaveRoutine).toHaveBeenCalledTimes(1);
+      const saved = onSaveRoutine.mock.calls[0][0] as Routine;
+      expect(saved.exerciseAssignments[0].prescribedSets).toBe(3);
+      expect(saved.exerciseAssignments[0].prescribedReps).toBe('8-10');
+      expect(saved.exerciseAssignments[0].tags).toEqual([]);
+      expect(saved.exerciseAssignments[1].prescribedSets).toBe(5);
+      expect(saved.exerciseAssignments[1].prescribedReps).toBe('15');
+      expect(saved.exerciseAssignments[1].tags).toEqual(['priority']);
     });
 
-    it('removes only the targeted exercise row after confirmation when exercises lack an explicit id property', async () => {
-      const onSaveWorkout = vi.fn();
+    it('removes only the targeted exercise row after confirmation and persists via Save Routine', async () => {
+      const onSaveRoutine = vi.fn().mockResolvedValue(undefined);
       const mockFitness = createMockFitnessContext();
 
       act(() => {
@@ -206,9 +176,9 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
           <FitnessContext.Provider value={mockFitness}>
             <ConfirmProvider>
               <WorkoutEditor
-                workout={baseWorkout}
-                allWorkouts={[baseWorkout]}
-                onSaveWorkout={onSaveWorkout}
+                routine={baseRoutine}
+                allRoutines={[baseRoutine]}
+                onSaveRoutine={onSaveRoutine}
                 onOpenExerciseEditor={vi.fn()}
                 onBack={vi.fn()}
               />
@@ -224,7 +194,7 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
         expandButtons[1].click();
       });
 
-      const secondPanel = container.querySelector(`#workout-ex-panel-${defB.id}-1`)!;
+      const secondPanel = container.querySelector('#workout-ex-panel-assign-b')!;
       const removeBtn = Array.from(secondPanel.querySelectorAll('button')).find(
         (b) => b.textContent?.trim() === 'Remove'
       ) as HTMLButtonElement;
@@ -233,25 +203,29 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
         removeBtn.click();
       });
 
-      const confirmBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('EXECUTE') || b.textContent?.includes('Confirm') || b.textContent?.includes('Remove')
-      );
       const modalBtns = Array.from(document.body.querySelectorAll('[role="alertdialog"] button, [role="dialog"] button')) as HTMLButtonElement[];
-      const confirmDeleteBtn = modalBtns[modalBtns.length - 1] ?? confirmBtn;
+      const confirmDeleteBtn = modalBtns[modalBtns.length - 1];
       expect(confirmDeleteBtn).toBeTruthy();
 
       await act(async () => {
-        confirmDeleteBtn!.click();
+        confirmDeleteBtn.click();
       });
 
-      expect(onSaveWorkout).toHaveBeenCalledTimes(1);
-      const saved = onSaveWorkout.mock.calls[0][0] as Workout;
-      expect(saved.exercises).toHaveLength(1);
-      expect(saved.exercises[0].exerciseDefinitionId).toBe(defA.id);
+      const saveBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.trim() === 'Save Routine'
+      ) as HTMLButtonElement;
+      await act(async () => {
+        saveBtn.click();
+      });
+
+      expect(onSaveRoutine).toHaveBeenCalledTimes(1);
+      const saved = onSaveRoutine.mock.calls[0][0] as Routine;
+      expect(saved.exerciseAssignments).toHaveLength(1);
+      expect(saved.exerciseAssignments[0].exerciseDefinitionId).toBe(defA.id);
     });
 
-    it('reorders exercises cleanly and supports recovery rest notes & empty library search', () => {
-      const onSaveWorkout = vi.fn();
+    it('reorders exercises cleanly and supports recovery rest notes & empty library search', async () => {
+      const onSaveRoutine = vi.fn().mockResolvedValue(undefined);
       const mockFitness = createMockFitnessContext();
 
       act(() => {
@@ -259,9 +233,9 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
           <FitnessContext.Provider value={mockFitness}>
             <ConfirmProvider>
               <WorkoutEditor
-                workout={baseWorkout}
-                allWorkouts={[baseWorkout]}
-                onSaveWorkout={onSaveWorkout}
+                routine={baseRoutine}
+                allRoutines={[baseRoutine]}
+                onSaveRoutine={onSaveRoutine}
                 onOpenExerciseEditor={vi.fn()}
                 onBack={vi.fn()}
               />
@@ -274,8 +248,15 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
       act(() => {
         (moveDownBtns[0] as HTMLButtonElement).click();
       });
-      const reordered = onSaveWorkout.mock.calls[0][0] as Workout;
-      expect(reordered.exercises.map((e) => e.exerciseDefinitionId)).toEqual([defB.id, defA.id]);
+      const saveBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.trim() === 'Save Routine'
+      ) as HTMLButtonElement;
+      await act(async () => {
+        saveBtn.click();
+      });
+
+      const reordered = onSaveRoutine.mock.calls[0][0] as Routine;
+      expect(reordered.exerciseAssignments.map((e) => e.exerciseDefinitionId)).toEqual([defB.id, defA.id]);
 
       // Add Exercise search empty state
       const addExBtn = Array.from(container.querySelectorAll('button')).find((b) =>
@@ -284,31 +265,29 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
       act(() => {
         addExBtn.click();
       });
-      const searchLib = container.querySelector('input[placeholder*="Search library"]') as HTMLInputElement;
+      const searchLib = container.querySelector('input[placeholder*="Search active exercises"]') as HTMLInputElement;
       act(() => {
         setInputValue(searchLib, 'zzzz-unknown-movement');
       });
-      expect(container.textContent).toContain('No matching exercises found in library.');
+      expect(container.textContent).toContain('No matching active exercises found in library.');
 
       // Rest day recovery checkpoints
-      const restWorkout: Workout = {
+      const restRoutine: Routine = makeTestRoutine({
         id: 'wo-rest',
         name: 'Recovery Day',
         badge: 'REST',
         type: 'rest',
-        isCore: true,
-        cycleDay: 4,
-        exercises: [],
+        exerciseAssignments: [],
         restNotes: ['Walk 8,000 steps'],
-      };
+      });
       act(() => {
         root.render(
           <FitnessContext.Provider value={mockFitness}>
             <ConfirmProvider>
               <WorkoutEditor
-                workout={restWorkout}
-                allWorkouts={[restWorkout]}
-                onSaveWorkout={onSaveWorkout}
+                routine={restRoutine}
+                allRoutines={[restRoutine]}
+                onSaveRoutine={onSaveRoutine}
                 onOpenExerciseEditor={vi.fn()}
                 onBack={vi.fn()}
               />
@@ -322,23 +301,50 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
   });
 
   describe('2. CycleEditor, ExerciseLibrary & ProgramIdentityCard', () => {
-    it('renders 8 sequential cycle slots, malformed review banner, and auxiliary workouts in CycleEditor', () => {
-      const onSelectWorkout = vi.fn();
-      const workoutsWithIssues: Workout[] = [
-        ...INITIAL_WORKOUTS,
-        { id: 'malformed-dup', name: 'Broken Duplicate Day 1', badge: 'DUP', type: 'push', isCore: true, cycleDay: 1, exercises: [] },
-        { id: 'bonus-cond', name: 'Bonus Conditioning', badge: 'BONUS', type: 'custom', isCore: false, cycleDay: null as any, exercises: [] },
-      ];
+    it('renders 8 sequential rotation slots, schedule validation warnings, and empty state in CycleEditor', () => {
+      const onSelectRoutine = vi.fn();
+      const baseProgram = createInitialProgram('2026-10-01');
+      const mockFitness = createMockFitnessContext({ activeProgram: null, programs: [] });
 
       act(() => {
-        root.render(<CycleEditor workouts={workoutsWithIssues} onSelectWorkout={onSelectWorkout} />);
+        root.render(
+          <FitnessContext.Provider value={mockFitness}>
+            <CycleEditor program={null} routines={INITIAL_ROUTINES} onSelectRoutine={onSelectRoutine} />
+          </FitnessContext.Provider>
+        );
+      });
+      expect(container.textContent).toContain('No Program Selected');
+
+      const programWithWarning: TrainingProgram = makeTestProgram({
+        ...baseProgram,
+        schedule: {
+          mode: 'rotation',
+          anchorDate: '2026-10-01',
+          cycleLength: 8,
+          progressionMode: 'carry_forward',
+          slots: [
+            ...(baseProgram.schedule.mode === 'rotation' ? baseProgram.schedule.slots.slice(0, 7) : []),
+            { position: 8, kind: 'routine', routineId: 'missing-routine-id' },
+          ],
+        },
+      });
+
+      act(() => {
+        root.render(
+          <FitnessContext.Provider value={mockFitness}>
+            <CycleEditor
+              program={programWithWarning}
+              routines={INITIAL_ROUTINES}
+              onSelectRoutine={onSelectRoutine}
+            />
+          </FitnessContext.Provider>
+        );
       });
 
       const slots = container.querySelectorAll('[data-testid^="cycle-slot-"]');
       expect(slots).toHaveLength(8);
-      expect(container.querySelector('[data-testid="malformed-core-section"]')).toBeTruthy();
-      expect(container.textContent).toContain('Broken Duplicate Day 1');
-      expect(container.textContent).toContain('Bonus Conditioning');
+      expect(container.textContent).toContain('Schedule validation warnings');
+      expect(container.textContent).toContain('Unassigned Training Day');
     });
 
     it('filters ExerciseLibrary by search query and muscle group and renders empty state fallback', () => {
@@ -349,20 +355,45 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
       act(() => {
         root.render(
           <FitnessContext.Provider value={mockFitness}>
-            <ExerciseLibrary
-              workouts={INITIAL_WORKOUTS}
-              onOpenExerciseEditor={onOpenExerciseEditor}
-              onCreateNewExercise={onCreateNewExercise}
-            />
+            <ConfirmProvider>
+              <ExerciseLibrary
+                routines={INITIAL_ROUTINES}
+                onOpenExerciseEditor={onOpenExerciseEditor}
+                onCreateNewExercise={onCreateNewExercise}
+              />
+            </ConfirmProvider>
           </FitnessContext.Provider>
         );
       });
 
-      const searchInput = container.querySelector('input[placeholder*="Search exercises"]') as HTMLInputElement;
+      const searchInput = container.querySelector('input[aria-label="Search Exercise Library"]') as HTMLInputElement;
       act(() => {
         setInputValue(searchInput, 'zzznomatch');
       });
-      expect(container.textContent).toContain('No exercises match your search');
+      expect(container.textContent).toContain('No exercises match your filters');
+
+      // Reset filters then clear library to hit '+ New Exercise' empty action
+      const resetFiltersBtn = Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Reset Filters'
+      ) as HTMLButtonElement;
+      expect(resetFiltersBtn).toBeTruthy();
+      act(() => {
+        resetFiltersBtn.click();
+      });
+
+      act(() => {
+        root.render(
+          <FitnessContext.Provider value={createMockFitnessContext({ exerciseDefinitions: [] })}>
+            <ConfirmProvider>
+              <ExerciseLibrary
+                routines={INITIAL_ROUTINES}
+                onOpenExerciseEditor={onOpenExerciseEditor}
+                onCreateNewExercise={onCreateNewExercise}
+              />
+            </ConfirmProvider>
+          </FitnessContext.Provider>
+        );
+      });
 
       const newExEmptyBtn = Array.from(container.querySelectorAll('button')).find(
         (b) => b.textContent?.trim() === '+ New Exercise'
@@ -373,18 +404,26 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
       expect(onCreateNewExercise).toHaveBeenCalledTimes(1);
     });
 
-    it('renders ProgramIdentityCard empty state vs populated cycle breakdown', () => {
+    it('renders ProgramIdentityCard empty state vs populated rotation breakdown', () => {
       const onEditProgram = vi.fn();
       act(() => {
-        root.render(<ProgramIdentityCard workouts={[]} onEditProgram={onEditProgram} />);
+        root.render(<ProgramIdentityCard activeProgram={null} routines={[]} onEditProgram={onEditProgram} />);
       });
       expect(container.textContent).toContain('No Active Program');
 
+      const initialProgram = createInitialProgram('2026-10-01');
       act(() => {
-        root.render(<ProgramIdentityCard workouts={INITIAL_WORKOUTS} onEditProgram={onEditProgram} />);
+        root.render(
+          <ProgramIdentityCard
+            activeProgram={initialProgram}
+            routines={INITIAL_ROUTINES}
+            onEditProgram={onEditProgram}
+          />
+        );
       });
-      expect(container.textContent).toContain('8-Day Routine Cycle');
-      expect(container.textContent).toContain('6 workouts · 2 rest days');
+      expect(container.textContent).toContain(initialProgram.name);
+      expect(container.textContent).toContain('8-Day Rotation');
+      expect(container.textContent).toContain('6 training days · 2 rest');
     });
   });
 
@@ -429,15 +468,14 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
     });
 
     it('renders DataMaintenanceSection readable empty restore points, paste validation error, and pending cloud sync retry', async () => {
-      const importBackup = vi.fn().mockResolvedValue({
+      const validateBackupImport = vi.fn().mockReturnValue({
         success: false,
         message: 'Invalid JSON string: Failed to parse backup.',
-        restoreStatus: 'failed',
       });
       const mockFitness = createMockFitnessContext({
         hasPendingCloudSync: true,
         pendingCloudSyncError: 'Offline quota paused',
-        importBackup,
+        validateBackupImport,
       });
 
       act(() => {
@@ -468,7 +506,7 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
       });
       expect(mockFitness.retryPendingCloudSync).toHaveBeenCalledTimes(1);
 
-      // Paste JSON error surfacing
+      // Paste JSON error surfacing via 2-step Preview Import
       const pasteToggle = Array.from(container.querySelectorAll('button')).find((b) =>
         b.textContent?.includes('Paste JSON')
       ) as HTMLButtonElement;
@@ -479,31 +517,36 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
       act(() => {
         setInputValue(textarea, '{bad json');
       });
-      const restoreBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('Restore from JSON')
+      const previewBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Preview Import')
       ) as HTMLButtonElement;
       await act(async () => {
-        restoreBtn.click();
+        previewBtn.click();
       });
-      expect(importBackup).toHaveBeenCalledWith('{bad json');
+      expect(validateBackupImport).toHaveBeenCalledWith('{bad json', { importUnitSystem: 'metric' });
       expect(container.textContent).toContain('Invalid JSON string');
     });
   });
 
   describe('4. ProgramEditor Navigation, Mode Switch & Drill-Down State Preservation', () => {
-    it('supports Back to Manage exit, Cycle/Exercises mode toggle, multi-level drill-down, and preserves activeMode across drill-downs', async () => {
+    it('supports Back to Manage exit, Setup/Exercises mode toggle, multi-level drill-down, and preserves activeArea across drill-downs', async () => {
       const onBackToManage = vi.fn();
-      const updateWorkoutExerciseProgramming = vi.fn().mockResolvedValue(undefined);
+      const updateRoutineExercise = vi.fn().mockResolvedValue(undefined);
       const addExerciseDefinition = vi.fn().mockResolvedValue({
         id: 'ex-created',
         name: 'Cable Fly',
         target: 'Chest',
-        equipment: 'Cable',
+        primaryMuscles: ['chest'],
+        secondaryMuscles: [],
+        equipment: ['cable'],
+        loadMode: 'external',
+        trackingMode: 'weight_reps',
+        laterality: 'bilateral',
         instructions: '',
         tags: [],
       });
       const mockFitness = createMockFitnessContext({
-        updateWorkoutExerciseProgramming,
+        updateRoutineExercise,
         addExerciseDefinition,
       });
 
@@ -517,7 +560,7 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
         );
       });
 
-      expect(container.textContent).toContain('Program Configuration');
+      expect(container.textContent).toContain('Training Management');
       expect(container.querySelector('[data-testid="cycle-list"]')).toBeTruthy();
 
       // Switch to Exercises mode -> drill into ExerciseEditor -> Cancel -> preserves Exercises mode
@@ -544,23 +587,26 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
       act(() => {
         cancelExBtn.click();
       });
-      // Still in Exercises mode after exiting ExerciseEditor
       expect(container.textContent).toContain('Exercise Library');
 
-      // Switch back to Cycle mode -> drill into Day 1 -> open ExerciseEditor -> save workout programming -> back to Cycle mode
-      const cycleTab = Array.from(container.querySelectorAll('button')).find(
-        (b) => b.textContent?.trim() === 'Cycle'
+      // Switch back to Setup mode -> open Day 1 routine -> Edit Prescription -> Save Changes -> back to Setup mode
+      const setupTab = Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Setup'
       ) as HTMLButtonElement;
       act(() => {
-        cycleTab.click();
+        setupTab.click();
       });
       expect(container.querySelector('[data-testid="cycle-list"]')).toBeTruthy();
 
       const slot1 = container.querySelector('[data-testid="cycle-slot-1"]') as HTMLElement;
+      const openRoutineBtn = Array.from(slot1.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Open Routine')
+      ) as HTMLButtonElement;
+      expect(openRoutineBtn).toBeTruthy();
       act(() => {
-        slot1.click();
+        openRoutineBtn.click();
       });
-      expect(container.textContent).toContain('Back to Program Cycle');
+      expect(container.textContent).toContain('Save Routine');
 
       const firstExHeader = container.querySelector('button[aria-controls^="workout-ex-panel-"]') as HTMLButtonElement;
       act(() => {
@@ -572,7 +618,7 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
       act(() => {
         editRxBtn.click();
       });
-      expect(container.textContent).toContain('Workout-Specific Prescription');
+      expect(container.textContent).toContain('Routine-Specific Prescription');
 
       const saveBtn = Array.from(container.querySelectorAll('button')).find(
         (b) => b.textContent?.trim() === 'Save Changes'
@@ -580,14 +626,14 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
       await act(async () => {
         saveBtn.click();
       });
-      expect(updateWorkoutExerciseProgramming).toHaveBeenCalledTimes(1);
+      expect(updateRoutineExercise).toHaveBeenCalledTimes(1);
 
-      // Return from WorkoutEditor back to CycleEditor (still in Cycle mode)
-      const backCycleBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('Back to Program Cycle')
+      // Return from WorkoutEditor back to Setup (still in Setup mode)
+      const backBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.trim() === 'Back'
       ) as HTMLButtonElement;
       act(() => {
-        backCycleBtn.click();
+        backBtn.click();
       });
       expect(container.querySelector('[data-testid="cycle-list"]')).toBeTruthy();
 
@@ -602,45 +648,63 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
     });
   });
 
-  describe('5. CycleEditor Malformed, Rest Day & Bonus Workout Handling', () => {
-    it('flags invalid cycleDays alongside duplicates, keeps rest days distinct, and separates bonus protocols from core slots', () => {
-      const onSelectWorkout = vi.fn();
-      const workoutsWithIssues: Workout[] = [
-        ...INITIAL_WORKOUTS,
-        { id: 'malformed-invalid', name: 'Invalid Day 99', badge: 'ERR', type: 'push', isCore: true, cycleDay: 99, exercises: [] },
-        { id: 'malformed-dup-5', name: 'Duplicate Day 5', badge: 'DUP', type: 'push', isCore: true, cycleDay: 5, exercises: [] },
-        { id: 'bonus-pump', name: 'Saturday Pump', badge: 'BONUS', type: 'date', isCore: false, cycleDay: null, exercises: [] },
-      ];
+  describe('5. CycleEditor Validation Warnings, Rest Day & Routine Selection Handling', () => {
+    it('flags missing/archived routine references, keeps rest days distinct, and opens routine via Open Routine button', () => {
+      const onSelectRoutine = vi.fn();
+      const baseProgram = createInitialProgram('2026-10-01');
+      const archivedRoutine: Routine = makeTestRoutine({
+        id: 'archived-push',
+        name: 'Archived Push',
+        badge: 'OLD',
+        type: 'push',
+        status: 'archived',
+        exerciseAssignments: [],
+      });
+      const programWithIssues: TrainingProgram = makeTestProgram({
+        ...baseProgram,
+        schedule: {
+          mode: 'rotation',
+          anchorDate: '2026-10-01',
+          cycleLength: 8,
+          progressionMode: 'carry_forward',
+          slots: [
+            ...(baseProgram.schedule.mode === 'rotation' ? baseProgram.schedule.slots.slice(0, 6) : []),
+            { position: 7, kind: 'routine', routineId: 'archived-push' },
+            { position: 8, kind: 'recovery', routineId: 'rest-2', label: 'Rest Day' },
+          ],
+        },
+      });
+      const mockFitness = createMockFitnessContext({
+        activeProgram: programWithIssues,
+        programs: [programWithIssues],
+      });
 
       act(() => {
-        root.render(<CycleEditor workouts={workoutsWithIssues} onSelectWorkout={onSelectWorkout} />);
+        root.render(
+          <FitnessContext.Provider value={mockFitness}>
+            <CycleEditor
+              program={programWithIssues}
+              routines={[...INITIAL_ROUTINES, archivedRoutine]}
+              onSelectRoutine={onSelectRoutine}
+            />
+          </FitnessContext.Provider>
+        );
       });
 
       const slots = container.querySelectorAll('[data-testid^="cycle-slot-"]');
       expect(slots).toHaveLength(8);
-      // Day 4 and Day 8 are rest days in INITIAL_WORKOUTS
-      expect(container.querySelector('[data-testid="cycle-slot-4"]')?.textContent).toContain('Rest Day');
+      expect(container.querySelector('[data-testid="cycle-slot-4"]')?.textContent).toContain('Recovery');
       expect(container.querySelector('[data-testid="cycle-slot-8"]')?.textContent).toContain('Rest Day');
-      // Fallback badge shown on conflicted Day 5
-      expect(container.querySelector('[data-testid="cycle-slot-5"]')?.textContent).toContain('Fallback');
+      expect(container.textContent).toContain('Schedule validation warnings');
 
-      // Malformed section catches invalid & duplicate core workouts without merging into slots or bonus
-      const malformedSection = container.querySelector('[data-testid="malformed-core-section"]')!;
-      expect(malformedSection.textContent).toContain('INVALID DAY: 99');
-      expect(malformedSection.textContent).toContain('DUPLICATE DAY 5');
-
-      // Clicking slot triggers selection callback
+      const slot1 = container.querySelector('[data-testid="cycle-slot-1"]')!;
+      const openRoutineBtn = Array.from(slot1.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Open Routine')
+      ) as HTMLButtonElement;
       act(() => {
-        (container.querySelector('[data-testid="cycle-slot-4"]') as HTMLElement).click();
+        openRoutineBtn.click();
       });
-      expect(onSelectWorkout).toHaveBeenCalledWith('rest-1');
-
-      // Bonus protocol clickable separately
-      const bonusHeading = Array.from(container.querySelectorAll('h3, h2')).find((h) =>
-        h.textContent?.includes('Bonus & Auxiliary Protocols')
-      );
-      expect(bonusHeading).toBeTruthy();
-      expect(container.textContent).toContain('Saturday Pump');
+      expect(onSelectRoutine).toHaveBeenCalledWith('push-a');
     });
   });
 
@@ -653,26 +717,34 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
       act(() => {
         root.render(
           <FitnessContext.Provider value={mockFitness}>
-            <ExerciseLibrary
-              workouts={INITIAL_WORKOUTS}
-              onOpenExerciseEditor={onOpenExerciseEditor}
-              onCreateNewExercise={onCreateNewExercise}
-            />
+            <ConfirmProvider>
+              <ExerciseLibrary
+                routines={INITIAL_ROUTINES}
+                onOpenExerciseEditor={onOpenExerciseEditor}
+                onCreateNewExercise={onCreateNewExercise}
+              />
+            </ConfirmProvider>
           </FitnessContext.Provider>
         );
       });
 
-      expect(container.textContent).toContain(`Exercise Library (${INITIAL_EXERCISE_DEFINITIONS.length})`);
-      // Both Priority & Daily tags render on initial definitions
+      const activeCount = INITIAL_EXERCISE_DEFINITIONS.filter((d) => !d.archivedAt).length;
+      expect(container.textContent).toContain(`Exercise Library (${activeCount})`);
       expect(container.textContent).toContain('PRIORITY');
       expect(container.textContent).toContain('DAILY');
 
-      // Muscle filter: click 'chest'
-      const chestBtn = Array.from(container.querySelectorAll('button')).find(
-        (b) => b.textContent?.trim().toLowerCase() === 'chest'
-      ) as HTMLButtonElement;
+      // Muscle filter: open DropdownSelect and select 'Chest'
+      const muscleDropdownBtn = container.querySelector('button[aria-label="Filter by muscle group"]') as HTMLButtonElement;
+      expect(muscleDropdownBtn).toBeTruthy();
       act(() => {
-        chestBtn.click();
+        muscleDropdownBtn.click();
+      });
+      const chestOption = Array.from(container.querySelectorAll('[role="option"], button')).find(
+        (el) => el.textContent?.trim() === 'Chest'
+      ) as HTMLElement;
+      expect(chestOption).toBeTruthy();
+      act(() => {
+        chestOption.click();
       });
       expect(container.textContent).toContain('Incline DB Press');
       expect(container.textContent).not.toContain('Barbell Back Squat');
@@ -691,32 +763,45 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
       act(() => {
         root.render(
           <FitnessContext.Provider value={createMockFitnessContext({ exerciseDefinitions: [] })}>
-            <ExerciseLibrary
-              workouts={INITIAL_WORKOUTS}
-              onOpenExerciseEditor={onOpenExerciseEditor}
-              onCreateNewExercise={onCreateNewExercise}
-            />
+            <ConfirmProvider>
+              <ExerciseLibrary
+                routines={INITIAL_ROUTINES}
+                onOpenExerciseEditor={onOpenExerciseEditor}
+                onCreateNewExercise={onCreateNewExercise}
+              />
+            </ConfirmProvider>
           </FitnessContext.Provider>
         );
       });
       expect(container.textContent).toContain('Exercise Library (0)');
-      expect(container.textContent).toContain('No exercises match your search');
+      expect(container.textContent).toContain('No exercises match your filters');
     });
   });
 
   describe('7. DataMaintenanceSection Full Export, Import, Savepoints & Danger Zone Flows', () => {
     it('supports Download/Copy JSON export, File & valid Paste JSON import, Savepoint create/restore, and destructive Reset/Delete with confirmation & failure recovery', async () => {
-      const setWorkouts = vi.fn().mockResolvedValue(undefined);
+      const resetDefaultProgramsAndRoutines = vi.fn().mockResolvedValue(undefined);
       const resetLogs = vi.fn().mockResolvedValue(undefined);
       const createManualBackup = vi.fn().mockResolvedValue({ success: true, message: 'Manual savepoint stored' });
       const restoreAutoBackup = vi.fn().mockResolvedValue({ success: true, message: 'Savepoint restored successfully', restoreStatus: 'restored_locally' });
-      const importBackup = vi.fn().mockResolvedValue({ success: true, message: 'Imported 2 workouts', restoreStatus: 'restored_locally' });
-      const exportBackup = vi.fn().mockReturnValue('{"version":2,"workouts":[]}');
+      const validateBackupImport = vi.fn().mockImplementation((raw: string) => ({
+        success: true,
+        summary: {
+          sourceSchemaVersion: raw.includes('"schemaVersion":3') ? 3 : 2,
+          programsCount: 1,
+          routinesCount: 2,
+          exerciseDefinitionsCount: 5,
+          archivedDefinitionsCount: 0,
+          logsCount: 0,
+          warnings: [],
+        },
+      }));
+      const importBackup = vi.fn().mockResolvedValue({ success: true, message: 'Imported 2 routines', restoreStatus: 'restored_locally' });
+      const exportBackup = vi.fn().mockReturnValue('{"schemaVersion":3,"routines":[]}');
       const getAutoBackups = vi.fn().mockReturnValue([
         { timestamp: '2026-10-15T10:00:00Z', changeType: 'manual', desc: 'Pre-block backup' },
       ]);
 
-      // Mock URL.createObjectURL, revokeObjectURL, clipboard, and anchor click cleanly
       const originalCreateObjUrl = URL.createObjectURL;
       const originalRevokeObjUrl = URL.revokeObjectURL;
       URL.createObjectURL = vi.fn().mockReturnValue('blob:mock-backup');
@@ -729,10 +814,11 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
       });
 
       const mockFitness = createMockFitnessContext({
-        setWorkouts,
+        resetDefaultProgramsAndRoutines,
         resetLogs,
         createManualBackup,
         restoreAutoBackup,
+        validateBackupImport,
         importBackup,
         exportBackup,
         getAutoBackups,
@@ -767,10 +853,10 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
         await act(async () => {
           copyBtn.click();
         });
-        expect(writeText).toHaveBeenCalledWith('{"version":2,"workouts":[]}');
+        expect(writeText).toHaveBeenCalledWith('{"schemaVersion":3,"routines":[]}');
         expect(container.textContent).toContain('Copied!');
 
-        // 3. Valid Paste JSON import
+        // 3. Valid Paste JSON 2-step preview & confirm import
         const pasteToggle = Array.from(container.querySelectorAll('button')).find((b) =>
           b.textContent?.includes('Paste JSON')
         ) as HTMLButtonElement;
@@ -779,18 +865,25 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
         });
         const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
         act(() => {
-          setInputValue(textarea, '{"version":2,"workouts":[],"logs":{}}');
+          setInputValue(textarea, '{"schemaVersion":3,"routines":[],"logs":{}}');
         });
-        const restoreJsonBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-          b.textContent?.includes('Restore from JSON')
+        const previewBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes('Preview Import')
         ) as HTMLButtonElement;
         await act(async () => {
-          restoreJsonBtn.click();
+          previewBtn.click();
         });
-        expect(importBackup).toHaveBeenCalledWith('{"version":2,"workouts":[],"logs":{}}');
-        expect(container.textContent).toContain('Imported 2 workouts');
+        expect(container.querySelector('[data-testid="import-preview-card"]')).toBeTruthy();
+        const confirmImportBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+          b.textContent?.trim() === 'Confirm Import'
+        ) as HTMLButtonElement;
+        await act(async () => {
+          confirmImportBtn.click();
+        });
+        expect(importBackup).toHaveBeenCalledWith('{"schemaVersion":3,"routines":[],"logs":{}}', { importUnitSystem: 'metric' });
+        expect(container.textContent).toContain('Imported 2 routines');
 
-        // 4. File Upload import
+        // 4. File Upload 2-step preview & confirm import
         const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
         const mockFile = new File(['{"version":2,"logs":{}}'], 'gainlog.json', { type: 'application/json' });
         await act(async () => {
@@ -798,7 +891,14 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
           fileInput.dispatchEvent(new Event('change', { bubbles: true }));
           await new Promise((r) => setTimeout(r, 20));
         });
-        expect(importBackup).toHaveBeenCalledWith('{"version":2,"logs":{}}');
+        expect(container.querySelector('[data-testid="import-preview-card"]')).toBeTruthy();
+        const confirmFileImportBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+          b.textContent?.trim() === 'Confirm Import'
+        ) as HTMLButtonElement;
+        await act(async () => {
+          confirmFileImportBtn.click();
+        });
+        expect(importBackup).toHaveBeenCalledWith('{"version":2,"logs":{}}', { importUnitSystem: 'metric' });
 
         // 5. Create manual savepoint & Restore savepoint after confirm
         const createSpBtn = Array.from(container.querySelectorAll('button')).find((b) =>
@@ -823,19 +923,19 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
         expect(restoreAutoBackup).toHaveBeenCalledWith('2026-10-15T10:00:00Z');
         expect(container.textContent).toContain('Savepoint restored successfully');
 
-        // 6. Reset Default Routines -> confirm -> executes setWorkouts(INITIAL_WORKOUTS)
-        const resetWorkoutsBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-          b.textContent?.includes('Reset Default Routines')
+        // 6. Reset Default Programs & Routines -> confirm -> executes resetDefaultProgramsAndRoutines()
+        const resetProgramsBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes('Reset Default Programs & Routines')
         ) as HTMLButtonElement;
         await act(async () => {
-          resetWorkoutsBtn.click();
+          resetProgramsBtn.click();
         });
         const dialogBtns2 = Array.from(document.body.querySelectorAll('[role="dialog"] button')) as HTMLButtonElement[];
         await act(async () => {
           dialogBtns2[dialogBtns2.length - 1].click();
         });
-        expect(setWorkouts).toHaveBeenCalledWith(INITIAL_WORKOUTS);
-        expect(container.textContent).toContain('Training routines reset to factory defaults.');
+        expect(resetDefaultProgramsAndRoutines).toHaveBeenCalledTimes(1);
+        expect(container.textContent).toContain('Default programs and routines restored (session logs and exercise library preserved).');
 
         // 7. Delete Training History failure recovery: rejection shows error banner cleanly
         resetLogs.mockRejectedValueOnce(new Error('Storage locked'));

@@ -277,13 +277,13 @@ export function decodeFirestoreStringField(field: any): string | undefined {
   return field?.stringValue;
 }
 
-export async function patchFirestoreWorkoutNameAdmin(uid: string, workoutId: string, name: string, updatedAt: number): Promise<void> {
+export async function patchFirestoreRoutineNameAdmin(uid: string, routineId: string, name: string, updatedAt: number): Promise<void> {
   const getRes = await fetch(
-    `${FIRESTORE_EMULATOR_URL}/v1/projects/${DEMO_PROJECT_ID}/databases/(default)/documents/users/${uid}/workouts/${workoutId}`,
+    `${FIRESTORE_EMULATOR_URL}/v1/projects/${DEMO_PROJECT_ID}/databases/(default)/documents/users/${uid}/routines/${routineId}`,
     { headers: { Authorization: 'Bearer owner' } }
   );
   if (!getRes.ok) {
-    throw new Error(`Workout ${workoutId} not found in Firestore for ${uid}: ${getRes.status}`);
+    throw new Error(`Routine ${routineId} not found in Firestore for ${uid}: ${getRes.status}`);
   }
   const existing = (await getRes.json()) as { fields?: Record<string, any> };
   const mergedFields = {
@@ -292,7 +292,7 @@ export async function patchFirestoreWorkoutNameAdmin(uid: string, workoutId: str
     updatedAt: { integerValue: String(updatedAt) },
   };
   const patchRes = await fetch(
-    `${FIRESTORE_EMULATOR_URL}/v1/projects/${DEMO_PROJECT_ID}/databases/(default)/documents/users/${uid}/workouts/${workoutId}`,
+    `${FIRESTORE_EMULATOR_URL}/v1/projects/${DEMO_PROJECT_ID}/databases/(default)/documents/users/${uid}/routines/${routineId}`,
     {
       method: 'PATCH',
       headers: {
@@ -303,6 +303,6 @@ export async function patchFirestoreWorkoutNameAdmin(uid: string, workoutId: str
     }
   );
   if (!patchRes.ok) {
-    throw new Error(`Failed patching workout in Firestore (${patchRes.status}): ${await patchRes.text()}`);
+    throw new Error(`Failed patching routine in Firestore (${patchRes.status}): ${await patchRes.text()}`);
   }
 }

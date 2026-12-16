@@ -7,23 +7,49 @@ import {
 } from '../utils/fitnessDerivedSelectors';
 import { isValidCalendarDate } from '../utils/fitnessCalculations';
 import { createExerciseDefinitionMap, resolveExercise } from '../utils/exerciseResolver';
-import { ExerciseDefinition, SessionLog, Workout } from '../types/fitness';
+import { ExerciseDefinition, Routine, SessionLog, TrainingProgram } from '../types/fitness';
+import {
+  makeTestExercise,
+  makeTestProgram,
+  makeTestRoutine,
+  makeTestSessionLog,
+} from './testFixtures';
 
 describe('Analytics Time Range Selectors, Date Safety & Comparisons (Phases A1â€“A3, B6, C8, C10)', () => {
   const defs: ExerciseDefinition[] = [
-    { id: 'bench', name: 'Barbell Bench Press', target: 'Chest', equipment: 'Barbell', loadMode: 'external' },
-    { id: 'squat', name: 'Barbell Squat', target: 'Quads', equipment: 'Barbell', loadMode: 'external' },
-    { id: 'pullup', name: 'Pull-Ups', target: 'Lats', equipment: 'Bodyweight', loadMode: 'bodyweight' },
+    makeTestExercise({ id: 'bench', name: 'Barbell Bench Press', target: 'Chest', primaryMuscles: ['chest'], equipment: ['barbell'], loadMode: 'external' }),
+    makeTestExercise({ id: 'squat', name: 'Barbell Squat', target: 'Quads', primaryMuscles: ['quads'], equipment: ['barbell'], loadMode: 'external' }),
+    makeTestExercise({ id: 'pullup', name: 'Pull-Ups', target: 'Lats', primaryMuscles: ['lats'], equipment: ['bodyweight'], loadMode: 'bodyweight' }),
   ];
   const defsMap = createExerciseDefinitionMap(defs);
   const priorityExercises = defs.map((d) => resolveExercise(d.id, defsMap));
 
-  const workouts: Workout[] = [
-    { id: 'w-push', name: 'Push A', badge: 'Push', type: 'push', isCore: true, cycleDay: 1, exercises: [] },
-    { id: 'w-custom', name: 'Mobility Custom', badge: 'Custom', type: 'custom', isCore: false, exercises: [] },
+  const routines: Routine[] = [
+    makeTestRoutine({ id: 'w-push', name: 'Push A', badge: 'Push', type: 'push', exerciseAssignments: [] }),
+    makeTestRoutine({ id: 'w-custom', name: 'Mobility Custom', badge: 'Custom', type: 'custom', exerciseAssignments: [] }),
   ];
-  const workoutMap = new Map<string, Workout>(workouts.map((w) => [w.id, w]));
-  const coreMap = new Map<number, Workout>([[1, workouts[0]]]);
+  const routineMap = new Map<string, Routine>(routines.map((r) => [r.id, r]));
+  const activeProgram: TrainingProgram = makeTestProgram({
+    id: 'prog-test',
+    routineIds: ['w-push', 'w-custom'],
+    schedule: {
+      mode: 'rotation',
+      cycleLength: 8,
+      anchorDate: '2026-10-01',
+      progressionMode: 'carry_forward',
+      slots: [
+        { position: 1, kind: 'routine', routineId: 'w-push' },
+        { position: 2, kind: 'rest' },
+        { position: 3, kind: 'rest' },
+        { position: 4, kind: 'rest' },
+        { position: 5, kind: 'rest' },
+        { position: 6, kind: 'rest' },
+        { position: 7, kind: 'rest' },
+        { position: 8, kind: 'rest' },
+      ],
+    },
+  });
+  const programOptions = { activeProgram, routines: routineMap };
 
   it('A1: validates strict calendar dates and rejects invalid/future dates across all time ranges', () => {
     expect(isValidCalendarDate('2026-10-15')).toBe(true);
@@ -33,30 +59,30 @@ describe('Analytics Time Range Selectors, Date Safety & Comparisons (Phases A1â€
     expect(isValidCalendarDate(null)).toBe(false);
 
     const logs: SessionLog[] = [
-      {
+      makeTestSessionLog({
         id: 'valid-oct10',
-        workoutId: 'w-push',
+        routineId: 'w-push',
         date: '2026-10-10',
         complete: true,
         durationMinutes: 45,
         sets: { bench: [{ id: 's1', weight: '100', reps: '5', done: true }] },
-      },
-      {
+      }),
+      makeTestSessionLog({
         id: 'bad-feb31',
-        workoutId: 'w-push',
+        routineId: 'w-push',
         date: '2026-02-31',
         complete: true,
         durationMinutes: 45,
         sets: { bench: [{ id: 's2', weight: '200', reps: '5', done: true }] },
-      },
-      {
+      }),
+      makeTestSessionLog({
         id: 'future-nov01',
-        workoutId: 'w-push',
+        routineId: 'w-push',
         date: '2026-11-01',
         complete: true,
         durationMinutes: 45,
         sets: { bench: [{ id: 's3', weight: '300', reps: '5', done: true }] },
-      },
+      }),
     ];
 
     const today = '2026-10-15';
@@ -65,7 +91,7 @@ describe('Analytics Time Range Selectors, Date Safety & Comparisons (Phases A1â€
     expect(index.lifetimeStats.totalVolume).toBe(500);
 
     for (const range of ['7d', '30d', '90d', 'all'] as const) {
-      const res = selectTimeRangeAnalytics(index, workoutMap, coreMap, range, '2026-10-01', 'bench', today);
+      const res = selectTimeRangeAnalytics(index, routineMap, undefined, range, '2026-10-01', 'bench', today, programOptions);
       expect(res.rangeLogsCount).toBe(1);
       expect(res.rangeVolume).toBe(500);
       expect(res.referenceTodayStr).toBe(today);
@@ -74,25 +100,25 @@ describe('Analytics Time Range Selectors, Date Safety & Comparisons (Phases A1â€
 
   it('A2: scopes 1RM progression strictly to active range and skips non-external exercises in default lift picker', () => {
     const logs: SessionLog[] = [
-      {
+      makeTestSessionLog({
         id: 'old-90d',
-        workoutId: 'w-push',
+        routineId: 'w-push',
         date: '2026-08-01',
         complete: true,
         durationMinutes: 40,
         sets: { bench: [{ id: 's1', weight: '90', reps: '5', done: true }] },
-      },
-      {
+      }),
+      makeTestSessionLog({
         id: 'mid-30d',
-        workoutId: 'w-push',
+        routineId: 'w-push',
         date: '2026-10-01',
         complete: true,
         durationMinutes: 40,
         sets: { bench: [{ id: 's2', weight: '100', reps: '5', done: true }] },
-      },
-      {
+      }),
+      makeTestSessionLog({
         id: 'recent-7d',
-        workoutId: 'w-push',
+        routineId: 'w-push',
         date: '2026-10-14',
         complete: true,
         durationMinutes: 40,
@@ -100,7 +126,7 @@ describe('Analytics Time Range Selectors, Date Safety & Comparisons (Phases A1â€
           bench: [{ id: 's3', weight: '105', reps: '5', done: true }],
           pullup: [{ id: 's4', weight: '', reps: '12', done: true }],
         },
-      },
+      }),
     ];
     const index = buildFitnessIndex(logs, defsMap, '2026-10-15');
 
@@ -120,17 +146,17 @@ describe('Analytics Time Range Selectors, Date Safety & Comparisons (Phases A1â€
 
     // Case 1: 7D has 1000kg, prior 7D has 0 sessions -> 'new_activity', changePct null (NOT +100%)
     const currentOnlyLogs: SessionLog[] = [
-      {
+      makeTestSessionLog({
         id: 'cur-1',
-        workoutId: 'w-push',
+        routineId: 'w-push',
         date: '2026-10-12',
         complete: true,
         durationMinutes: 40,
         sets: { bench: [{ id: 's1', weight: '100', reps: '10', done: true }] },
-      },
+      }),
     ];
     const curIndex = buildFitnessIndex(currentOnlyLogs, defsMap, today);
-    const curAnalytics = selectTimeRangeAnalytics(curIndex, workoutMap, coreMap, '7d', '2026-10-01', 'bench', today);
+    const curAnalytics = selectTimeRangeAnalytics(curIndex, routineMap, undefined, '7d', '2026-10-01', 'bench', today, programOptions);
     expect(curAnalytics.volumeComparison.status).toBe('new_activity');
     expect(curAnalytics.volumeComparison.changePct).toBeNull();
     expect(curAnalytics.volumeComparison.label).toBe('New activity');
@@ -139,17 +165,18 @@ describe('Analytics Time Range Selectors, Date Safety & Comparisons (Phases A1â€
     // Case 2: Prior 7D had completed bodyweight-only session (0kg tonnage) -> 'no_prior_tonnage'
     const bwPriorLogs: SessionLog[] = [
       ...currentOnlyLogs,
-      {
+      makeTestSessionLog({
         id: 'prior-bw',
-        workoutId: 'w-custom',
+        routineId: 'w-custom',
+        routineSnapshot: { name: 'Mobility Custom', type: 'custom' },
         date: '2026-10-05', // inside prior 7d (Oct 02..Oct 08) relative to Oct 15
         complete: true,
         durationMinutes: 30,
         sets: { pullup: [{ id: 's2', weight: '', reps: '12', done: true }] },
-      },
+      }),
     ];
     const bwPriorIndex = buildFitnessIndex(bwPriorLogs, defsMap, today);
-    const bwAnalytics = selectTimeRangeAnalytics(bwPriorIndex, workoutMap, coreMap, '7d', '2026-10-01', 'bench', today);
+    const bwAnalytics = selectTimeRangeAnalytics(bwPriorIndex, routineMap, undefined, '7d', '2026-10-01', 'bench', today, programOptions);
     expect(bwAnalytics.volumeComparison.status).toBe('no_prior_tonnage');
     expect(bwAnalytics.volumeComparison.changePct).toBeNull();
     expect(bwAnalytics.volumeComparison.label).toBe('No prior tonnage');
@@ -157,23 +184,23 @@ describe('Analytics Time Range Selectors, Date Safety & Comparisons (Phases A1â€
     // Case 3: Both windows have external tonnage -> valid periodComparison
     const pairedLogs: SessionLog[] = [
       ...currentOnlyLogs,
-      {
+      makeTestSessionLog({
         id: 'prior-ext',
-        workoutId: 'w-push',
+        routineId: 'w-push',
         date: '2026-10-05',
         complete: true,
         durationMinutes: 40,
         sets: { squat: [{ id: 's3', weight: '100', reps: '8', done: true }] },
-      },
+      }),
     ];
     const pairedIndex = buildFitnessIndex(pairedLogs, defsMap, today);
-    const paired7d = selectTimeRangeAnalytics(pairedIndex, workoutMap, coreMap, '7d', '2026-10-01', 'bench', today);
+    const paired7d = selectTimeRangeAnalytics(pairedIndex, routineMap, undefined, '7d', '2026-10-01', 'bench', today, programOptions);
     expect(paired7d.periodComparison).not.toBeNull();
     expect(paired7d.periodComparison!.currentRange).toEqual({ start: '2026-10-09', end: '2026-10-15' });
     expect(paired7d.periodComparison!.previousRange).toEqual({ start: '2026-10-02', end: '2026-10-08' });
     expect(paired7d.periodComparison!.volume.changePct).toBe(25); // 1000 vs 800
 
-    const pairedAll = selectTimeRangeAnalytics(pairedIndex, workoutMap, coreMap, 'all', '2026-10-01', 'bench', today);
+    const pairedAll = selectTimeRangeAnalytics(pairedIndex, routineMap, undefined, 'all', '2026-10-01', 'bench', today, programOptions);
     expect(pairedAll.periodComparison).toBeNull();
     expect(pairedAll.volumeComparison.status).toBe('not_applicable');
   });
@@ -181,33 +208,35 @@ describe('Analytics Time Range Selectors, Date Safety & Comparisons (Phases A1â€
   it('B6 & C10: separates explicit custom vs unresolved workout types and guards window cadence <2 active days', () => {
     const today = '2026-10-15';
     const logs: SessionLog[] = [
-      {
+      makeTestSessionLog({
         id: 'c-log',
-        workoutId: 'w-custom',
+        routineId: 'w-custom',
+        routineSnapshot: { name: 'Mobility Custom', type: 'custom' },
         date: '2026-10-12',
         complete: true,
         durationMinutes: 30,
         sets: { bench: [{ id: 's1', weight: '60', reps: '10', done: true }] },
-      },
-      {
+      }),
+      makeTestSessionLog({
         id: 'missing-wo-log',
-        workoutId: 'deleted-routine-id',
+        routineId: 'deleted-routine-id',
+        routineSnapshot: { name: 'Archived / Removed Routine', type: 'custom' },
         date: '2026-10-14',
         complete: true,
         durationMinutes: 35,
         sets: { bench: [{ id: 's2', weight: '60', reps: '10', done: true }] },
-      },
+      }),
     ];
 
     // Single session -> avgGapDaysInWindow must be null
     const singleIdx = buildFitnessIndex([logs[0]], defsMap, today);
-    const single7d = selectTimeRangeAnalytics(singleIdx, workoutMap, coreMap, '7d', '2026-10-01', 'bench', today);
+    const single7d = selectTimeRangeAnalytics(singleIdx, routineMap, undefined, '7d', '2026-10-01', 'bench', today, programOptions);
     expect(single7d.windowCadence.distinctActiveDatesCount).toBe(1);
     expect(single7d.windowCadence.avgGapDaysInWindow).toBeNull();
 
     // Two distinct active dates (Oct 12 & Oct 14 -> gap = 2.0 days) + custom vs unresolved split
     const twoIdx = buildFitnessIndex(logs, defsMap, today);
-    const two7d = selectTimeRangeAnalytics(twoIdx, workoutMap, coreMap, '7d', '2026-10-01', 'bench', today);
+    const two7d = selectTimeRangeAnalytics(twoIdx, routineMap, undefined, '7d', '2026-10-01', 'bench', today, programOptions);
     expect(two7d.workoutTypeDistribution.custom).toBe(1);
     expect(two7d.workoutTypeDistribution.unresolved).toBe(1);
     expect(two7d.windowCadence.distinctActiveDatesCount).toBe(2);

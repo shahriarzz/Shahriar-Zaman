@@ -834,9 +834,10 @@ export function buildFitnessIndex(
         }
 
         const rawDef = defsMap.get(normId);
-        const category = snap
+        const snapCategory = snap
           ? mapTargetToCategory(snap.target || '', snap.primaryMuscles)
-          : exMeta.category;
+          : 'Uncategorized';
+        const category = snapCategory !== 'Uncategorized' ? snapCategory : exMeta.category;
         const loadMode: ExerciseLoadMode =
           snap && isValidExerciseLoadMode(snap.loadMode)
             ? snap.loadMode

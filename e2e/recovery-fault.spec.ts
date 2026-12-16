@@ -43,6 +43,7 @@ test.describe('Deterministic Backup Restore & Cloud Reconciliation Fault Recover
     await waitForCloudSynced(page);
 
     await navigateToTab(page, 'manage');
+    await page.getByTestId('manage-area-preferences_data').click();
     await page.getByRole('button', { name: 'Create Savepoint' }).click();
     await expect(page.getByText('Manual restore savepoint created successfully.')).toBeVisible();
 
@@ -57,6 +58,7 @@ test.describe('Deterministic Backup Restore & Cloud Reconciliation Fault Recover
       await setFirestoreEmulatorRules(DENY_ALL_FIRESTORE_RULES);
 
       await navigateToTab(page, 'manage');
+      await page.getByTestId('manage-area-preferences_data').click();
       const restoreBtn = page
         .getByText('Manual Vault Savepoint', { exact: true })
         .first()

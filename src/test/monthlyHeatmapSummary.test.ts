@@ -4,30 +4,42 @@ import { createRoot } from 'react-dom/client';
 import { describe, it, expect } from 'vitest';
 import {
   buildFitnessIndex,
-  buildValidatedCoreWorkoutMap,
   selectTimeRangeAnalytics,
   selectMonthlyHeatmapSummary,
 } from '../utils/fitnessDerivedSelectors';
 import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
-import { INITIAL_EXERCISE_DEFINITIONS, INITIAL_WORKOUTS } from '../types/initialData';
-import { SessionLog, Workout } from '../types/fitness';
+import {
+  INITIAL_EXERCISE_DEFINITIONS,
+  INITIAL_ROUTINES,
+  createInitialProgram,
+} from '../types/initialData';
+import { SessionLog } from '../types/fitness';
 import { useCalendarGrid, UseCalendarGridResult } from '../hooks/useCalendarGrid';
+import { makeTestProgram, makeTestSessionLog } from './testFixtures';
 
 const defsMap = createExerciseDefinitionMap(INITIAL_EXERCISE_DEFINITIONS);
-const { coreWorkoutByCycleDayMap } = buildValidatedCoreWorkoutMap(INITIAL_WORKOUTS);
-const workoutMap = new Map(INITIAL_WORKOUTS.map((w) => [w.id, w]));
+const routineMap = new Map(INITIAL_ROUTINES.map((r) => [r.id, r]));
 
-function makeCompletedLog(id: string, date: string, workoutId: string, weight = '100', reps = '5'): SessionLog {
+function makeProgramOptions(anchorDate: string) {
   return {
+    activeProgram: createInitialProgram(anchorDate),
+    routines: routineMap,
+  };
+}
+
+function makeCompletedLog(id: string, date: string, routineId: string, weight = '100', reps = '5'): SessionLog {
+  const routine = routineMap.get(routineId);
+  return makeTestSessionLog({
     id,
     date,
-    workoutId,
+    routineId,
+    routineSnapshot: routine ? { name: routine.name, type: routine.type } : { name: routineId, type: 'custom' },
     complete: true,
     durationMinutes: 45,
     sets: {
       e1: [{ id: `s-${id}`, weight, reps, done: true }],
     },
-  };
+  });
 }
 
 describe('selectMonthlyHeatmapSummary Direct Unit Suite', () => {
@@ -54,10 +66,11 @@ describe('selectMonthlyHeatmapSummary Direct Unit Suite', () => {
     const index = buildFitnessIndex(logs, defsMap);
     const summary = selectMonthlyHeatmapSummary(
       index,
-      coreWorkoutByCycleDayMap,
+      undefined,
       new Date('2026-09-15T12:00:00Z'),
       '2026-09-26',
-      new Date('2026-10-15T12:00:00Z')
+      new Date('2026-10-15T12:00:00Z'),
+      makeProgramOptions('2026-09-26')
     );
 
     expect(summary).toEqual({
@@ -70,13 +83,6 @@ describe('selectMonthlyHeatmapSummary Direct Unit Suite', () => {
   });
 
   it('excludes future dates in the current month from active days and missed/evaluated counts', () => {
-    // Today = 2026-10-05; cycleStart = 2026-10-01
-    // Oct 01 (Day 1 push-a): completed
-    // Oct 02 (Day 2 pull-a): completed
-    // Oct 03 (Day 3 hybrid-a): missed (1 missed)
-    // Oct 04 (Day 3 carried forward): missed (2 missed)
-    // Oct 05 (today, Day 3 pending): NOT counted as missed or evaluated
-    // Oct 20 (erroneous future log): excluded because > todayStr
     const logs: SessionLog[] = [
       makeCompletedLog('oct-01', '2026-10-01', 'push-a'),
       makeCompletedLog('oct-02', '2026-10-02', 'pull-a'),
@@ -85,10 +91,11 @@ describe('selectMonthlyHeatmapSummary Direct Unit Suite', () => {
     const index = buildFitnessIndex(logs, defsMap);
     const summary = selectMonthlyHeatmapSummary(
       index,
-      coreWorkoutByCycleDayMap,
+      undefined,
       '2026-10-01',
       '2026-10-01',
-      '2026-10-05'
+      '2026-10-05',
+      makeProgramOptions('2026-10-01')
     );
 
     expect(summary).toEqual({
@@ -107,10 +114,11 @@ describe('selectMonthlyHeatmapSummary Direct Unit Suite', () => {
     const index = buildFitnessIndex(logs, defsMap);
     const summary = selectMonthlyHeatmapSummary(
       index,
-      coreWorkoutByCycleDayMap,
+      undefined,
       '2026-11-01',
       '2026-10-01',
-      '2026-10-15'
+      '2026-10-15',
+      makeProgramOptions('2026-10-01')
     );
 
     expect(summary).toEqual({
@@ -123,12 +131,6 @@ describe('selectMonthlyHeatmapSummary Direct Unit Suite', () => {
   });
 
   it('treats scheduled rest days as neutral without counting them as missed or completed scheduled workouts', () => {
-    // cycleStart = 2026-10-01
-    // Oct 01 (Day 1 push-a): completed
-    // Oct 02 (Day 2 pull-a): completed
-    // Oct 03 (Day 3 hybrid-a): completed
-    // Oct 04 (Day 4 rest-1): scheduled rest -> advances to Day 5 without log
-    // Oct 05 (Day 5 push-b): completed
     const logs: SessionLog[] = [
       makeCompletedLog('oct-01', '2026-10-01', 'push-a'),
       makeCompletedLog('oct-02', '2026-10-02', 'pull-a'),
@@ -138,10 +140,11 @@ describe('selectMonthlyHeatmapSummary Direct Unit Suite', () => {
     const index = buildFitnessIndex(logs, defsMap);
     const summary = selectMonthlyHeatmapSummary(
       index,
-      coreWorkoutByCycleDayMap,
+      undefined,
       '2026-10-10',
       '2026-10-01',
-      '2026-10-05'
+      '2026-10-05',
+      makeProgramOptions('2026-10-01')
     );
 
     expect(summary).toEqual({
@@ -154,17 +157,17 @@ describe('selectMonthlyHeatmapSummary Direct Unit Suite', () => {
   });
 
   it('handles a month with no evaluated scheduled workouts (pre-cycle bonus log or all-rest cycle)', () => {
-    // Case A: Bonus session in August prior to cycleStart in September -> activeDaysCount = 1, evaluatedScheduledWorkouts = 0
     const logs: SessionLog[] = [
       makeCompletedLog('aug-bonus', '2026-08-18', 'date-night'),
     ];
     const index = buildFitnessIndex(logs, defsMap);
     const preCycleSummary = selectMonthlyHeatmapSummary(
       index,
-      coreWorkoutByCycleDayMap,
+      undefined,
       '2026-08-01',
       '2026-09-01',
-      '2026-10-15'
+      '2026-10-15',
+      makeProgramOptions('2026-09-01')
     );
 
     expect(preCycleSummary).toEqual({
@@ -175,25 +178,28 @@ describe('selectMonthlyHeatmapSummary Direct Unit Suite', () => {
       adherencePct: 0,
     });
 
-    // Case B: Custom all-rest cycle map -> evaluatedScheduledWorkouts = 0
-    const allRestMap = new Map<number, Workout>();
-    for (let day = 1; day <= 8; day++) {
-      allRestMap.set(day, {
-        id: `rest-${day}`,
-        name: `Rest ${day}`,
-        badge: `REST ${day}`,
-        type: 'rest',
-        isCore: true,
-        cycleDay: day,
-        exercises: [],
-      });
-    }
+    // Case B: Custom all-rest cycle -> evaluatedScheduledWorkouts = 0
+    const allRestProgram = makeTestProgram({
+      id: 'prog-all-rest',
+      schedule: {
+        mode: 'rotation',
+        cycleLength: 8,
+        anchorDate: '2026-09-01',
+        progressionMode: 'carry_forward',
+        slots: Array.from({ length: 8 }, (_, idx) => ({
+          position: idx + 1,
+          kind: 'rest' as const,
+          label: `Rest ${idx + 1}`,
+        })),
+      },
+    });
     const restSummary = selectMonthlyHeatmapSummary(
       buildFitnessIndex([], defsMap),
-      allRestMap,
+      undefined,
       '2026-09-01',
       '2026-09-01',
-      '2026-10-01'
+      '2026-10-01',
+      { activeProgram: allRestProgram, routines: routineMap }
     );
     expect(restSummary).toEqual({
       activeDaysCount: 0,
@@ -215,10 +221,11 @@ describe('selectMonthlyHeatmapSummary Direct Unit Suite', () => {
     ];
     const leapSummary = selectMonthlyHeatmapSummary(
       buildFitnessIndex(leapLogs, defsMap),
-      coreWorkoutByCycleDayMap,
+      undefined,
       '2024-02-01',
       '2024-02-26',
-      '2024-03-10'
+      '2024-03-10',
+      makeProgramOptions('2024-02-26')
     );
     expect(leapSummary).toEqual({
       activeDaysCount: 3, // Feb 26, Feb 27, Feb 29 (includes Feb 29!)
@@ -238,10 +245,11 @@ describe('selectMonthlyHeatmapSummary Direct Unit Suite', () => {
     ];
     const nonLeapSummary = selectMonthlyHeatmapSummary(
       buildFitnessIndex(nonLeapLogs, defsMap),
-      coreWorkoutByCycleDayMap,
+      undefined,
       '2025-02-01',
       '2025-02-26',
-      '2025-03-10'
+      '2025-03-10',
+      makeProgramOptions('2025-02-26')
     );
     expect(nonLeapSummary).toEqual({
       activeDaysCount: 3,
@@ -262,25 +270,28 @@ describe('selectMonthlyHeatmapSummary Direct Unit Suite', () => {
     ];
     const index = buildFitnessIndex(logs, defsMap);
     const now = new Date('2026-10-15T12:00:00Z');
+    const progOpts = makeProgramOptions('2026-08-28');
 
     // Global Analytics with 7d range filters global analytics window to Oct 09..Oct 15
     const analytics7d = selectTimeRangeAnalytics(
       index,
-      workoutMap,
-      coreWorkoutByCycleDayMap,
+      routineMap,
+      undefined,
       '7d',
       '2026-08-28',
       undefined,
-      now
+      now,
+      progOpts
     );
     const analyticsAll = selectTimeRangeAnalytics(
       index,
-      workoutMap,
-      coreWorkoutByCycleDayMap,
+      routineMap,
+      undefined,
       'all',
       '2026-08-28',
       undefined,
-      now
+      now,
+      progOpts
     );
 
     // Global ranges clearly differ (7d has 1 completed session in last 7d, ALL has 2)
@@ -290,10 +301,11 @@ describe('selectMonthlyHeatmapSummary Direct Unit Suite', () => {
     // Month summary for August stays strictly anchored to August regardless of timeRange
     const augSummary = selectMonthlyHeatmapSummary(
       index,
-      coreWorkoutByCycleDayMap,
+      undefined,
       '2026-08-15',
       '2026-08-28',
-      now
+      now,
+      progOpts
     );
     expect(augSummary).toEqual({
       activeDaysCount: 1,
@@ -309,22 +321,24 @@ describe('selectMonthlyHeatmapSummary Direct Unit Suite', () => {
     const refToday = '2026-10-15';
     const logs: SessionLog[] = [
       makeCompletedLog('c-oct10', '2026-10-10', 'push-a', '100', '5'),
-      {
+      makeTestSessionLog({
         id: 'inc-oct10',
         date: '2026-10-10',
-        workoutId: 'pull-a',
+        routineId: 'pull-a',
+        routineSnapshot: { name: routineMap.get('pull-a')!.name, type: routineMap.get('pull-a')!.type },
         complete: false,
         durationMinutes: 15,
         sets: { e7: [{ id: 'si1', weight: '60', reps: '8', done: true }] },
-      },
-      {
+      }),
+      makeTestSessionLog({
         id: 'inc-oct11',
         date: '2026-10-11',
-        workoutId: 'hybrid-a',
+        routineId: 'hybrid-a',
+        routineSnapshot: { name: routineMap.get('hybrid-a')!.name, type: routineMap.get('hybrid-a')!.type },
         complete: false,
         durationMinutes: 10,
         sets: { e14: [{ id: 'si2', weight: '40', reps: '10', done: true }] },
-      },
+      }),
       makeCompletedLog('fut-oct20', '2026-10-20', 'push-b', '200', '5'),
     ];
     const index = buildFitnessIndex(logs, defsMap, refToday);
@@ -334,7 +348,7 @@ describe('selectMonthlyHeatmapSummary Direct Unit Suite', () => {
       captured = useCalendarGrid({
         monthDate: new Date('2026-10-01T12:00:00Z'),
         index,
-        workoutMap,
+        routineMap,
         weekStartsOn: 1,
         referenceToday: refToday,
       });

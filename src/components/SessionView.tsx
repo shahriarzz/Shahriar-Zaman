@@ -15,6 +15,7 @@ import {
   WorkoutType,
   ExerciseDefinition,
   ExerciseSnapshot,
+  HistoricalScheduleSnapshot,
   RoutineSnapshot,
   SessionLog,
   UnitSystem,
@@ -48,6 +49,8 @@ import {
   formatStoredWeightStringForInput,
   parseWeightInputToCanonicalString,
   getWeightUnitLabel,
+  convertWeightForDisplay,
+  roundWeightForDisplay,
   convertDistanceForDisplay,
   convertDistanceInputToMeters,
   formatDurationSeconds,
@@ -825,7 +828,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                 {loadModeHelperNote}
               </p>
             )}
-            <div className={cn("grid grid-cols-[16px_minmax(0,1fr)_minmax(0,1fr)_44px_44px] sm:grid-cols-[40px_1fr_1fr_60px_45px] gap-1 sm:gap-3 uppercase text-zinc-400 px-0 sm:px-2 text-center", TYPOGRAPHY.eyebrow)}>
+            <div className={cn("grid grid-cols-[44px_minmax(0,1fr)_minmax(0,1fr)_44px_44px] sm:grid-cols-[40px_1fr_1fr_60px_45px] gap-1 sm:gap-3 uppercase text-zinc-400 px-0 sm:px-2 text-center", TYPOGRAPHY.eyebrow)}>
               <span>Set</span>
               <span>{weightColumnLabel}</span>
               <span>{secondColumnLabel}</span>
@@ -870,7 +873,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                       flashingSets.has(si) ? "bg-emerald-500/10" : "bg-transparent"
                     )}
                   >
-                    <div className="grid grid-cols-[16px_minmax(0,1fr)_minmax(0,1fr)_44px_44px] sm:grid-cols-[40px_1fr_1fr_60px_45px] gap-1 sm:gap-3 items-center">
+                    <div className="grid grid-cols-[44px_minmax(0,1fr)_minmax(0,1fr)_44px_44px] sm:grid-cols-[40px_1fr_1fr_60px_45px] gap-1 sm:gap-3 items-center">
                       <button
                         type="button"
                         onClick={() => setExpandedSetOptionsIdx((prev) => (prev === si ? null : si))}
@@ -879,7 +882,8 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                         title="Set type & RPE/RIR"
                         className={cn(
                           TYPOGRAPHY.metadata,
-                          "text-center tabular-nums cursor-pointer hover:text-orange-400 transition-colors",
+                          CONTROL_HEIGHT.touchTarget,
+                          "sm:min-h-[36px] sm:min-w-[40px] flex items-center justify-center rounded-xl text-center tabular-nums cursor-pointer hover:text-orange-400 transition-colors",
                           hasSetMeta ? "text-orange-400 font-bold" : "text-zinc-400"
                         )}
                       >
@@ -893,7 +897,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                           type="number"
                           variant="standard"
                           size="lg"
-                          placeholder="sec"
+                          placeholder={prescriptionHint?.targetDurationSeconds !== undefined ? String(prescriptionHint.targetDurationSeconds) : 'sec'}
                           value={s.durationSeconds !== undefined ? String(s.durationSeconds) : ''}
                           inputMode="numeric"
                           enterKeyHint="next"
@@ -928,7 +932,11 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                           type="number"
                           variant="standard"
                           size="lg"
-                          placeholder={distanceUnit}
+                          placeholder={
+                            prescriptionHint?.targetDistanceMeters !== undefined
+                              ? String(Math.round(convertDistanceForDisplay(prescriptionHint.targetDistanceMeters, distanceUnit) * 100) / 100)
+                              : distanceUnit
+                          }
                           value={distanceDisplayValue}
                           inputMode="decimal"
                           enterKeyHint="next"
@@ -977,7 +985,11 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                           type="number"
                           variant="standard"
                           size="lg"
-                          placeholder={weightPlaceholder}
+                          placeholder={
+                            prescriptionHint?.targetWeightKg !== undefined
+                              ? String(roundWeightForDisplay(convertWeightForDisplay(prescriptionHint.targetWeightKg, unitSystem), 1))
+                              : weightPlaceholder
+                          }
                           value={weightDisplayValue}
                           inputMode="decimal"
                           enterKeyHint="next"
@@ -1204,7 +1216,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                               min={1}
                               max={10}
                               step="0.5"
-                              placeholder="—"
+                              placeholder={prescriptionHint?.targetRpe !== undefined ? String(prescriptionHint.targetRpe) : '—'}
                               value={s.rpe !== undefined ? String(s.rpe) : ''}
                               onChange={(e) => {
                                 const raw = e.target.value.trim();
@@ -1229,7 +1241,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                               min={0}
                               max={10}
                               step="1"
-                              placeholder="—"
+                              placeholder={prescriptionHint?.targetRir !== undefined ? String(prescriptionHint.targetRir) : '—'}
                               value={s.rir !== undefined ? String(s.rir) : ''}
                               onChange={(e) => {
                                 const raw = e.target.value.trim();
@@ -1247,6 +1259,47 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
                             />
                           </label>
                         </div>
+                      </div>
+                    )}
+
+                    {prescriptionHint && (
+                      prescriptionHint.type !== 'working' ||
+                      prescriptionHint.targetWeightKg !== undefined ||
+                      prescriptionHint.targetDurationSeconds !== undefined ||
+                      prescriptionHint.targetDistanceMeters !== undefined ||
+                      prescriptionHint.targetRpe !== undefined ||
+                      prescriptionHint.targetRir !== undefined ||
+                      prescriptionHint.tempo
+                    ) && (
+                      <div
+                        data-testid={`set-prescription-hint-${assignmentKey}-${si}`}
+                        className={cn(TYPOGRAPHY.micro, "text-zinc-400 px-1 sm:px-10 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums")}
+                      >
+                        <span className="text-zinc-500 uppercase">Target</span>
+                        {prescriptionHint.type !== 'working' && (
+                          <span className="text-orange-400">{SET_TYPE_SHORT[prescriptionHint.type]}</span>
+                        )}
+                        {prescriptionHint.targetWeightKg !== undefined && (
+                          <span>{formatWeight(prescriptionHint.targetWeightKg, unitSystem)} {unitLabel}</span>
+                        )}
+                        {prescriptionHint.targetReps && (
+                          <span>× {prescriptionHint.targetReps} reps</span>
+                        )}
+                        {prescriptionHint.targetDurationSeconds !== undefined && (
+                          <span>{prescriptionHint.targetDurationSeconds}s</span>
+                        )}
+                        {prescriptionHint.targetDistanceMeters !== undefined && (
+                          <span>{formatDistance(prescriptionHint.targetDistanceMeters, distanceUnit)}</span>
+                        )}
+                        {prescriptionHint.targetRpe !== undefined && (
+                          <span>RPE {prescriptionHint.targetRpe}</span>
+                        )}
+                        {prescriptionHint.targetRir !== undefined && (
+                          <span>RIR {prescriptionHint.targetRir}</span>
+                        )}
+                        {prescriptionHint.tempo && (
+                          <span>Tempo {prescriptionHint.tempo}</span>
+                        )}
                       </div>
                     )}
 
@@ -1382,6 +1435,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
     getWeightPRForExercise,
     getE1RMPRForExercise,
     getHistoryForExercise,
+    programScheduleResolver,
   } = useFitnessDerivedData();
   const { confirm } = useConfirm();
 
@@ -1451,6 +1505,12 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
 
   const getLatestForExerciseRef = useRef(getLatestForExercise);
   getLatestForExerciseRef.current = getLatestForExercise;
+
+  const programScheduleResolverRef = useRef(programScheduleResolver);
+  programScheduleResolverRef.current = programScheduleResolver;
+
+  const activeProgramRef = useRef(activeProgram);
+  activeProgramRef.current = activeProgram;
 
   const activeRoutineRef = useRef(activeRoutine);
   activeRoutineRef.current = activeRoutine;
@@ -1529,20 +1589,26 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
     }
   }, [expandedExId, sessionSets]);
 
-  // Resolve target routine from canonical routines OR reconstruct from activeSession snapshot if archived/removed mid-session
+  // Resolve active routine: prefer frozen routineSnapshotAtStart during an in-flight session
+  // so concurrent Manage edits/reorders/archival never mutate the running workout.
   useEffect(() => {
     if (!targetRoutineId) {
       setActiveRoutine(null);
       setIsUsingArchivedSnapshot(false);
       return;
     }
+    const draft = activeSessionRef.current;
     const found = (routines || []).find((r) => r.id === targetRoutineId);
+    if (draft && draft.routineId === targetRoutineId && draft.routineSnapshotAtStart) {
+      setActiveRoutine(draft.routineSnapshotAtStart);
+      setIsUsingArchivedSnapshot(!found || found.status === 'archived');
+      return;
+    }
     if (found) {
       setActiveRoutine(found);
       setIsUsingArchivedSnapshot(found.status === 'archived');
       return;
     }
-    const draft = activeSessionRef.current;
     if (draft && draft.routineId === targetRoutineId && draft.routineSnapshot) {
       const snapshotKeys = Object.keys(draft.sessionSets || {});
       const assignments: RoutineExercise[] = snapshotKeys.map((key, idx) => {
@@ -1562,8 +1628,8 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
         type: draft.routineSnapshot.type,
         description: draft.routineSnapshot.description || '',
         status: 'archived',
-        order: 0,
         exerciseAssignments: assignments,
+        createdAt: draft.startTime,
         updatedAt: draft.startTime,
       });
       setIsUsingArchivedSnapshot(true);
@@ -1572,7 +1638,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
 
     setActiveRoutine(null);
     setIsUsingArchivedSnapshot(false);
-  }, [targetRoutineId, routines, activeSession?.routineId]);
+  }, [targetRoutineId, routines, activeSession?.routineId, activeSession?.routineSnapshotAtStart]);
 
   useEffect(() => {
     cancelPendingFocus();
@@ -1688,16 +1754,14 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
             : prevSet?.weight || '';
         const repsVal =
           presc?.targetReps !== undefined
-            ? String(presc.targetReps)
+            ? (/^\d+$/.test(String(presc.targetReps).trim()) ? String(presc.targetReps).trim() : '')
             : prevSet?.reps || '';
         return {
           id: generateId(),
           weight: weightVal,
           reps: repsVal,
           done: false,
-          ...(presc?.setType && presc.setType !== 'working' ? { setType: presc.setType } : {}),
-          ...(presc?.targetRpe !== undefined ? { rpe: presc.targetRpe } : {}),
-          ...(presc?.targetRir !== undefined ? { rir: presc.targetRir } : {}),
+          ...(presc?.type && presc.type !== 'working' ? { setType: presc.type } : {}),
           ...(presc?.targetDurationSeconds !== undefined
             ? { durationSeconds: presc.targetDurationSeconds }
             : prevSet?.durationSeconds !== undefined
@@ -1718,11 +1782,36 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
       );
     });
 
+    const todayScheduleState = programScheduleResolverRef.current?.getDayState?.(new Date()) ?? null;
+    const currentActiveProg = activeProgramRef.current;
+    const scheduleOccurrenceId = todayScheduleState?.occurrenceId ?? null;
+    const scheduleSnapshot: HistoricalScheduleSnapshot | null =
+      currentActiveProg && todayScheduleState
+        ? {
+            programId: currentActiveProg.id,
+            programName: currentActiveProg.name,
+            mode: currentActiveProg.schedule.mode,
+            schedulePosition: todayScheduleState.schedulePosition,
+            weekday: todayScheduleState.weekday,
+            kind: todayScheduleState.kind,
+            expectedRoutineId: todayScheduleState.routineId,
+            ...(todayScheduleState.expectedRoutine?.name
+              ? { expectedRoutineName: todayScheduleState.expectedRoutine.name }
+              : {}),
+            wasScheduledRoutineMatch: Boolean(
+              todayScheduleState.isExpectedTrainingDay && todayScheduleState.routineId === r.id
+            ),
+          }
+        : null;
+
     startActiveSessionRef.current({
       routineId: r.id,
-      programId: activeProgram?.id ?? null,
+      programId: currentActiveProg?.id ?? null,
       sessionSets: initialSets,
       routineSnapshot: buildRoutineSnapshotSafe(r),
+      routineSnapshotAtStart: r,
+      ...(scheduleOccurrenceId ? { scheduleOccurrenceId } : {}),
+      ...(scheduleSnapshot ? { scheduleSnapshot } : {}),
       exerciseSnapshots: initialExerciseSnapshots,
       startTime: sessionStart,
     });
@@ -2127,8 +2216,8 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
     await updateRoutineExercise(activeRoutine.id, swapAssignment.id, {
       exerciseDefinitionId: chosenDef.id,
     });
-    // Also clear any session substitution override since planned routine assignment now matches chosenDef
-    substituteExerciseInSession?.(swapAssignment.id, chosenDef, chosenDef.id);
+    // Also clear any session substitution override and update frozen session snapshot
+    substituteExerciseInSession?.(swapAssignment.id, chosenDef, chosenDef.id, true);
     haptics.success();
     setSwapAssignmentKey(null);
     setSwapSearchQuery('');
@@ -2239,10 +2328,14 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
         });
 
         const effectiveProgramId = activeSessionRef.current?.programId ?? activeProgram?.id ?? undefined;
+        const activeScheduleOccurrenceId = activeSessionRef.current?.scheduleOccurrenceId;
+        const activeScheduleSnapshot = activeSessionRef.current?.scheduleSnapshot;
         const rawLog: SessionLog = {
           id: logId,
           routineId: activeRoutine.id,
           ...(effectiveProgramId ? { programId: effectiveProgramId } : {}),
+          ...(activeScheduleOccurrenceId !== undefined ? { scheduleOccurrenceId: activeScheduleOccurrenceId } : {}),
+          ...(activeScheduleSnapshot !== undefined ? { scheduleSnapshot: activeScheduleSnapshot } : {}),
           date: dk(),
           sets: sessionSets,
           complete: true,

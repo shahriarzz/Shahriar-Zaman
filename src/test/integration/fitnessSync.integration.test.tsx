@@ -7,15 +7,16 @@ import { auth, db } from '../../lib/firebase';
 import { FitnessProvider, useFitness } from '../../context/FitnessContext';
 import {
   getExerciseDefinitions,
-  getWorkouts,
+  getPrograms,
+  getRoutines,
   getLogs,
-  saveWorkout,
+  saveRoutine,
   saveLog,
 } from '../../services/fitnessFirestore';
 import { readCanonicalSnapshotEnvelope } from '../../utils/fitnessMigration';
 import { trackDeletedId, getDeletedIdsTracker } from '../../utils/fitnessSyncHelpers';
-import { INITIAL_WORKOUTS } from '../../types/initialData';
-import { SessionLog, Workout } from '../../types/fitness';
+import { INITIAL_ROUTINES } from '../../types/initialData';
+import { Routine, SessionLog } from '../../types/fitness';
 import {
   clearAllEmulators,
   createOrSignInUser,
@@ -81,24 +82,25 @@ describe('FitnessProvider & useFitnessSync Real Auth + Firestore Emulator Integr
     const userA = await createOrSignInUser(auth, emailA);
     const uidA = userA.uid;
 
-    // Seed an existing remote log and custom workout for User A before mounting provider
-    const remoteWorkout: Workout = {
-      ...INITIAL_WORKOUTS[0],
-      id: 'wo-remote-a',
+    // Seed an existing remote log and custom routine for User A before mounting provider
+    const remoteRoutine: Routine = {
+      ...INITIAL_ROUTINES[0],
+      id: 'rt-remote-a',
       name: 'User A Remote Push',
-      isCore: false,
       updatedAt: Date.now() + 5000,
     };
     const remoteLog: SessionLog = {
-      id: '2026-04-01_wo-remote-a_1',
-      workoutId: 'wo-remote-a',
+      id: '2026-04-01_rt-remote-a_1',
+      routineId: 'rt-remote-a',
       date: '2026-04-01',
       complete: true,
       durationMinutes: 40,
       sets: {},
+      routineSnapshot: { name: 'User A Remote Push', type: 'push' },
+      exerciseSnapshots: {},
       updatedAt: Date.now() + 5000,
     };
-    await saveWorkout(uidA, remoteWorkout);
+    await saveRoutine(uidA, remoteRoutine);
     await saveLog(uidA, remoteLog.id, remoteLog);
 
     mountProvider();
@@ -108,7 +110,7 @@ describe('FitnessProvider & useFitnessSync Real Auth + Firestore Emulator Integr
         latestCtx &&
         latestCtx.user?.uid === uidA &&
         latestCtx.syncStatus === 'synced' &&
-        latestCtx.workouts.some((w) => w.id === 'wo-remote-a') &&
+        latestCtx.routines.some((r) => r.id === 'rt-remote-a') &&
         Boolean(latestCtx.logs[remoteLog.id]),
       { description: 'User A initial Auth + Firestore sync' }
     );
@@ -117,7 +119,7 @@ describe('FitnessProvider & useFitnessSync Real Auth + Firestore Emulator Integr
     const snapA = readCanonicalSnapshotEnvelope();
     expect(snapA.status).toBe('ok');
     if (snapA.status === 'ok') {
-      expect(snapA.snapshot.workouts.some((w) => w.id === 'wo-remote-a')).toBe(true);
+      expect(snapA.snapshot.routines.some((r) => r.id === 'rt-remote-a')).toBe(true);
       expect(snapA.snapshot.logs[remoteLog.id]?.complete).toBe(true);
     }
 
@@ -126,9 +128,9 @@ describe('FitnessProvider & useFitnessSync Real Auth + Firestore Emulator Integr
     secondaryClients.push(remoteClient);
     await createOrSignInUser(remoteClient.auth, emailA);
 
-    const rtLogId = '2026-04-03_wo-remote-a_2';
+    const rtLogId = '2026-04-03_rt-remote-a_2';
     await fbSetDoc(fbDoc(remoteClient.db, 'users', uidA, 'logs', rtLogId), {
-      workoutId: 'wo-remote-a',
+      routineId: 'rt-remote-a',
       date: '2026-04-03',
       complete: true,
       durationMinutes: 55,
@@ -173,7 +175,7 @@ describe('FitnessProvider & useFitnessSync Real Auth + Firestore Emulator Integr
     await act(async () => {
       const res = await latestCtx!.addLog(logAId, {
         id: logAId,
-        workoutId: 'push-a',
+        routineId: 'push-a',
         date: '2026-04-05',
         complete: true,
         durationMinutes: 45,
@@ -213,7 +215,7 @@ describe('FitnessProvider & useFitnessSync Real Auth + Firestore Emulator Integr
     await createOrSignInUser(remoteA.auth, emailA);
     const leakedCandidateId = '2026-04-06_push-a_leak';
     await fbSetDoc(fbDoc(remoteA.db, 'users', uidA, 'logs', leakedCandidateId), {
-      workoutId: 'push-a',
+      routineId: 'push-a',
       date: '2026-04-06',
       complete: true,
       durationMinutes: 30,
@@ -249,11 +251,13 @@ describe('FitnessProvider & useFitnessSync Real Auth + Firestore Emulator Integr
     const sharedDocId = 'shared-log-id-across-uids';
     await saveLog(uidA, sharedDocId, {
       id: sharedDocId,
-      workoutId: 'push-a',
+      routineId: 'push-a',
       date: '2026-04-07',
       complete: true,
       durationMinutes: 35,
       sets: {},
+      routineSnapshot: { name: 'Push A', type: 'push' },
+      exerciseSnapshots: {},
       updatedAt: 1000,
     });
     await signOutSafe(auth);
@@ -262,11 +266,13 @@ describe('FitnessProvider & useFitnessSync Real Auth + Firestore Emulator Integr
     const uidB = userB.uid;
     await saveLog(uidB, sharedDocId, {
       id: sharedDocId,
-      workoutId: 'push-a',
+      routineId: 'push-a',
       date: '2026-04-07',
       complete: true,
       durationMinutes: 50,
       sets: {},
+      routineSnapshot: { name: 'Push A', type: 'push' },
+      exerciseSnapshots: {},
       updatedAt: 1000,
     });
 
@@ -309,7 +315,7 @@ describe('FitnessProvider & useFitnessSync Real Auth + Firestore Emulator Integr
     expect(bDocSnap.exists()).toBe(true);
   });
 
-  it('persists workout/exercise/appState mutations cleanly to /users/{uid}', async () => {
+  it('persists program/routine/exercise/appState mutations cleanly to /users/{uid}', async () => {
     const user = await createOrSignInUser(auth, 'mutations@example.com');
     const uid = user.uid;
 
@@ -324,15 +330,22 @@ describe('FitnessProvider & useFitnessSync Real Auth + Firestore Emulator Integr
         id: 'ex-custom-e2e',
         name: 'Paused Bench',
         target: 'Chest',
+        primaryMuscles: ['chest'],
+        secondaryMuscles: ['triceps'],
+        equipment: ['barbell'],
+        loadMode: 'external',
+        trackingMode: 'weight_reps',
       });
       await latestCtx!.logBodyWeight('2026-04-08', 81.5);
     });
 
     const cloudDefs = await getExerciseDefinitions(uid);
-    const cloudWorkouts = await getWorkouts(uid);
+    const cloudPrograms = await getPrograms(uid);
+    const cloudRoutines = await getRoutines(uid);
     const cloudUserSnap = await fbGetDoc(fbDoc(db, 'users', uid));
     expect(cloudDefs.some((d) => d.id === 'ex-custom-e2e')).toBe(true);
-    expect(cloudWorkouts.length).toBeGreaterThanOrEqual(INITIAL_WORKOUTS.length);
+    expect(cloudPrograms.length).toBeGreaterThanOrEqual(1);
+    expect(cloudRoutines.length).toBeGreaterThanOrEqual(INITIAL_ROUTINES.length);
     const storedWeight = cloudUserSnap.data()?.weightLog?.['2026-04-08'];
     expect(typeof storedWeight === 'number' ? storedWeight : storedWeight?.weight).toBe(81.5);
   });

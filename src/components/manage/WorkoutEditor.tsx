@@ -49,6 +49,8 @@ import {
   resolveRoutineExercise,
 } from '../../utils/exerciseResolver';
 import {
+  convertDistanceForDisplay,
+  convertDistanceInputToMeters,
   convertWeightForDisplay,
   convertWeightInputToKg,
   DEFAULT_REST_SECONDS,
@@ -180,6 +182,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
   const shouldReduceMotion = useReducedMotion();
 
   const unitSystem = appState?.preferences?.unitSystem ?? DEFAULT_USER_PREFERENCES.unitSystem;
+  const distanceUnit = appState?.preferences?.distanceUnit ?? (unitSystem === 'imperial' ? 'mi' : 'km');
   const defaultRestSec = appState?.preferences?.defaultRestSeconds ?? DEFAULT_REST_SECONDS;
   const weightUnitLabel = getWeightUnitLabel(unitSystem);
 
@@ -1318,33 +1321,99 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
                                           })
                                         }
                                       />
-                                      <Input
-                                        size="sm"
-                                        label={`Target (${weightUnitLabel})`}
-                                        type="number"
-                                        step="0.5"
-                                        min={0}
-                                        placeholder={weightUnitLabel}
-                                        value={displayWeight}
-                                        onChange={(e) => {
-                                          const raw = e.target.value;
-                                          if (!raw.trim()) {
-                                            handleUpdatePrescription(assignment, sp.id, {
-                                              targetWeightKg: undefined,
-                                            });
-                                            return;
+                                      {resolvedEx.trackingMode === 'duration' ? (
+                                        <Input
+                                          size="sm"
+                                          label="Target (sec)"
+                                          type="number"
+                                          step="1"
+                                          min={0}
+                                          placeholder="sec"
+                                          value={sp.targetDurationSeconds ?? ''}
+                                          onChange={(e) => {
+                                            const raw = e.target.value;
+                                            if (!raw.trim()) {
+                                              handleUpdatePrescription(assignment, sp.id, {
+                                                targetDurationSeconds: undefined,
+                                              });
+                                              return;
+                                            }
+                                            const val = Number(raw);
+                                            if (Number.isFinite(val) && val >= 0) {
+                                              handleUpdatePrescription(assignment, sp.id, {
+                                                targetDurationSeconds: Math.round(val),
+                                              });
+                                            }
+                                          }}
+                                        />
+                                      ) : resolvedEx.trackingMode === 'distance' ? (
+                                        <Input
+                                          size="sm"
+                                          label={`Target (${distanceUnit})`}
+                                          type="number"
+                                          step="0.05"
+                                          min={0}
+                                          placeholder={distanceUnit}
+                                          value={
+                                            sp.targetDistanceMeters !== undefined
+                                              ? String(
+                                                  Math.round(
+                                                    convertDistanceForDisplay(sp.targetDistanceMeters, distanceUnit) * 100
+                                                  ) / 100
+                                                )
+                                              : ''
                                           }
-                                          const val = Number(raw);
-                                          if (Number.isFinite(val)) {
-                                            handleUpdatePrescription(assignment, sp.id, {
-                                              targetWeightKg:
-                                                Math.round(
-                                                  convertWeightInputToKg(val, unitSystem) * 1000
-                                                ) / 1000,
-                                            });
+                                          onChange={(e) => {
+                                            const raw = e.target.value;
+                                            if (!raw.trim()) {
+                                              handleUpdatePrescription(assignment, sp.id, {
+                                                targetDistanceMeters: undefined,
+                                              });
+                                              return;
+                                            }
+                                            const val = Number(raw);
+                                            if (Number.isFinite(val) && val >= 0) {
+                                              handleUpdatePrescription(assignment, sp.id, {
+                                                targetDistanceMeters: Math.round(
+                                                  convertDistanceInputToMeters(val, distanceUnit)
+                                                ),
+                                              });
+                                            }
+                                          }}
+                                        />
+                                      ) : (
+                                        <Input
+                                          size="sm"
+                                          label={
+                                            resolvedEx.loadMode === 'bodyweight'
+                                              ? `Optional Load (${weightUnitLabel})`
+                                              : `Target (${weightUnitLabel})`
                                           }
-                                        }}
-                                      />
+                                          type="number"
+                                          step="0.5"
+                                          min={0}
+                                          placeholder={resolvedEx.loadMode === 'bodyweight' ? `opt. ${weightUnitLabel}` : weightUnitLabel}
+                                          value={displayWeight}
+                                          onChange={(e) => {
+                                            const raw = e.target.value;
+                                            if (!raw.trim()) {
+                                              handleUpdatePrescription(assignment, sp.id, {
+                                                targetWeightKg: undefined,
+                                              });
+                                              return;
+                                            }
+                                            const val = Number(raw);
+                                            if (Number.isFinite(val)) {
+                                              handleUpdatePrescription(assignment, sp.id, {
+                                                targetWeightKg:
+                                                  Math.round(
+                                                    convertWeightInputToKg(val, unitSystem) * 1000
+                                                  ) / 1000,
+                                              });
+                                            }
+                                          }}
+                                        />
+                                      )}
                                       <Input
                                         size="sm"
                                         label="RPE (1–10)"

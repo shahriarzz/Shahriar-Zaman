@@ -2,9 +2,10 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   ExerciseDefinition,
-  Workout,
+  Routine,
   SessionLog
 } from '../types/fitness';
+import { makeTestExercise, makeTestRoutine, makeTestRoutineExercise } from './testFixtures';
 import {
   calculateE1RM,
   sanitizeSessionLog
@@ -35,35 +36,31 @@ describe('Cross-Tab Contract & Regression Test Suite (Step 6)', () => {
   // 6.1 One canonical fixture -> all five tabs contract verification
   it('6.1 One canonical fixture feeds all tabs with perfect numerical and entity consistency', () => {
     const fixtureDefs: ExerciseDefinition[] = [
-      { id: 'ex_bench', name: 'Barbell Bench Press', target: 'Chest', equipment: 'Barbell' },
-      { id: 'ex_squat', name: 'Barbell Back Squat', target: 'Quads', equipment: 'Barbell' },
-      { id: 'ex_curl', name: 'Dumbbell Bicep Curl', target: 'Biceps', equipment: 'Dumbbells' }
+      makeTestExercise({ id: 'ex_bench', name: 'Barbell Bench Press', target: 'Chest', primaryMuscles: ['chest'], equipment: ['barbell'] }),
+      makeTestExercise({ id: 'ex_squat', name: 'Barbell Back Squat', target: 'Quads', primaryMuscles: ['quads'], equipment: ['barbell'] }),
+      makeTestExercise({ id: 'ex_curl', name: 'Dumbbell Bicep Curl', target: 'Biceps', primaryMuscles: ['biceps'], equipment: ['dumbbell'] }),
     ];
 
-    const fixtureWorkouts: Workout[] = [
-      {
+    const fixtureRoutines: Routine[] = [
+      makeTestRoutine({
         id: 'w_push',
         name: 'Push Hypertrophy',
         badge: 'PUSH',
         type: 'push',
-        isCore: true,
-        cycleDay: 1,
-        exercises: [
-          { exerciseDefinitionId: 'ex_bench', sets: 3, reps: '8-10' },
-          { exerciseDefinitionId: 'ex_curl', sets: 3, reps: '12-15' }
-        ]
-      },
-      {
+        exerciseAssignments: [
+          makeTestRoutineExercise({ id: 'a1', exerciseDefinitionId: 'ex_bench', order: 0, prescribedSets: 3, prescribedReps: '8-10' }),
+          makeTestRoutineExercise({ id: 'a2', exerciseDefinitionId: 'ex_curl', order: 1, prescribedSets: 3, prescribedReps: '12-15' }),
+        ],
+      }),
+      makeTestRoutine({
         id: 'w_legs',
         name: 'Leg Power',
         badge: 'LEGS',
         type: 'lower',
-        isCore: true,
-        cycleDay: 2,
-        exercises: [
-          { exerciseDefinitionId: 'ex_squat', sets: 4, reps: '5' }
-        ]
-      }
+        exerciseAssignments: [
+          makeTestRoutineExercise({ id: 'a3', exerciseDefinitionId: 'ex_squat', order: 0, prescribedSets: 4, prescribedReps: '5' }),
+        ],
+      }),
     ];
 
     // Multiple sessions with repeated history and equal-weight different reps
@@ -173,15 +170,15 @@ describe('Cross-Tab Contract & Regression Test Suite (Step 6)', () => {
     expect(stats.totalVolume).toBe(4438);
     expect(stats.totalSets).toBe(7); // 3 (log1) + 2 (log2) + 2 (log3) = 7
 
-    // 5. Manage Consumer Check: definitions and workouts exist identically
+    // 5. Manage Consumer Check: definitions and routines exist identically
     expect(fixtureDefs).toHaveLength(3);
-    expect(fixtureWorkouts).toHaveLength(2);
+    expect(fixtureRoutines).toHaveLength(2);
   });
 
   // 6.2 PR Regression (Product Rule: PR = highest weight. If tied, highest reps at that weight)
   it('6.2 PR Regression: strictly enforces highest weight, and highest reps for tied weight without false overwrites', () => {
     const defs: ExerciseDefinition[] = [
-      { id: 'ex_test_pr', name: 'Test Exercise', target: 'Chest', equipment: 'Barbell' }
+      makeTestExercise({ id: 'ex_test_pr', name: 'Test Exercise', target: 'Chest', equipment: ['barbell'] })
     ];
     const defsMap = createExerciseDefinitionMap(defs);
 
@@ -234,7 +231,7 @@ describe('Cross-Tab Contract & Regression Test Suite (Step 6)', () => {
   it('6.3 Exercise Identity Regression: renaming an exercise preserves historical log associations without "Exercise" fallback', () => {
     const defId = 'bench-press-1';
     let currentDefs: ExerciseDefinition[] = [
-      { id: defId, name: 'Bench Press', target: 'Chest', equipment: 'Barbell' }
+      makeTestExercise({ id: defId, name: 'Bench Press', target: 'Chest', equipment: ['barbell'] })
     ];
 
     const logs: Record<string, SessionLog> = {
@@ -258,7 +255,7 @@ describe('Cross-Tab Contract & Regression Test Suite (Step 6)', () => {
 
     // Rename definition: "Bench Press" -> "Barbell Bench Press"
     currentDefs = [
-      { id: defId, name: 'Barbell Bench Press', target: 'Chest', equipment: 'Barbell' }
+      makeTestExercise({ id: defId, name: 'Barbell Bench Press', target: 'Chest', equipment: ['barbell'] })
     ];
     defsMap = createExerciseDefinitionMap(currentDefs);
     index = buildFitnessIndex(logs, defsMap);
@@ -322,7 +319,7 @@ describe('Cross-Tab Contract & Regression Test Suite (Step 6)', () => {
   // 6.5 Mutation propagation tests (create -> edit weight -> edit reps -> delete)
   it('6.5 Mutation Propagation: verifies Dashboard, History, and Analytics reflect state consistently after each mutation step', () => {
     const defs: ExerciseDefinition[] = [
-      { id: 'ex_mutation_test', name: 'Deadlift', target: 'Back', equipment: 'Barbell' }
+      makeTestExercise({ id: 'ex_mutation_test', name: 'Deadlift', target: 'Back', primaryMuscles: ['upper_back'], equipment: ['barbell'] })
     ];
     const defsMap = createExerciseDefinitionMap(defs);
     const logId = 'log_mutation_flow';

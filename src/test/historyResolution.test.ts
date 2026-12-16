@@ -1,40 +1,37 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach } from 'vitest';
-import { ExerciseDefinition, Workout, SessionLog, SetLog } from '../types/fitness';
+import { ExerciseDefinition, Routine, SessionLog, SetLog } from '../types/fitness';
 import { calculateSetsVolume } from '../utils/fitnessCalculations';
+import { makeTestExercise, makeTestRoutine, makeTestRoutineExercise, makeTestSessionLog } from './testFixtures';
 
 describe('History View Canonical Exercise Resolution Suite', () => {
   const mockDefs: ExerciseDefinition[] = [
-    { id: 'def_bench', name: 'Barbell Bench Press', target: 'Chest', equipment: 'Barbell' },
-    { id: 'def_incline', name: 'Incline Dumbbell Press', target: 'Upper Chest', equipment: 'Dumbbells' },
-    { id: 'def_latpulldown', name: 'Lat Pulldown', target: 'Lats', equipment: 'Cable' },
-    { id: 'def_squat', name: 'Barbell Back Squat', target: 'Quads', equipment: 'Barbell' }
+    makeTestExercise({ id: 'def_bench', name: 'Barbell Bench Press', target: 'Chest', equipment: ['barbell'] }),
+    makeTestExercise({ id: 'def_incline', name: 'Incline Dumbbell Press', target: 'Upper Chest', equipment: ['dumbbell'] }),
+    makeTestExercise({ id: 'def_latpulldown', name: 'Lat Pulldown', target: 'Lats', equipment: ['cable'] }),
+    makeTestExercise({ id: 'def_squat', name: 'Barbell Back Squat', target: 'Quads', equipment: ['barbell'] }),
   ];
 
-  const mockWorkouts: Workout[] = [
-    {
+  const mockRoutines: Routine[] = [
+    makeTestRoutine({
       id: 'w_push',
       name: 'Push Protocol Hypertrophy',
       badge: 'PUSH A',
       type: 'push',
-      isCore: true,
-      cycleDay: 1,
-      exercises: [
-        { exerciseDefinitionId: 'def_bench', sets: 3, reps: '8-10' },
-        { exerciseDefinitionId: 'def_incline', sets: 3, reps: '10-12' }
-      ]
-    },
-    {
+      exerciseAssignments: [
+        makeTestRoutineExercise({ id: 'assign_bench', exerciseDefinitionId: 'def_bench', order: 0, prescribedSets: 3, prescribedReps: '8-10' }),
+        makeTestRoutineExercise({ id: 'assign_incline', exerciseDefinitionId: 'def_incline', order: 1, prescribedSets: 3, prescribedReps: '10-12' }),
+      ],
+    }),
+    makeTestRoutine({
       id: 'w_pull',
       name: 'Pull Protocol',
       badge: 'PULL A',
       type: 'pull',
-      isCore: true,
-      cycleDay: 2,
-      exercises: [
-        { exerciseDefinitionId: 'def_latpulldown', sets: 4, reps: '10-12' }
-      ]
-    }
+      exerciseAssignments: [
+        makeTestRoutineExercise({ id: 'assign_lat', exerciseDefinitionId: 'def_latpulldown', order: 0, prescribedSets: 4, prescribedReps: '10-12' }),
+      ],
+    }),
   ];
 
   // Helper matching HistoryView's canonical maps
@@ -44,9 +41,9 @@ describe('History View Canonical Exercise Resolution Suite', () => {
     return map;
   }
 
-  function buildWorkoutsById(workouts: Workout[]): Map<string, Workout> {
-    const map = new Map<string, Workout>();
-    workouts.forEach(w => map.set(w.id, w));
+  function buildRoutinesById(routines: Routine[]): Map<string, Routine> {
+    const map = new Map<string, Routine>();
+    routines.forEach(r => map.set(r.id, r));
     return map;
   }
 
@@ -68,46 +65,46 @@ describe('History View Canonical Exercise Resolution Suite', () => {
   // 2. Exercise name search works
   it('2. filters sessions when user searches by canonical exercise name', () => {
     const defsById = buildExerciseDefinitionsById(mockDefs);
-    const workoutsById = buildWorkoutsById(mockWorkouts);
+    const routinesById = buildRoutinesById(mockRoutines);
 
     const logs: Record<string, SessionLog> = {
-      log_1: {
+      log_1: makeTestSessionLog({
         id: 'log_1',
         date: '2026-08-10',
-        workoutId: 'w_push',
+        routineId: 'w_push',
         complete: true,
         durationMinutes: 50,
         sets: {
-          def_bench: [{ id: 's1', weight: '100', reps: '10', done: true }]
-        }
-      },
-      log_2: {
+          def_bench: [{ id: 's1', weight: '100', reps: '10', done: true }],
+        },
+      }),
+      log_2: makeTestSessionLog({
         id: 'log_2',
         date: '2026-08-11',
-        workoutId: 'w_pull',
+        routineId: 'w_pull',
         complete: true,
         durationMinutes: 45,
         sets: {
-          def_latpulldown: [{ id: 's2', weight: '70', reps: '12', done: true }]
-        }
-      }
+          def_latpulldown: [{ id: 's2', weight: '70', reps: '12', done: true }],
+        },
+      }),
     };
 
     const searchStr = 'bench';
     const lowercaseSearch = searchStr.toLowerCase();
 
     const matches = Object.values(logs).filter(session => {
-      const wo = workoutsById.get(session.workoutId);
-      const workoutName = wo?.name || 'Session';
+      const routine = routinesById.get(session.routineId);
+      const routineName = routine?.name || 'Session';
       const matchesDate = session.date.includes(lowercaseSearch);
-      const matchesWorkout = workoutName.toLowerCase().includes(lowercaseSearch);
+      const matchesRoutine = routineName.toLowerCase().includes(lowercaseSearch);
       const matchesId = session.id?.toLowerCase().includes(lowercaseSearch);
       const matchesExercises = Object.keys(session.sets).some(exId => {
         const def = defsById.get(exId);
         const exName = def?.name || 'Unlisted Exercise';
         return exName.toLowerCase().includes(lowercaseSearch);
       });
-      return matchesDate || matchesWorkout || matchesExercises || matchesId;
+      return matchesDate || matchesRoutine || matchesExercises || matchesId;
     });
 
     expect(matches).toHaveLength(1);
@@ -119,19 +116,19 @@ describe('History View Canonical Exercise Resolution Suite', () => {
     const defsById = buildExerciseDefinitionsById(mockDefs);
 
     const logs: SessionLog[] = [
-      {
+      makeTestSessionLog({
         id: 'log_aug_1',
         date: '2026-08-01',
-        workoutId: 'w_push',
+        routineId: 'w_push',
         complete: true,
         durationMinutes: 50,
         sets: {
           def_bench: [
             { id: 's1', weight: '100', reps: '8', done: true },
-            { id: 's2', weight: '110', reps: '5', done: true }
-          ]
-        }
-      }
+            { id: 's2', weight: '110', reps: '5', done: true },
+          ],
+        },
+      }),
     ];
 
     const summaries: Record<string, any> = {};
@@ -237,19 +234,19 @@ describe('History View Canonical Exercise Resolution Suite', () => {
 
   // 8. Historical logs remain untouched
   it('8. leaves historical stored log keys and set objects completely untouched', () => {
-    const originalLog: SessionLog = {
+    const originalLog: SessionLog = makeTestSessionLog({
       id: 'log_legacy_2025',
       date: '2025-11-20',
-      workoutId: 'w_push',
+      routineId: 'w_push',
       complete: true,
       durationMinutes: 48,
       sets: {
         def_bench: [
           { id: 's1', weight: '90', reps: '10', done: true },
-          { id: 's2', weight: '95', reps: '8', done: true }
-        ]
-      }
-    };
+          { id: 's2', weight: '95', reps: '8', done: true },
+        ],
+      },
+    });
 
     const serializedBefore = JSON.stringify(originalLog);
     const defsById = buildExerciseDefinitionsById(mockDefs);
@@ -276,29 +273,29 @@ describe('History View Canonical Exercise Resolution Suite', () => {
     expect(prWeight).toBe(110);
   });
 
-  // 10. Deleting / changing a workout does not destroy exercise-name resolution
+  // 10. Deleting / changing a routine does not destroy exercise-name resolution
   it('10. preserves exercise-name resolution even if a workout is deleted or modified', () => {
     const defsById = buildExerciseDefinitionsById(mockDefs);
-    // Workouts array is now empty (e.g. user purged workout routine)
-    const workoutsById = buildWorkoutsById([]);
+    // Routines array is now empty (e.g. user purged routine)
+    const routinesById = buildRoutinesById([]);
 
-    const log: SessionLog = {
+    const log: SessionLog = makeTestSessionLog({
       id: 'log_standalone',
       date: '2026-08-13',
-      workoutId: 'deleted_workout_xyz',
+      routineId: 'deleted_workout_xyz',
       complete: true,
       durationMinutes: 40,
       sets: {
-        def_squat: [{ id: 'sq1', weight: '140', reps: '5', done: true }]
-      }
-    };
+        def_squat: [{ id: 'sq1', weight: '140', reps: '5', done: true }],
+      },
+    });
 
-    const workout = workoutsById.get(log.workoutId);
-    const workoutName = workout?.name || 'Custom Protocol';
+    const routine = routinesById.get(log.routineId);
+    const routineName = routine?.name || 'Custom Protocol';
 
     const exerciseName = defsById.get('def_squat')?.name || 'Unlisted Exercise';
 
-    expect(workoutName).toBe('Custom Protocol');
+    expect(routineName).toBe('Custom Protocol');
     // Exercise name is still perfectly resolved!
     expect(exerciseName).toBe('Barbell Back Squat');
   });
@@ -308,137 +305,131 @@ describe('History View Canonical Exercise Resolution Suite', () => {
   // -------------------------------------------------------------
   describe('Focused History Regression Flow: Multi-Day, Multi-Exercise, Search, Edit, PRs, and Peak Lifts', () => {
     const richDefs: ExerciseDefinition[] = [
-      { id: 'def_bench', name: 'Barbell Bench Press', target: 'Chest', equipment: 'Barbell' },
-      { id: 'def_incline', name: 'Incline Dumbbell Press', target: 'Upper Chest', equipment: 'Dumbbells' },
-      { id: 'def_latpulldown', name: 'Lat Pulldown', target: 'Lats', equipment: 'Cable' },
-      { id: 'def_seated_row', name: 'Seated Cable Row', target: 'Upper Back', equipment: 'Cable' },
-      { id: 'def_squat', name: 'Barbell Back Squat', target: 'Quads', equipment: 'Barbell' },
-      { id: 'def_leg_press', name: 'Leg Press', target: 'Quads', equipment: 'Machine' },
-      { id: 'def_pullups', name: 'Pull-ups', target: 'Lats', equipment: 'Bodyweight' }
+      makeTestExercise({ id: 'def_bench', name: 'Barbell Bench Press', target: 'Chest', equipment: ['barbell'] }),
+      makeTestExercise({ id: 'def_incline', name: 'Incline Dumbbell Press', target: 'Upper Chest', equipment: ['dumbbell'] }),
+      makeTestExercise({ id: 'def_latpulldown', name: 'Lat Pulldown', target: 'Lats', equipment: ['cable'] }),
+      makeTestExercise({ id: 'def_seated_row', name: 'Seated Cable Row', target: 'Upper Back', equipment: ['cable'] }),
+      makeTestExercise({ id: 'def_squat', name: 'Barbell Back Squat', target: 'Quads', equipment: ['barbell'] }),
+      makeTestExercise({ id: 'def_leg_press', name: 'Leg Press', target: 'Quads', equipment: ['machine'] }),
+      makeTestExercise({ id: 'def_pullups', name: 'Pull-ups', target: 'Lats', equipment: ['bodyweight'], loadMode: 'bodyweight' }),
     ];
 
-    const richWorkouts: Workout[] = [
-      {
+    const richRoutines: Routine[] = [
+      makeTestRoutine({
         id: 'w_push_hyper',
         name: 'Push Protocol Alpha',
         badge: 'PUSH A',
         type: 'push',
-        isCore: true,
-        cycleDay: 1,
-        exercises: [
-          { exerciseDefinitionId: 'def_bench', sets: 3, reps: '8-10' },
-          { exerciseDefinitionId: 'def_incline', sets: 3, reps: '10-12' }
-        ]
-      },
-      {
+        exerciseAssignments: [
+          makeTestRoutineExercise({ id: 'a1', exerciseDefinitionId: 'def_bench', order: 0, prescribedSets: 3, prescribedReps: '8-10' }),
+          makeTestRoutineExercise({ id: 'a2', exerciseDefinitionId: 'def_incline', order: 1, prescribedSets: 3, prescribedReps: '10-12' }),
+        ],
+      }),
+      makeTestRoutine({
         id: 'w_pull_hyper',
         name: 'Pull Protocol Alpha',
         badge: 'PULL A',
         type: 'pull',
-        isCore: true,
-        cycleDay: 2,
-        exercises: [
-          { exerciseDefinitionId: 'def_pullups', sets: 3, reps: '8-12' },
-          { exerciseDefinitionId: 'def_latpulldown', sets: 3, reps: '10-12' },
-          { exerciseDefinitionId: 'def_seated_row', sets: 3, reps: '10-12' }
-        ]
-      },
-      {
+        exerciseAssignments: [
+          makeTestRoutineExercise({ id: 'a3', exerciseDefinitionId: 'def_pullups', order: 0, prescribedSets: 3, prescribedReps: '8-12' }),
+          makeTestRoutineExercise({ id: 'a4', exerciseDefinitionId: 'def_latpulldown', order: 1, prescribedSets: 3, prescribedReps: '10-12' }),
+          makeTestRoutineExercise({ id: 'a5', exerciseDefinitionId: 'def_seated_row', order: 2, prescribedSets: 3, prescribedReps: '10-12' }),
+        ],
+      }),
+      makeTestRoutine({
         id: 'w_legs_hyper',
         name: 'Leg Protocol Alpha',
         badge: 'LEGS A',
         type: 'lower',
-        isCore: true,
-        cycleDay: 3,
-        exercises: [
-          { exerciseDefinitionId: 'def_squat', sets: 4, reps: '6-8' },
-          { exerciseDefinitionId: 'def_leg_press', sets: 3, reps: '10-12' }
-        ]
-      }
+        exerciseAssignments: [
+          makeTestRoutineExercise({ id: 'a6', exerciseDefinitionId: 'def_squat', order: 0, prescribedSets: 4, prescribedReps: '6-8' }),
+          makeTestRoutineExercise({ id: 'a7', exerciseDefinitionId: 'def_leg_press', order: 1, prescribedSets: 3, prescribedReps: '10-12' }),
+        ],
+      }),
     ];
 
     const historicalLogs: Record<string, SessionLog> = {
       // July sessions
-      log_2026_07_15_push: {
+      log_2026_07_15_push: makeTestSessionLog({
         id: 'log_2026_07_15_push',
         date: '2026-07-15',
-        workoutId: 'w_push_hyper',
+        routineId: 'w_push_hyper',
         complete: true,
         durationMinutes: 45,
         sets: {
           def_bench: [
             { id: 'b1', weight: '95', reps: '8', done: true },
             { id: 'b2', weight: '95', reps: '8', done: true },
-            { id: 'b3', weight: '95', reps: '7', done: true }
+            { id: 'b3', weight: '95', reps: '7', done: true },
           ],
           def_incline: [
             { id: 'i1', weight: '28', reps: '12', done: true },
-            { id: 'i2', weight: '28', reps: '10', done: true }
-          ]
-        }
-      },
+            { id: 'i2', weight: '28', reps: '10', done: true },
+          ],
+        },
+      }),
       // August Day 1: Pull Day (3 exercises including bodyweight)
-      log_2026_08_01_pull: {
+      log_2026_08_01_pull: makeTestSessionLog({
         id: 'log_2026_08_01_pull',
         date: '2026-08-01',
-        workoutId: 'w_pull_hyper',
+        routineId: 'w_pull_hyper',
         complete: true,
         durationMinutes: 52,
         sets: {
           def_pullups: [
             { id: 'p1', weight: '0', reps: '10', done: true },
-            { id: 'p2', weight: '0', reps: '9', done: true }
+            { id: 'p2', weight: '0', reps: '9', done: true },
           ],
           def_latpulldown: [
             { id: 'lp1', weight: '70', reps: '12', done: true },
-            { id: 'lp2', weight: '70', reps: '11', done: true }
+            { id: 'lp2', weight: '70', reps: '11', done: true },
           ],
           def_seated_row: [
             { id: 'sr1', weight: '65', reps: '12', done: true },
-            { id: 'sr2', weight: '65', reps: '10', done: true }
-          ]
-        }
-      },
+            { id: 'sr2', weight: '65', reps: '10', done: true },
+          ],
+        },
+      }),
       // August Day 2: Leg Day (2 compound exercises)
-      log_2026_08_04_legs: {
+      log_2026_08_04_legs: makeTestSessionLog({
         id: 'log_2026_08_04_legs',
         date: '2026-08-04',
-        workoutId: 'w_legs_hyper',
+        routineId: 'w_legs_hyper',
         complete: true,
         durationMinutes: 58,
         sets: {
           def_squat: [
             { id: 'sq1', weight: '130', reps: '8', done: true },
             { id: 'sq2', weight: '135', reps: '6', done: true },
-            { id: 'sq3', weight: '140', reps: '5', done: true }
+            { id: 'sq3', weight: '140', reps: '5', done: true },
           ],
           def_leg_press: [
             { id: 'lp1', weight: '220', reps: '12', done: true },
-            { id: 'lp2', weight: '240', reps: '10', done: true }
-          ]
-        }
-      },
+            { id: 'lp2', weight: '240', reps: '10', done: true },
+          ],
+        },
+      }),
       // August Day 3: Push Day with new PR
-      log_2026_08_10_push: {
+      log_2026_08_10_push: makeTestSessionLog({
         id: 'log_2026_08_10_push',
         date: '2026-08-10',
-        workoutId: 'w_push_hyper',
+        routineId: 'w_push_hyper',
         complete: true,
         durationMinutes: 50,
         sets: {
           def_bench: [
             { id: 'b1_new', weight: '105', reps: '6', done: true }, // PR vs 95kg in July
-            { id: 'b2_new', weight: '105', reps: '5', done: true }
+            { id: 'b2_new', weight: '105', reps: '5', done: true },
           ],
           def_incline: [
-            { id: 'i1_new', weight: '32', reps: '10', done: true } // PR vs 28kg in July
-          ]
-        }
-      }
+            { id: 'i1_new', weight: '32', reps: '10', done: true }, // PR vs 28kg in July
+          ],
+        },
+      }),
     };
 
     it('opens several historical days and groups sessions accurately', () => {
-      const workoutsById = buildWorkoutsById(richWorkouts);
+      const routinesById = buildRoutinesById(richRoutines);
 
       // Extract unique chronological days
       const days = Array.from(new Set(Object.values(historicalLogs).map(l => l.date)))
@@ -447,14 +438,14 @@ describe('History View Canonical Exercise Resolution Suite', () => {
       expect(days).toEqual(['2026-08-10', '2026-08-04', '2026-08-01', '2026-07-15']);
       expect(days).toHaveLength(4);
 
-      // Verify each day's session links to its workout name
+      // Verify each day's session links to its routine name
       days.forEach(day => {
         const daySessions = Object.values(historicalLogs).filter(l => l.date === day);
         expect(daySessions.length).toBeGreaterThan(0);
         daySessions.forEach(session => {
-          const wo = workoutsById.get(session.workoutId);
-          expect(wo).toBeDefined();
-          expect(wo?.name).toBeTruthy();
+          const routine = routinesById.get(session.routineId);
+          expect(routine).toBeDefined();
+          expect(routine?.name).toBeTruthy();
         });
       });
     });
@@ -488,23 +479,23 @@ describe('History View Canonical Exercise Resolution Suite', () => {
 
     it('searches and filters historical sessions across compound and accessory exercise names', () => {
       const defsById = buildExerciseDefinitionsById(richDefs);
-      const workoutsById = buildWorkoutsById(richWorkouts);
+      const routinesById = buildRoutinesById(richRoutines);
       const allSessions = Object.values(historicalLogs);
 
       const filterByQuery = (query: string) => {
         const lowercaseSearch = query.toLowerCase();
         return allSessions.filter(session => {
-          const wo = workoutsById.get(session.workoutId);
-          const workoutName = wo?.name || 'Session';
+          const routine = routinesById.get(session.routineId);
+          const routineName = routine?.name || 'Session';
           const matchesDate = session.date.includes(lowercaseSearch);
-          const matchesWorkout = workoutName.toLowerCase().includes(lowercaseSearch);
+          const matchesRoutine = routineName.toLowerCase().includes(lowercaseSearch);
           const matchesId = session.id?.toLowerCase().includes(lowercaseSearch);
           const matchesExercises = Object.keys(session.sets).some(exId => {
             const def = defsById.get(exId);
             const exName = def?.name || 'Unlisted Exercise';
             return exName.toLowerCase().includes(lowercaseSearch);
           });
-          return matchesDate || matchesWorkout || matchesExercises || matchesId;
+          return matchesDate || matchesRoutine || matchesExercises || matchesId;
         });
       };
 

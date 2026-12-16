@@ -1,53 +1,69 @@
 import { describe, it, expect } from 'vitest';
-import { SessionLog, Workout, ExerciseDefinition } from '../types/fitness';
+import { ExerciseDefinition, Routine, SessionLog, TrainingProgram } from '../types/fitness';
 import { buildFitnessIndex, selectTimeRangeAnalytics, computeConsecutiveDaysStreak } from '../utils/fitnessDerivedSelectors';
 import {
   calculateAdherence,
   calculatePerformanceScore,
   calculateTrainingStreak
 } from '../utils/trainingIntelligence';
+import {
+  makeTestExercise,
+  makeTestProgram,
+  makeTestRoutine,
+  makeTestRoutineExercise,
+  makeTestSessionLog,
+} from './testFixtures';
 
-function createTestLog(overrides: Partial<SessionLog> & { id: string; workoutId: string; date: string }): SessionLog {
-  return {
-    id: overrides.id,
-    workoutId: overrides.workoutId,
-    date: overrides.date,
+function createTestLog(overrides: Partial<SessionLog> & { id: string; routineId: string; date: string }): SessionLog {
+  return makeTestSessionLog({
     durationMinutes: 45,
     complete: true,
     sets: {},
-    ...overrides
-  };
+    ...overrides,
+  });
 }
 
 describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks', () => {
   const defsMap = new Map<string, ExerciseDefinition>([
-    ['bench', { id: 'bench', name: 'Bench Press', target: 'Chest' }],
-    ['squat', { id: 'squat', name: 'Squat', target: 'Legs' }],
-    ['pullup', { id: 'pullup', name: 'Pull-up', target: 'Back' }]
+    ['bench', makeTestExercise({ id: 'bench', name: 'Bench Press', target: 'Chest', primaryMuscles: ['chest'], equipment: ['barbell'], loadMode: 'external' })],
+    ['squat', makeTestExercise({ id: 'squat', name: 'Squat', target: 'Legs', primaryMuscles: ['quads'], equipment: ['barbell'], loadMode: 'external' })],
+    ['pullup', makeTestExercise({ id: 'pullup', name: 'Pull-up', target: 'Back', primaryMuscles: ['lats'], equipment: ['bodyweight'], loadMode: 'bodyweight' })],
   ]);
 
-  const coreWorkoutByCycleDayMap = new Map<number, Workout>([
-    [1, { id: 'wo_push_a', name: 'Push A', type: 'push', badge: 'Push A', cycleDay: 1, isCore: true, exercises: [{ exerciseDefinitionId: 'bench', sets: 3, reps: '10' }] }],
-    [2, { id: 'wo_pull_a', name: 'Pull A', type: 'pull', badge: 'Pull A', cycleDay: 2, isCore: true, exercises: [{ exerciseDefinitionId: 'pullup', sets: 3, reps: '10' }] }],
-    [3, { id: 'wo_hybrid_a', name: 'Hybrid A', type: 'hybrid', badge: 'Hybrid A', cycleDay: 3, isCore: true, exercises: [{ exerciseDefinitionId: 'squat', sets: 3, reps: '10' }] }],
-    [4, { id: 'wo_recovery_1', name: 'Recovery', type: 'rest', badge: 'Recovery', cycleDay: 4, isCore: true, exercises: [] }],
-    [5, { id: 'wo_push_b', name: 'Push B', type: 'push', badge: 'Push B', cycleDay: 5, isCore: true, exercises: [{ exerciseDefinitionId: 'bench', sets: 3, reps: '10' }] }],
-    [6, { id: 'wo_pull_b', name: 'Pull B', type: 'pull', badge: 'Pull B', cycleDay: 6, isCore: true, exercises: [{ exerciseDefinitionId: 'pullup', sets: 3, reps: '10' }] }],
-    [7, { id: 'wo_hybrid_b', name: 'Hybrid B', type: 'hybrid', badge: 'Hybrid B', cycleDay: 7, isCore: true, exercises: [{ exerciseDefinitionId: 'squat', sets: 3, reps: '10' }] }],
-    [8, { id: 'wo_recovery_2', name: 'Recovery', type: 'rest', badge: 'Recovery', cycleDay: 8, isCore: true, exercises: [] }]
-  ]);
+  const routinesList: Routine[] = [
+    makeTestRoutine({ id: 'wo_push_a', name: 'Push A', type: 'push', badge: 'Push A', exerciseAssignments: [makeTestRoutineExercise({ id: 'a1', exerciseDefinitionId: 'bench', prescribedSets: 3, prescribedReps: '10' })] }),
+    makeTestRoutine({ id: 'wo_pull_a', name: 'Pull A', type: 'pull', badge: 'Pull A', exerciseAssignments: [makeTestRoutineExercise({ id: 'a2', exerciseDefinitionId: 'pullup', prescribedSets: 3, prescribedReps: '10' })] }),
+    makeTestRoutine({ id: 'wo_hybrid_a', name: 'Hybrid A', type: 'hybrid', badge: 'Hybrid A', exerciseAssignments: [makeTestRoutineExercise({ id: 'a3', exerciseDefinitionId: 'squat', prescribedSets: 3, prescribedReps: '10' })] }),
+    makeTestRoutine({ id: 'wo_recovery_1', name: 'Recovery', type: 'rest', badge: 'Recovery', exerciseAssignments: [] }),
+    makeTestRoutine({ id: 'wo_push_b', name: 'Push B', type: 'push', badge: 'Push B', exerciseAssignments: [makeTestRoutineExercise({ id: 'a5', exerciseDefinitionId: 'bench', prescribedSets: 3, prescribedReps: '10' })] }),
+    makeTestRoutine({ id: 'wo_pull_b', name: 'Pull B', type: 'pull', badge: 'Pull B', exerciseAssignments: [makeTestRoutineExercise({ id: 'a6', exerciseDefinitionId: 'pullup', prescribedSets: 3, prescribedReps: '10' })] }),
+    makeTestRoutine({ id: 'wo_hybrid_b', name: 'Hybrid B', type: 'hybrid', badge: 'Hybrid B', exerciseAssignments: [makeTestRoutineExercise({ id: 'a7', exerciseDefinitionId: 'squat', prescribedSets: 3, prescribedReps: '10' })] }),
+    makeTestRoutine({ id: 'wo_recovery_2', name: 'Recovery', type: 'rest', badge: 'Recovery', exerciseAssignments: [] }),
+    makeTestRoutine({ id: 'wo_bonus_datenight', name: 'Date Night Mobility', type: 'date', badge: 'Bonus', exerciseAssignments: [] }),
+  ];
+  const routineMap = new Map<string, Routine>(routinesList.map((r) => [r.id, r]));
 
-  const workoutMap = new Map<string, Workout>([
-    ['wo_push_a', coreWorkoutByCycleDayMap.get(1)!],
-    ['wo_pull_a', coreWorkoutByCycleDayMap.get(2)!],
-    ['wo_hybrid_a', coreWorkoutByCycleDayMap.get(3)!],
-    ['wo_recovery_1', coreWorkoutByCycleDayMap.get(4)!],
-    ['wo_push_b', coreWorkoutByCycleDayMap.get(5)!],
-    ['wo_pull_b', coreWorkoutByCycleDayMap.get(6)!],
-    ['wo_hybrid_b', coreWorkoutByCycleDayMap.get(7)!],
-    ['wo_recovery_2', coreWorkoutByCycleDayMap.get(8)!],
-    ['wo_bonus_datenight', { id: 'wo_bonus_datenight', name: 'Date Night Mobility', type: 'date', badge: 'Bonus', isCore: false, exercises: [] }]
-  ]);
+  const activeProgram: TrainingProgram = makeTestProgram({
+    id: 'prog-adherence-test',
+    routineIds: routinesList.map((r) => r.id),
+    schedule: {
+      mode: 'rotation',
+      cycleLength: 8,
+      anchorDate: '2026-08-01',
+      progressionMode: 'carry_forward',
+      slots: [
+        { position: 1, kind: 'routine', routineId: 'wo_push_a' },
+        { position: 2, kind: 'routine', routineId: 'wo_pull_a' },
+        { position: 3, kind: 'routine', routineId: 'wo_hybrid_a' },
+        { position: 4, kind: 'recovery', routineId: 'wo_recovery_1', label: 'Recovery' },
+        { position: 5, kind: 'routine', routineId: 'wo_push_b' },
+        { position: 6, kind: 'routine', routineId: 'wo_pull_b' },
+        { position: 7, kind: 'routine', routineId: 'wo_hybrid_b' },
+        { position: 8, kind: 'recovery', routineId: 'wo_recovery_2', label: 'Recovery' },
+      ],
+    },
+  });
+  const programOptions = { activeProgram, routines: routineMap };
 
   // Test 1: Bonus workouts never satisfy core adherence in selectTimeRangeAnalytics
   it('1. Bonus workouts never satisfy core adherence and rest days do not enter denominator', () => {
@@ -55,14 +71,14 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
     const logs: SessionLog[] = [
       createTestLog({
         id: 'log_bonus',
-        workoutId: 'wo_bonus_datenight',
+        routineId: 'wo_bonus_datenight',
         date: '2026-08-01',
         complete: true,
         sets: { bench: [{ id: 's1', weight: '50', reps: '10', done: true }] }
       }),
       createTestLog({
         id: 'log_pull_a',
-        workoutId: 'wo_pull_a',
+        routineId: 'wo_pull_a',
         date: '2026-08-02',
         complete: true,
         sets: { pullup: [{ id: 's2', weight: '0', reps: '10', done: true }] }
@@ -72,12 +88,13 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
     const index = buildFitnessIndex(logs, defsMap);
     const analytics = selectTimeRangeAnalytics(
       index,
-      workoutMap,
-      coreWorkoutByCycleDayMap,
+      routineMap,
+      undefined,
       '7d',
       '2026-08-01',
       undefined,
-      testNow
+      testNow,
+      programOptions
     );
 
     // On 2026-08-01: Push A was missed (bonus completed does not satisfy core Push A)
@@ -94,21 +111,22 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
   it('2. Scheduled rest days (recovery days) are excluded from the adherence denominator', () => {
     const testNow = new Date(2026, 7, 5, 12, 0, 0);
     const logs: SessionLog[] = [
-      createTestLog({ id: 'l1', workoutId: 'wo_push_a', date: '2026-08-01', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '5', done: true }] } }),
-      createTestLog({ id: 'l2', workoutId: 'wo_pull_a', date: '2026-08-02', complete: true, sets: { pullup: [{ id: '2', weight: '0', reps: '5', done: true }] } }),
-      createTestLog({ id: 'l3', workoutId: 'wo_hybrid_a', date: '2026-08-03', complete: true, sets: { squat: [{ id: '3', weight: '120', reps: '5', done: true }] } })
+      createTestLog({ id: 'l1', routineId: 'wo_push_a', date: '2026-08-01', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '5', done: true }] } }),
+      createTestLog({ id: 'l2', routineId: 'wo_pull_a', date: '2026-08-02', complete: true, sets: { pullup: [{ id: '2', weight: '0', reps: '5', done: true }] } }),
+      createTestLog({ id: 'l3', routineId: 'wo_hybrid_a', date: '2026-08-03', complete: true, sets: { squat: [{ id: '3', weight: '120', reps: '5', done: true }] } })
       // Aug 4 is Day 4 Recovery: no log required!
     ];
 
     const index = buildFitnessIndex(logs, defsMap);
     const analytics = selectTimeRangeAnalytics(
       index,
-      workoutMap,
-      coreWorkoutByCycleDayMap,
+      routineMap,
+      undefined,
       '7d',
       '2026-08-01',
       undefined,
-      testNow
+      testNow,
+      programOptions
     );
 
     expect(analytics.scheduledRestDays).toBe(1);
@@ -121,18 +139,19 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
   it('3. Today pending scheduled core workout is excluded from evaluated adherence denominator', () => {
     const testNow = new Date(2026, 7, 2, 9, 0, 0);
     const logs: SessionLog[] = [
-      createTestLog({ id: 'l1', workoutId: 'wo_push_a', date: '2026-08-01', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '5', done: true }] } })
+      createTestLog({ id: 'l1', routineId: 'wo_push_a', date: '2026-08-01', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '5', done: true }] } })
     ];
 
     const index = buildFitnessIndex(logs, defsMap);
     const analytics = selectTimeRangeAnalytics(
       index,
-      workoutMap,
-      coreWorkoutByCycleDayMap,
+      routineMap,
+      undefined,
       '7d',
       '2026-08-01',
       undefined,
-      testNow
+      testNow,
+      programOptions
     );
 
     expect(analytics.isTodayCorePending).toBe(true);
@@ -145,20 +164,21 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
   it('4. Dates before cycleStart must not generate scheduled core or missed obligations', () => {
     const testNow = new Date(2026, 7, 2, 12, 0, 0);
     const logs: SessionLog[] = [
-      createTestLog({ id: 'old_1', workoutId: 'wo_push_a', date: '2026-07-20', complete: true, sets: { bench: [{ id: 's1', weight: '90', reps: '5', done: true }] } }),
-      createTestLog({ id: 'old_2', workoutId: 'wo_pull_a', date: '2026-07-25', complete: true, sets: { pullup: [{ id: 's2', weight: '0', reps: '5', done: true }] } }),
-      createTestLog({ id: 'l1', workoutId: 'wo_push_a', date: '2026-08-01', complete: true, sets: { bench: [{ id: 's3', weight: '100', reps: '5', done: true }] } })
+      createTestLog({ id: 'old_1', routineId: 'wo_push_a', date: '2026-07-20', complete: true, sets: { bench: [{ id: 's1', weight: '90', reps: '5', done: true }] } }),
+      createTestLog({ id: 'old_2', routineId: 'wo_pull_a', date: '2026-07-25', complete: true, sets: { pullup: [{ id: 's2', weight: '0', reps: '5', done: true }] } }),
+      createTestLog({ id: 'l1', routineId: 'wo_push_a', date: '2026-08-01', complete: true, sets: { bench: [{ id: 's3', weight: '100', reps: '5', done: true }] } })
     ];
 
     const index = buildFitnessIndex(logs, defsMap);
     const analytics = selectTimeRangeAnalytics(
       index,
-      workoutMap,
-      coreWorkoutByCycleDayMap,
+      routineMap,
+      undefined,
       '30d',
       '2026-08-01',
       undefined,
-      testNow
+      testNow,
+      programOptions
     );
 
     // Historical sessions before cycleStart are treated as bonus/historical data, not missed core days!
@@ -173,17 +193,17 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
     const testNow = new Date(2026, 7, 28, 12, 0, 0); // 2026-08-28 (Friday; elapsed Mon-Sun weeks are Aug 03-09, Aug 10-16, Aug 17-23)
 
     const logs: SessionLog[] = [
-      createTestLog({ id: 'w1', workoutId: 'wo_push_a', date: '2026-08-05', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '10', done: true }, { id: '2', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'w1', routineId: 'wo_push_a', date: '2026-08-05', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '10', done: true }, { id: '2', weight: '100', reps: '10', done: true }] } }),
       // Elapsed week 2 (Aug 10-16) has NO logs (0 kg external tonnage)
-      createTestLog({ id: 'w3', workoutId: 'wo_push_a', date: '2026-08-19', complete: true, sets: { bench: [{ id: '3', weight: '100', reps: '10', done: true }, { id: '4', weight: '100', reps: '10', done: true }] } }),
-      createTestLog({ id: 'w4', workoutId: 'wo_push_a', date: '2026-08-26', complete: true, sets: { bench: [{ id: '5', weight: '100', reps: '10', done: true }, { id: '6', weight: '100', reps: '10', done: true }] } })
+      createTestLog({ id: 'w3', routineId: 'wo_push_a', date: '2026-08-19', complete: true, sets: { bench: [{ id: '3', weight: '100', reps: '10', done: true }, { id: '4', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'w4', routineId: 'wo_push_a', date: '2026-08-26', complete: true, sets: { bench: [{ id: '5', weight: '100', reps: '10', done: true }, { id: '6', weight: '100', reps: '10', done: true }] } })
     ];
 
     const index = buildFitnessIndex(logs, defsMap);
     const adherence = calculateAdherence({
       index,
-      coreWorkoutByCycleDayMap,
-      cycleStart: '2026-08-01',
+      activeProgram,
+      routines: routineMap,
       now: testNow
     });
 
@@ -207,12 +227,12 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
     const testNow = new Date(2026, 8, 1, 12, 0, 0); // 2026-09-01 (Tuesday -> 4 complete Mon-Sun weeks in Aug: Aug 03-09, 10-16, 17-23, 24-30)
     const richDefsMap = new Map<string, ExerciseDefinition>([
       ...Array.from(defsMap.entries()),
-      ['row', { id: 'row', name: 'Barbell Row', target: 'Back', equipment: 'Barbell', loadMode: 'external' }]
+      ['row', makeTestExercise({ id: 'row', name: 'Barbell Row', target: 'Back', primaryMuscles: ['upper_back'], equipment: ['barbell'], loadMode: 'external' })]
     ]);
 
     const prevBaselineLog = createTestLog({
       id: 'prev_jul_20',
-      workoutId: 'wo_push_a',
+      routineId: 'wo_push_a',
       date: '2026-07-20',
       complete: true,
       sets: {
@@ -237,18 +257,18 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
 
     const logsConsistent: SessionLog[] = [
       prevBaselineLog,
-      createTestLog({ id: 'a1', workoutId: 'wo_push_a', date: '2026-08-05', complete: true, sets: makeFullSets('a1') }),
-      createTestLog({ id: 'a2', workoutId: 'wo_pull_a', date: '2026-08-12', complete: true, sets: makeFullSets('a2') }),
-      createTestLog({ id: 'a3', workoutId: 'wo_hybrid_a', date: '2026-08-19', complete: true, sets: makeFullSets('a3') }),
-      createTestLog({ id: 'a4', workoutId: 'wo_push_b', date: '2026-08-26', complete: true, sets: makeFullSets('a4') })
+      createTestLog({ id: 'a1', routineId: 'wo_push_a', date: '2026-08-05', complete: true, sets: makeFullSets('a1') }),
+      createTestLog({ id: 'a2', routineId: 'wo_pull_a', date: '2026-08-12', complete: true, sets: makeFullSets('a2') }),
+      createTestLog({ id: 'a3', routineId: 'wo_hybrid_a', date: '2026-08-19', complete: true, sets: makeFullSets('a3') }),
+      createTestLog({ id: 'a4', routineId: 'wo_push_b', date: '2026-08-26', complete: true, sets: makeFullSets('a4') })
     ];
 
     const logsWithZeroWeek: SessionLog[] = [
       prevBaselineLog,
-      createTestLog({ id: 'b1', workoutId: 'wo_push_a', date: '2026-08-05', complete: true, sets: makeFullSets('b1') }),
+      createTestLog({ id: 'b1', routineId: 'wo_push_a', date: '2026-08-05', complete: true, sets: makeFullSets('b1') }),
       // Aug 10-16 missed (zero external volume week)
-      createTestLog({ id: 'b3', workoutId: 'wo_hybrid_a', date: '2026-08-19', complete: true, sets: makeFullSets('b3') }),
-      createTestLog({ id: 'b4', workoutId: 'wo_push_b', date: '2026-08-26', complete: true, sets: makeFullSets('b4') })
+      createTestLog({ id: 'b3', routineId: 'wo_hybrid_a', date: '2026-08-19', complete: true, sets: makeFullSets('b3') }),
+      createTestLog({ id: 'b4', routineId: 'wo_push_b', date: '2026-08-26', complete: true, sets: makeFullSets('b4') })
     ];
 
     const evalWindow = {
@@ -259,8 +279,8 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
     const indexConsistent = buildFitnessIndex(logsConsistent, richDefsMap, testNow);
     const indexWithZero = buildFitnessIndex(logsWithZeroWeek, richDefsMap, testNow);
 
-    const adherenceConsistent = calculateAdherence({ index: indexConsistent, coreWorkoutByCycleDayMap, cycleStart: '2026-08-01', now: testNow });
-    const adherenceWithZero = calculateAdherence({ index: indexWithZero, coreWorkoutByCycleDayMap, cycleStart: '2026-08-01', now: testNow });
+    const adherenceConsistent = calculateAdherence({ index: indexConsistent, activeProgram, routines: routineMap, now: testNow });
+    const adherenceWithZero = calculateAdherence({ index: indexWithZero, activeProgram, routines: routineMap, now: testNow });
 
     const strengthConsistent = {
       percentChange: 5,
@@ -299,10 +319,10 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
   it('7. Dashboard and Analytics Training Streak produce identical result', () => {
     const testNow = new Date(2026, 7, 5, 12, 0, 0); // Day 5
     const logs: SessionLog[] = [
-      createTestLog({ id: 'l1', workoutId: 'wo_push_a', date: '2026-08-01', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '5', done: true }] } }),
-      createTestLog({ id: 'l2', workoutId: 'wo_pull_a', date: '2026-08-02', complete: true, sets: { pullup: [{ id: '2', weight: '0', reps: '5', done: true }] } }),
-      createTestLog({ id: 'l3', workoutId: 'wo_hybrid_a', date: '2026-08-03', complete: true, sets: { squat: [{ id: '3', weight: '120', reps: '5', done: true }] } }),
-      createTestLog({ id: 'l4', workoutId: 'wo_push_b', date: '2026-08-05', complete: true, sets: { bench: [{ id: '4', weight: '105', reps: '5', done: true }] } })
+      createTestLog({ id: 'l1', routineId: 'wo_push_a', date: '2026-08-01', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '5', done: true }] } }),
+      createTestLog({ id: 'l2', routineId: 'wo_pull_a', date: '2026-08-02', complete: true, sets: { pullup: [{ id: '2', weight: '0', reps: '5', done: true }] } }),
+      createTestLog({ id: 'l3', routineId: 'wo_hybrid_a', date: '2026-08-03', complete: true, sets: { squat: [{ id: '3', weight: '120', reps: '5', done: true }] } }),
+      createTestLog({ id: 'l4', routineId: 'wo_push_b', date: '2026-08-05', complete: true, sets: { bench: [{ id: '4', weight: '105', reps: '5', done: true }] } })
     ];
 
     const index = buildFitnessIndex(logs, defsMap);
@@ -310,20 +330,21 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
     // 1. Training Streak computed by intelligence selector (Dashboard consumption)
     const trainingStreak = calculateTrainingStreak({
       index,
-      coreWorkoutByCycleDayMap,
-      cycleStart: '2026-08-01',
+      activeProgram,
+      routines: routineMap,
       now: testNow
     });
 
     // 2. Training Streak returned by selectTimeRangeAnalytics (Analytics consumption)
     const analytics = selectTimeRangeAnalytics(
       index,
-      workoutMap,
-      coreWorkoutByCycleDayMap,
+      routineMap,
+      undefined,
       '30d',
       '2026-08-01',
       undefined,
-      testNow
+      testNow,
+      programOptions
     );
 
     // Both surfaces MUST agree identically on the training streak (4 scheduled workouts completed across Recovery Day 4)
@@ -340,14 +361,14 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
   it('8. Insufficient calendar history returns volumeConsistency unavailable and composite Unavailable', () => {
     const testNow = new Date(2026, 7, 1, 12, 0, 0);
     const logs: SessionLog[] = [
-      createTestLog({ id: 'l1', workoutId: 'wo_push_a', date: '2026-08-01', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '5', done: true }] } })
+      createTestLog({ id: 'l1', routineId: 'wo_push_a', date: '2026-08-01', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '5', done: true }] } })
     ];
 
     const index = buildFitnessIndex(logs, defsMap);
     const adherence = calculateAdherence({
       index,
-      coreWorkoutByCycleDayMap,
-      cycleStart: '2026-08-01',
+      activeProgram,
+      routines: routineMap,
       now: testNow
     });
 
@@ -368,11 +389,11 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
   it('9. Performance Score components declare evaluation windows and minimum sample provenance', () => {
     const testNow = new Date(2026, 7, 28, 12, 0, 0);
     const logs: SessionLog[] = [
-      createTestLog({ id: 'l1', workoutId: 'wo_push_a', date: '2026-08-20', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '5', done: true }] } })
+      createTestLog({ id: 'l1', routineId: 'wo_push_a', date: '2026-08-20', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '5', done: true }] } })
     ];
 
     const index = buildFitnessIndex(logs, defsMap);
-    const adherence = calculateAdherence({ index, coreWorkoutByCycleDayMap, cycleStart: '2026-08-01', now: testNow });
+    const adherence = calculateAdherence({ index, activeProgram, routines: routineMap, now: testNow });
 
     const perf = calculatePerformanceScore({
       adherence,
@@ -402,15 +423,15 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
   it('10. Evaluates objective volume regularity without deload override and excludes partial or bodyweight-only weeks', () => {
     const testNow = new Date(2026, 8, 1, 12, 0, 0); // 2026-09-01: 4 elapsed Mon-Sun weeks in Aug (Aug 03-09, 10-16, 17-23, 24-30), partial Sep 01 excluded
     const logs: SessionLog[] = [
-      createTestLog({ id: 'w1', workoutId: 'wo_push_a', date: '2026-08-05', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '10', done: true }] } }),
-      createTestLog({ id: 'w2', workoutId: 'wo_pull_a', date: '2026-08-12', complete: true, sets: { bench: [{ id: '2', weight: '100', reps: '10', done: true }] } }),
-      createTestLog({ id: 'w3', workoutId: 'wo_hybrid_a', date: '2026-08-19', complete: true, sets: { squat: [{ id: '3', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'w1', routineId: 'wo_push_a', date: '2026-08-05', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'w2', routineId: 'wo_pull_a', date: '2026-08-12', complete: true, sets: { bench: [{ id: '2', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'w3', routineId: 'wo_hybrid_a', date: '2026-08-19', complete: true, sets: { squat: [{ id: '3', weight: '100', reps: '10', done: true }] } }),
       // Drop to 35% of baseline week without any hardcoded deload override
-      createTestLog({ id: 'w4', workoutId: 'wo_push_b', date: '2026-08-26', complete: true, sets: { bench: [{ id: '4', weight: '35', reps: '10', done: true }] } })
+      createTestLog({ id: 'w4', routineId: 'wo_push_b', date: '2026-08-26', complete: true, sets: { bench: [{ id: '4', weight: '35', reps: '10', done: true }] } })
     ];
 
     const index = buildFitnessIndex(logs, defsMap, testNow);
-    const adherence = calculateAdherence({ index, coreWorkoutByCycleDayMap, cycleStart: '2026-08-01', now: testNow });
+    const adherence = calculateAdherence({ index, activeProgram, routines: routineMap, now: testNow });
 
     const perf = calculatePerformanceScore({
       adherence,
@@ -427,13 +448,13 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
 
     // Bodyweight-only completed week should be excluded from tonnage regularity rather than treated as 0kg
     const bwWeekLogs: SessionLog[] = [
-      createTestLog({ id: 'bw1', workoutId: 'wo_push_a', date: '2026-08-05', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '10', done: true }] } }),
-      createTestLog({ id: 'bw2', workoutId: 'wo_pull_a', date: '2026-08-12', complete: true, sets: { pullup: [{ id: '2', weight: '', reps: '12', done: true }] } }),
-      createTestLog({ id: 'bw3', workoutId: 'wo_hybrid_a', date: '2026-08-19', complete: true, sets: { squat: [{ id: '3', weight: '100', reps: '10', done: true }] } }),
-      createTestLog({ id: 'bw4', workoutId: 'wo_push_b', date: '2026-08-26', complete: true, sets: { bench: [{ id: '4', weight: '100', reps: '10', done: true }] } })
+      createTestLog({ id: 'bw1', routineId: 'wo_push_a', date: '2026-08-05', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'bw2', routineId: 'wo_pull_a', date: '2026-08-12', complete: true, sets: { pullup: [{ id: '2', weight: '', reps: '12', done: true }] } }),
+      createTestLog({ id: 'bw3', routineId: 'wo_hybrid_a', date: '2026-08-19', complete: true, sets: { squat: [{ id: '3', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'bw4', routineId: 'wo_push_b', date: '2026-08-26', complete: true, sets: { bench: [{ id: '4', weight: '100', reps: '10', done: true }] } })
     ];
     const bwIndex = buildFitnessIndex(bwWeekLogs, defsMap, testNow);
-    const bwAdherence = calculateAdherence({ index: bwIndex, coreWorkoutByCycleDayMap, cycleStart: '2026-08-01', now: testNow });
+    const bwAdherence = calculateAdherence({ index: bwIndex, activeProgram, routines: routineMap, now: testNow });
     const bwPerf = calculatePerformanceScore({
       adherence: bwAdherence,
       index: bwIndex,
@@ -469,10 +490,10 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
     // 4 elapsed Mon-Sun calendar weeks: Aug 03-09, Aug 10-16, Aug 17-23, Aug 24-30
     // Evaluated across 7 consecutive weekdays in the following week (Mon Aug 31 .. Sun Sep 06)
     const logs: SessionLog[] = [
-      createTestLog({ id: 'wk1', workoutId: 'wo_push_a', date: '2026-08-05', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '10', done: true }] } }),
-      createTestLog({ id: 'wk2', workoutId: 'wo_pull_a', date: '2026-08-12', complete: true, sets: { bench: [{ id: '2', weight: '100', reps: '10', done: true }] } }),
-      createTestLog({ id: 'wk3', workoutId: 'wo_hybrid_a', date: '2026-08-19', complete: true, sets: { squat: [{ id: '3', weight: '100', reps: '10', done: true }] } }),
-      createTestLog({ id: 'wk4', workoutId: 'wo_push_b', date: '2026-08-26', complete: true, sets: { bench: [{ id: '4', weight: '100', reps: '10', done: true }] } })
+      createTestLog({ id: 'wk1', routineId: 'wo_push_a', date: '2026-08-05', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'wk2', routineId: 'wo_pull_a', date: '2026-08-12', complete: true, sets: { bench: [{ id: '2', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'wk3', routineId: 'wo_hybrid_a', date: '2026-08-19', complete: true, sets: { squat: [{ id: '3', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'wk4', routineId: 'wo_push_b', date: '2026-08-26', complete: true, sets: { bench: [{ id: '4', weight: '100', reps: '10', done: true }] } })
     ];
 
     const weekdays = [
@@ -491,10 +512,10 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
       // Include a log in the incomplete week (2026-08-31) to prove current partial week is always excluded even on Sunday
       const dayLogs: SessionLog[] = [
         ...logs,
-        createTestLog({ id: 'partial-cur', workoutId: 'wo_push_a', date: '2026-08-31', complete: true, sets: { bench: [{ id: 'p', weight: '200', reps: '10', done: true }] } })
+        createTestLog({ id: 'partial-cur', routineId: 'wo_push_a', date: '2026-08-31', complete: true, sets: { bench: [{ id: 'p', weight: '200', reps: '10', done: true }] } })
       ];
       const idx = buildFitnessIndex(dayLogs, defsMap, dayNow);
-      const adherence = calculateAdherence({ index: idx, coreWorkoutByCycleDayMap, cycleStart: '2026-08-01', now: dayNow });
+      const adherence = calculateAdherence({ index: idx, activeProgram, routines: routineMap, now: dayNow });
       const perf = calculatePerformanceScore({ adherence, index: idx, now: dayNow });
 
       expect(perf.components.volumeConsistency.available, `Expected available on ${dateStr}`).toBe(true);
@@ -519,12 +540,12 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
 
     // Case A: Elapsed week 2 (Aug 10-16) has NO completed sessions at all -> included as 0 kg (sampleCount=4, score=50)
     const noSessionLogs: SessionLog[] = [
-      createTestLog({ id: 'a1', workoutId: 'wo_push_a', date: '2026-08-05', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '10', done: true }] } }),
-      createTestLog({ id: 'a3', workoutId: 'wo_hybrid_a', date: '2026-08-19', complete: true, sets: { squat: [{ id: '3', weight: '100', reps: '10', done: true }] } }),
-      createTestLog({ id: 'a4', workoutId: 'wo_push_b', date: '2026-08-26', complete: true, sets: { bench: [{ id: '4', weight: '100', reps: '10', done: true }] } })
+      createTestLog({ id: 'a1', routineId: 'wo_push_a', date: '2026-08-05', complete: true, sets: { bench: [{ id: '1', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'a3', routineId: 'wo_hybrid_a', date: '2026-08-19', complete: true, sets: { squat: [{ id: '3', weight: '100', reps: '10', done: true }] } }),
+      createTestLog({ id: 'a4', routineId: 'wo_push_b', date: '2026-08-26', complete: true, sets: { bench: [{ id: '4', weight: '100', reps: '10', done: true }] } })
     ];
     const noSessIdx = buildFitnessIndex(noSessionLogs, defsMap, testNow);
-    const noSessAdh = calculateAdherence({ index: noSessIdx, coreWorkoutByCycleDayMap, cycleStart: '2026-08-01', now: testNow });
+    const noSessAdh = calculateAdherence({ index: noSessIdx, activeProgram, routines: routineMap, now: testNow });
     const noSessPerf = calculatePerformanceScore({ adherence: noSessAdh, index: noSessIdx, now: testNow, evaluationWindow: evalWindow });
     expect(noSessPerf.components.volumeConsistency.sampleCount).toBe(4);
     expect(noSessPerf.components.volumeConsistency.score).toBe(50);
@@ -533,10 +554,10 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
     // Case B: Elapsed week 2 has a completed session with zero external tonnage (e.g. bodyweight only) -> excluded cleanly (sampleCount=3, score=90)
     const zeroExtLogs: SessionLog[] = [
       ...noSessionLogs,
-      createTestLog({ id: 'b2', workoutId: 'wo_pull_a', date: '2026-08-12', complete: true, sets: { pullup: [{ id: '2', weight: '0', reps: '12', done: true }] } })
+      createTestLog({ id: 'b2', routineId: 'wo_pull_a', date: '2026-08-12', complete: true, sets: { pullup: [{ id: '2', weight: '0', reps: '12', done: true }] } })
     ];
     const zeroExtIdx = buildFitnessIndex(zeroExtLogs, defsMap, testNow);
-    const zeroExtAdh = calculateAdherence({ index: zeroExtIdx, coreWorkoutByCycleDayMap, cycleStart: '2026-08-01', now: testNow });
+    const zeroExtAdh = calculateAdherence({ index: zeroExtIdx, activeProgram, routines: routineMap, now: testNow });
     const zeroExtPerf = calculatePerformanceScore({ adherence: zeroExtAdh, index: zeroExtIdx, now: testNow, evaluationWindow: evalWindow });
     expect(zeroExtPerf.components.volumeConsistency.sampleCount).toBe(3);
     expect(zeroExtPerf.components.volumeConsistency.score).toBe(90);
@@ -546,7 +567,7 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
       ...noSessionLogs,
       createTestLog({
         id: 'm2',
-        workoutId: 'wo_pull_a',
+        routineId: 'wo_pull_a',
         date: '2026-08-12',
         complete: true,
         sets: {
@@ -556,7 +577,7 @@ describe('Analytics Adherence, Performance Score Consistency & Canonical Streaks
       })
     ];
     const mixedIdx = buildFitnessIndex(mixedLogs, defsMap, testNow);
-    const mixedAdh = calculateAdherence({ index: mixedIdx, coreWorkoutByCycleDayMap, cycleStart: '2026-08-01', now: testNow });
+    const mixedAdh = calculateAdherence({ index: mixedIdx, activeProgram, routines: routineMap, now: testNow });
     const mixedPerf = calculatePerformanceScore({ adherence: mixedAdh, index: mixedIdx, now: testNow, evaluationWindow: evalWindow });
     expect(mixedPerf.components.volumeConsistency.sampleCount).toBe(4);
     expect(mixedPerf.components.volumeConsistency.score).toBe(90);

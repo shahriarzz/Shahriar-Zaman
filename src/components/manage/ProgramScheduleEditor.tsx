@@ -436,6 +436,7 @@ export const ProgramScheduleEditor: React.FC<ProgramScheduleEditorProps> = ({
                       updateRotationSlot(slot.position, { label: e.target.value || undefined })
                     }
                     aria-label={`Day ${slot.position} label`}
+                    className={cn(CONTROL_HEIGHT.touchTarget, 'h-11 md:min-h-[40px] md:min-w-0 md:h-10')}
                   />
                 </Grid>
               </Card>
@@ -531,6 +532,7 @@ export const ProgramScheduleEditor: React.FC<ProgramScheduleEditorProps> = ({
                       updateWeeklySlot(wd, { label: e.target.value || undefined })
                     }
                     aria-label={`${WEEKDAY_NAMES[wd]} note`}
+                    className={cn(CONTROL_HEIGHT.touchTarget, 'h-11 md:min-h-[40px] md:min-w-0 md:h-10')}
                   />
                 </Grid>
               </Card>

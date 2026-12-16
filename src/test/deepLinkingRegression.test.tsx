@@ -121,12 +121,12 @@ vi.mock('../components/ManageView', () => ({
 vi.mock('../components/SessionView', () => ({
   SessionView: (props: any) => {
     sessionPropsSpy(props);
-    return <div data-testid="mock-session" data-workout={props.workoutId}>SessionView</div>;
+    return <div data-testid="mock-session" data-workout={props.routineId ?? props.workoutId}>SessionView</div>;
   },
 }));
 
 import App from '../App';
-import { INITIAL_WORKOUTS } from '../types/initialData';
+import { INITIAL_ROUTINES } from '../types/initialData';
 
 describe('Issue #4 — Android Deep Linking', () => {
   let container: HTMLDivElement;
@@ -188,10 +188,12 @@ describe('Issue #4 — Android Deep Linking', () => {
       });
       expect(parseDeepLinkUrl('https://gainlog.app/session/push_a')).toEqual({
         tab: 'session',
+        routineId: 'push_a',
         workoutId: 'push_a',
       });
       expect(parseDeepLinkUrl('https://gainlog.app/session?workoutId=pull_a')).toEqual({
         tab: 'session',
+        routineId: 'pull_a',
         workoutId: 'pull_a',
       });
       expect(parseDeepLinkUrl('http://gainlog.app/history?date=2026-10-12')).toEqual({
@@ -231,6 +233,7 @@ describe('Issue #4 — Android Deep Linking', () => {
       expect(parseDeepLinkUrl('com.gainlog.app://open/manage')).toEqual({ tab: 'manage' });
       expect(parseDeepLinkUrl('com.gainlog.app://session/push_a')).toEqual({
         tab: 'session',
+        routineId: 'push_a',
         workoutId: 'push_a',
       });
     });
@@ -297,16 +300,16 @@ describe('Issue #4 — Android Deep Linking', () => {
       expect(analyticsEl?.getAttribute('data-focus')).toBe('strength');
 
       // Warm resume to a valid workout session
-      const firstWorkoutId = INITIAL_WORKOUTS[0].id;
+      const firstRoutineId = INITIAL_ROUTINES[0].id;
       await act(async () => {
-        urlHandlers[0]({ url: `com.gainlog.app://session/${firstWorkoutId}` });
+        urlHandlers[0]({ url: `com.gainlog.app://session/${firstRoutineId}` });
         await Promise.resolve();
         await new Promise((r) => setTimeout(r, 30));
       });
 
       const sessionEl = container.querySelector('[data-testid="mock-session"]');
       expect(sessionEl).not.toBeNull();
-      expect(sessionEl?.getAttribute('data-workout')).toBe(firstWorkoutId);
+      expect(sessionEl?.getAttribute('data-workout')).toBe(firstRoutineId);
     });
 
     it('safely ignores malformed URLs and unknown workout IDs on appUrlOpen', async () => {
