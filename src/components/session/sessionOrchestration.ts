@@ -16,10 +16,13 @@ import {
   resolveRoutineExercise,
 } from '../../utils/exerciseResolver';
 import {
+  DEFAULT_ASSIGNMENT_SETS,
+  MAX_ASSIGNMENT_SETS,
   parseStrictReps,
   parseStrictWeight,
   sanitizeWorkoutSetCount,
 } from '../../utils/fitnessCalculations';
+import { buildSupersetGroupLabels } from '../../utils/supersetLabels';
 import { buildExerciseSnapshotFromDef } from '../../utils/fitnessMigration';
 import { computeSessionVolumeByLoadMode } from '../../utils/sessionSelectors';
 import {
@@ -138,8 +141,8 @@ export function buildInitialSessionPayload(params: {
     const prescriptions = assignment.setPrescriptions;
     const safeSetCount =
       Array.isArray(prescriptions) && prescriptions.length > 0
-        ? prescriptions.length
-        : sanitizeWorkoutSetCount(assignment.prescribedSets, 3);
+        ? Math.min(prescriptions.length, MAX_ASSIGNMENT_SETS)
+        : sanitizeWorkoutSetCount(assignment.prescribedSets, DEFAULT_ASSIGNMENT_SETS);
 
     initialSets[assignment.id] = Array.from({ length: safeSetCount }, (_, idx) => {
       const prevSet = lastExSets?.[idx];
@@ -214,26 +217,14 @@ export function buildInitialSessionPayload(params: {
 export function computeSupersetLabelsByAssignment(routine: Routine | null): Map<string, string> {
   const map = new Map<string, string>();
   if (!routine) return map;
-  const groupLetters = new Map<string, string>();
-  let letterIdx = 0;
-  const groupCounts = new Map<string, number>();
-
-  routine.exerciseAssignments.forEach((a) => {
-    if (a.supersetGroupId) {
-      groupCounts.set(a.supersetGroupId, (groupCounts.get(a.supersetGroupId) || 0) + 1);
+  const groupLabels = buildSupersetGroupLabels(routine.exerciseAssignments);
+  for (const a of routine.exerciseAssignments) {
+    if (!a.supersetGroupId) continue;
+    const label = groupLabels.get(a.supersetGroupId);
+    if (label) {
+      map.set(a.id, label);
     }
-  });
-
-  routine.exerciseAssignments.forEach((a) => {
-    if (!a.supersetGroupId || (groupCounts.get(a.supersetGroupId) || 0) < 2) return;
-    let letter = groupLetters.get(a.supersetGroupId);
-    if (!letter) {
-      letter = String.fromCharCode(65 + (letterIdx % 26));
-      letterIdx += 1;
-      groupLetters.set(a.supersetGroupId, letter);
-    }
-    map.set(a.id, `Superset ${letter}`);
-  });
+  }
   return map;
 }
 
@@ -313,10 +304,11 @@ export function resolveNextFocusTarget(params: {
   for (let idx = currentExIdx + 1; idx < routine.exerciseAssignments.length; idx++) {
     const nextEx = routine.exerciseAssignments[idx];
     const nextSets = sessionSets[nextEx.id] || [];
-    if (nextSets.length > 0) {
+    const firstUnfinishedIdx = nextSets.findIndex((s) => Boolean(s) && s.done !== true);
+    if (firstUnfinishedIdx >= 0) {
       return {
         assignmentKey: nextEx.id,
-        setKey: nextSets[0].id || '0',
+        setKey: nextSets[firstUnfinishedIdx].id || String(firstUnfinishedIdx),
         field: 'reps',
       };
     }

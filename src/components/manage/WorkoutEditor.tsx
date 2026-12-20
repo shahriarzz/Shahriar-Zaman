@@ -117,11 +117,21 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
   const [newRestNote, setNewRestNote] = useState('');
   const [showCardioEditor, setShowCardioEditor] = useState(Boolean(routine.cardio));
 
+  const isMountedRef = useRef(true);
+  const draftGenerationRef = useRef(0);
   const saveInFlightRef = useRef(false);
   const createExerciseInFlightRef = useRef(false);
   const lastRoutineIdRef = useRef(routine.id);
   const justSavedRef = useRef(false);
   const createdExerciseIdsInDraftRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      draftGenerationRef.current += 1;
+    };
+  }, []);
 
   const isDirty = useMemo(
     () => JSON.stringify(draftRoutine) !== JSON.stringify(routine),
@@ -136,6 +146,12 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
     lastRoutineIdRef.current = routine.id;
     justSavedRef.current = false;
     if (!allowRefresh) return;
+
+    if (routineSwitched) {
+      draftGenerationRef.current += 1;
+      createExerciseInFlightRef.current = false;
+      setIsCreatingExercise(false);
+    }
 
     setDraftRoutine(routine);
     setRestTextById(buildRestTextMap(routine.exerciseAssignments, defaultRestSec));
@@ -307,7 +323,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
         return next;
       });
     } else {
-      const count = Math.max(1, assignment.prescribedSets || 3);
+      const count = clampAssignmentSetCount(assignment.prescribedSets, DEFAULT_ASSIGNMENT_SETS);
       const seeded: SetPrescription[] = Array.from({ length: count }, (_, idx) => ({
         id: `sp-${generateId().slice(0, 8)}`,
         order: idx,
@@ -381,6 +397,11 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
       return;
     }
 
+    const capturedRoutineId = lastRoutineIdRef.current;
+    const capturedGeneration = draftGenerationRef.current;
+    const capturedReps = newExReps.trim() || '10–12';
+    const capturedSets = setValidation.sets;
+
     createExerciseInFlightRef.current = true;
     setIsCreatingExercise(true);
     setCreateExerciseError(null);
@@ -397,14 +418,22 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
         tags: [],
       });
 
+      const isStale =
+        !isMountedRef.current ||
+        lastRoutineIdRef.current !== capturedRoutineId ||
+        draftGenerationRef.current !== capturedGeneration;
+      if (isStale) {
+        return;
+      }
+
       createdExerciseIdsInDraftRef.current.add(createdDef.id);
       const id = `re-${generateId()}`;
       const newAssignment: RoutineExercise = {
         id,
         exerciseDefinitionId: createdDef.id,
         order: draftRoutine.exerciseAssignments.length,
-        prescribedSets: setValidation.sets,
-        prescribedReps: newExReps.trim() || '10–12',
+        prescribedSets: capturedSets,
+        prescribedReps: capturedReps,
         restSeconds: defaultRestSec,
         note: '',
         tags: [],
@@ -418,6 +447,13 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
       setCreateExerciseError(null);
       setIsAddingExercise(false);
     } catch (error: unknown) {
+      const isStale =
+        !isMountedRef.current ||
+        lastRoutineIdRef.current !== capturedRoutineId ||
+        draftGenerationRef.current !== capturedGeneration;
+      if (isStale) {
+        return;
+      }
       haptics.warning();
       const message =
         error instanceof Error && error.message.trim()
@@ -425,8 +461,15 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
           : 'Failed to create exercise definition. Please review the details and try again.';
       setCreateExerciseError(message);
     } finally {
-      createExerciseInFlightRef.current = false;
-      setIsCreatingExercise(false);
+      const isCurrentGeneration =
+        lastRoutineIdRef.current === capturedRoutineId &&
+        draftGenerationRef.current === capturedGeneration;
+      if (isCurrentGeneration) {
+        createExerciseInFlightRef.current = false;
+        if (isMountedRef.current) {
+          setIsCreatingExercise(false);
+        }
+      }
     }
   };
 
@@ -440,18 +483,35 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
       return;
     }
 
+    const capturedRoutineId = lastRoutineIdRef.current;
+    const capturedGeneration = draftGenerationRef.current;
+
     saveInFlightRef.current = true;
     setIsSaving(true);
     setValidationError(null);
     try {
       const normalizedRoutine = normalizeRoutineForSave(draftRoutine, restTextById, defaultRestSec);
       await onSaveRoutine(normalizedRoutine);
+      const isCurrent =
+        isMountedRef.current &&
+        lastRoutineIdRef.current === capturedRoutineId &&
+        draftGenerationRef.current === capturedGeneration;
+      if (!isCurrent) {
+        return;
+      }
       justSavedRef.current = true;
       createdExerciseIdsInDraftRef.current.clear();
       haptics.success();
       showToast({ message: `Saved routine "${normalizedRoutine.name}"`, tone: 'success' });
       setIsEditingMeta(false);
     } catch (error: unknown) {
+      const isCurrent =
+        isMountedRef.current &&
+        lastRoutineIdRef.current === capturedRoutineId &&
+        draftGenerationRef.current === capturedGeneration;
+      if (!isCurrent) {
+        return;
+      }
       haptics.warning();
       const message =
         error instanceof Error && error.message.trim()
@@ -460,12 +520,19 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
       setValidationError(message);
     } finally {
       saveInFlightRef.current = false;
-      setIsSaving(false);
+      if (isMountedRef.current) {
+        setIsSaving(false);
+      }
     }
   };
 
   const handleDiscard = () => {
+    if (saveInFlightRef.current) return;
     haptics.selection();
+    draftGenerationRef.current += 1;
+    createExerciseInFlightRef.current = false;
+    setIsCreatingExercise(false);
+    setIsAddingExercise(false);
     const retainedLibraryCount = createdExerciseIdsInDraftRef.current.size;
     createdExerciseIdsInDraftRef.current.clear();
     setDraftRoutine(routine);
@@ -482,13 +549,14 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
   };
 
   const handleBackClick = async () => {
+    if (saveInFlightRef.current) return;
     if (isDirty) {
       const discard = await confirm({
         title: 'Discard Unsaved Changes',
         message: `Leave "${draftRoutine.name}" without saving your routine changes?`,
         isDanger: true,
       });
-      if (!discard) return;
+      if (!discard || saveInFlightRef.current) return;
     }
     onBack();
   };
@@ -497,13 +565,14 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
     assignment: RoutineExercise,
     resolved: ResolvedRoutineExercise
   ) => {
+    if (saveInFlightRef.current) return;
     if (isDirty) {
       const discard = await confirm({
         title: 'Discard Unsaved Routine Changes',
         message: `Opening the prescription editor for "${resolved.name}" will discard unsaved edits in "${draftRoutine.name}". Continue without saving?`,
         isDanger: true,
       });
-      if (!discard) return;
+      if (!discard || saveInFlightRef.current) return;
     }
     onOpenExerciseEditor(assignment, resolved);
   };
@@ -536,6 +605,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
           <Button
             variant="ghost"
             size="sm"
+            disabled={isSaving}
             onClick={handleBackClick}
             icon={<ChevronLeft size={16} />}
             className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[32px] sm:min-w-0')}
@@ -556,6 +626,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
             <Button
               variant="outline"
               size="sm"
+              disabled={isSaving}
               icon={<Plus size={14} />}
               onClick={() => {
                 setIsAddingExercise(true);
@@ -570,7 +641,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
             variant="primary"
             size="sm"
             loading={isSaving}
-            disabled={!isDirty}
+            disabled={!isDirty || isSaving}
             icon={<Save size={14} />}
             onClick={handleSaveRoutine}
             className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[32px] sm:min-w-0')}
@@ -644,6 +715,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
               <Button
                 variant="primary"
                 size="sm"
+                disabled={isSaving}
                 icon={<Plus size={14} />}
                 onClick={() => {
                   setIsAddingExercise(true);
@@ -771,6 +843,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
             <Button
               variant="ghost"
               size="sm"
+              disabled={isSaving}
               onClick={handleDiscard}
               className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[32px] sm:min-w-0')}
             >
@@ -780,6 +853,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
               variant="primary"
               size="sm"
               loading={isSaving}
+              disabled={isSaving}
               icon={<Save size={13} />}
               onClick={handleSaveRoutine}
               className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[32px] sm:min-w-0')}

@@ -159,8 +159,8 @@ describe('Issues #5, #6, #7, #10 — Sanitization, Bounds & Cycle-Anchor Sync', 
     });
   });
 
-  describe('Issue #7 — Bound imported/migrated workout set counts to integer [1, 50]', () => {
-    it('bounds out-of-range, decimal, boolean, and non-numeric sets in sanitizeWorkout, canonicalizeWorkoutExercise, and import', () => {
+  describe('Issue #7 — Bound imported/migrated workout set counts to canonical integer [1, 30]', () => {
+    it('bounds out-of-range (including legacy 31–50), decimal, boolean, and non-numeric sets in sanitizeWorkout, canonicalizeWorkoutExercise, and import', () => {
       expect(canonicalizeWorkoutExercise({ exerciseDefinitionId: 'e1', sets: 99999 }).sets).toBe(3);
       expect(canonicalizeWorkoutExercise({ exerciseDefinitionId: 'e1', sets: 0 }).sets).toBe(3);
       expect(canonicalizeWorkoutExercise({ exerciseDefinitionId: 'e1', sets: -5 }).sets).toBe(3);
@@ -169,10 +169,12 @@ describe('Issues #5, #6, #7, #10 — Sanitization, Bounds & Cycle-Anchor Sync', 
       expect(canonicalizeWorkoutExercise({ exerciseDefinitionId: 'e1', sets: true }).sets).toBe(3);
       expect(canonicalizeWorkoutExercise({ exerciseDefinitionId: 'e1', sets: 4.8 }).sets).toBe(4);
       expect(canonicalizeWorkoutExercise({ exerciseDefinitionId: 'e1', sets: '5' }).sets).toBe(5);
-      expect(canonicalizeWorkoutExercise({ exerciseDefinitionId: 'e1', sets: 50 }).sets).toBe(50);
+      expect(canonicalizeWorkoutExercise({ exerciseDefinitionId: 'e1', sets: 30 }).sets).toBe(30);
+      expect(canonicalizeWorkoutExercise({ exerciseDefinitionId: 'e1', sets: 31 }).sets).toBe(3);
+      expect(canonicalizeWorkoutExercise({ exerciseDefinitionId: 'e1', sets: 50 }).sets).toBe(3);
       expect(canonicalizeWorkoutExercise({ exerciseDefinitionId: 'e1', sets: 51 }).sets).toBe(3);
 
-      const imported = validateAndSanitizeFitnessData({
+      const importedV2 = validateAndSanitizeFitnessData({
         schemaVersion: 2,
         exerciseDefinitions: [{ id: 'e1', name: 'Squat', target: 'Quads' }],
         workouts: [
@@ -182,13 +184,75 @@ describe('Issues #5, #6, #7, #10 — Sanitization, Bounds & Cycle-Anchor Sync', 
             badge: 'LEGS',
             type: 'lower',
             exercises: [{ exerciseDefinitionId: 'e1', sets: 1000000, reps: '5' }]
+          },
+          {
+            id: 'w2',
+            name: 'Legacy High Volume',
+            badge: 'VOL',
+            type: 'lower',
+            exercises: [{ exerciseDefinitionId: 'e1', sets: 42, reps: '5' }]
           }
         ],
         logs: {},
         appState: { cycleStart: '2026-08-01' }
       });
-      expect(imported.success).toBe(true);
-      expect(imported.data?.routines[0].exerciseAssignments[0].prescribedSets).toBe(3);
+      expect(importedV2.success).toBe(true);
+      expect(importedV2.data?.routines[0].exerciseAssignments[0].prescribedSets).toBe(3);
+      expect(importedV2.data?.routines[1].exerciseAssignments[0].prescribedSets).toBe(3);
+
+      const importedV3 = validateAndSanitizeFitnessData({
+        schemaVersion: 3,
+        exerciseDefinitions: [{ id: 'e1', name: 'Squat', target: 'Quads' }],
+        programs: [],
+        routines: [
+          {
+            id: 'r-legacy-vol',
+            name: 'Legacy High Volume V3',
+            badge: 'VOL',
+            type: 'lower',
+            status: 'active',
+            createdAt: 1,
+            updatedAt: 1,
+            exerciseAssignments: [
+              {
+                id: 'a-42',
+                exerciseDefinitionId: 'e1',
+                order: 0,
+                prescribedSets: 42,
+                prescribedReps: '5',
+                setPrescriptions: Array.from({ length: 42 }, (_, idx) => ({
+                  id: `sp-${idx}`,
+                  order: idx + 10,
+                  type: 'working',
+                })),
+              },
+              {
+                id: 'a-30-excess',
+                exerciseDefinitionId: 'e1',
+                order: 1,
+                prescribedSets: 30,
+                prescribedReps: '5',
+                setPrescriptions: Array.from({ length: 40 }, (_, idx) => ({
+                  id: `sp30-${idx}`,
+                  order: idx * 2 + 1,
+                  type: 'working',
+                })),
+              },
+            ],
+          },
+        ],
+        logs: {},
+        appState: { cycleStart: '2026-08-01' }
+      });
+      expect(importedV3.success).toBe(true);
+      const a42 = importedV3.data?.routines[0].exerciseAssignments[0];
+      expect(a42?.prescribedSets).toBe(3);
+      expect(a42?.setPrescriptions?.length).toBe(3);
+      expect(a42?.setPrescriptions?.map((s) => s.order)).toEqual([0, 1, 2]);
+      const a30 = importedV3.data?.routines[0].exerciseAssignments[1];
+      expect(a30?.prescribedSets).toBe(30);
+      expect(a30?.setPrescriptions?.length).toBe(30);
+      expect(a30?.setPrescriptions?.map((s) => s.order)).toEqual(Array.from({ length: 30 }, (_, i) => i));
       expect(sanitizeWorkout({ id: 'w1', name: 'W', exercises: [{ exerciseDefinitionId: 'e1', sets: 250 }] }).exercises[0].sets).toBe(3);
     });
   });

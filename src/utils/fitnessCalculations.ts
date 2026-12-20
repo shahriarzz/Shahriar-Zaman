@@ -59,11 +59,18 @@ export function parseStrictBoolean(val: unknown): boolean {
   return val === true;
 }
 
+export const MIN_ASSIGNMENT_SETS = 1;
+export const MAX_ASSIGNMENT_SETS = 30;
+export const DEFAULT_ASSIGNMENT_SETS = 3;
+
 /**
- * Canonical integer set count sanitizer enforcing bounds [1, 50].
+ * Canonical integer set count sanitizer enforcing bounds [MIN_ASSIGNMENT_SETS, MAX_ASSIGNMENT_SETS] (1–30).
  * Rejects booleans, non-finite numbers, negative/zero values, and unreasonable counts.
  */
-export function sanitizeWorkoutSetCount(rawSets: unknown, fallback: number = 3): number {
+export function sanitizeWorkoutSetCount(
+  rawSets: unknown,
+  fallback: number = DEFAULT_ASSIGNMENT_SETS
+): number {
   if (typeof rawSets === 'boolean' || rawSets === null || rawSets === undefined) {
     return fallback;
   }
@@ -71,7 +78,7 @@ export function sanitizeWorkoutSetCount(rawSets: unknown, fallback: number = 3):
     return fallback;
   }
   const num = typeof rawSets === 'number' ? rawSets : Number(String(rawSets).trim());
-  if (!Number.isFinite(num) || num < 1 || num > 50) {
+  if (!Number.isFinite(num) || num < MIN_ASSIGNMENT_SETS || num > MAX_ASSIGNMENT_SETS) {
     return fallback;
   }
   return Math.floor(num);
@@ -759,7 +766,10 @@ export function sanitizeRoutineExercise(
   // Guard: never allow RoutineExercise.id to equal exerciseDefinitionId
   const id = (rawId && rawId !== exerciseDefinitionId) ? rawId : fallbackId;
 
-  const prescribedSets = sanitizeWorkoutSetCount(raw?.prescribedSets ?? raw?.sets, 3);
+  const prescribedSets = sanitizeWorkoutSetCount(
+    raw?.prescribedSets ?? raw?.sets,
+    DEFAULT_ASSIGNMENT_SETS
+  );
   const prescribedReps = String(raw?.prescribedReps ?? raw?.reps ?? '10–12').trim() || '10–12';
   const restSeconds = parseDurationToSeconds(raw?.restSeconds ?? raw?.rest);
   const note = String(raw?.note || '').trim();
@@ -768,7 +778,12 @@ export function sanitizeRoutineExercise(
     : [];
 
   const setPrescriptions = Array.isArray(raw?.setPrescriptions)
-    ? raw.setPrescriptions.map((sp: any, idx: number) => sanitizeSetPrescription(sp, idx, `${id}_sp_${idx}`))
+    ? raw.setPrescriptions
+        .slice(0, prescribedSets)
+        .map((sp: any, idx: number) => ({
+          ...sanitizeSetPrescription(sp, idx, `${id}_sp_${idx}`),
+          order: idx,
+        }))
     : undefined;
 
   const alternativeExerciseDefinitionIds: string[] | undefined = Array.isArray(raw?.alternativeExerciseDefinitionIds)

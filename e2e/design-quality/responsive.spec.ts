@@ -326,8 +326,108 @@ test.describe('@design-quality Responsive Geometry & Mobile Hit-Target Audits', 
       expect(
         bodyClipViolations.some((v) => v.desc === 'Body Clipped' && v.reason.includes('clipped-to-zero'))
       ).toBe(true);
+
+      // 12. position:fixed pseudo-element is measured relative to viewport, NOT parent padding box
+      // Button sits at top:160px inside a 10x10 overflow:hidden box; its fixed ::after covers a 60x60 viewport box
+      const fixedPseudoViolations = await runScenario(
+        'fixed-pseudo-viewport',
+        '<style>' +
+          '.fp-btn{position:relative;width:24px;height:24px;margin:0;}' +
+          '.fp-btn::after{content:"";position:fixed;top:160px;left:40px;width:60px;height:60px;pointer-events:auto;}' +
+          '</style>' +
+          '<div style="overflow:hidden;width:12px;height:12px;position:absolute;top:40px;left:40px;">' +
+          '<button type="button" class="fp-btn">FixedPseudo</button>' +
+          '</div>'
+      );
+      expect(fixedPseudoViolations.some((v) => v.tag === 'unsupported-pseudo-geometry')).toBe(false);
+      // Button base box is clipped to 12x12, while fixed ::after covers 60x60 relative to viewport
+      expect(fixedPseudoViolations.some((v) => v.desc === 'FixedPseudo' && v.reason.includes('hit-box'))).toBe(false);
+
+      // 13. Percentage pseudo-element dimensions resolve accurately relative to containing box (200% of 24px = 48px)
+      const pctPseudoViolations = await runScenario(
+        'pct-pseudo-dimensions',
+        '<style>' +
+          '.pct-btn{position:relative;width:24px;height:24px;padding:0;border:0;}' +
+          '.pct-btn::after{content:"";position:absolute;top:-50%;left:-50%;width:200%;height:200%;pointer-events:auto;}' +
+          '</style>' +
+          '<div style="padding:32px;"><button type="button" class="pct-btn">PctPseudo</button></div>'
+      );
+      expect(pctPseudoViolations).toEqual([]);
+
+      // 14. Unsupported calc() / non-px non-% pseudo-element geometry is excluded with explicit diagnostic
+      const calcPseudoResult = await page.evaluate(() => {
+        const existing = document.getElementById('mobile-audit-test-root');
+        if (existing) existing.remove();
+        const root = document.createElement('div');
+        root.id = 'mobile-audit-test-root';
+        root.style.position = 'fixed';
+        root.style.top = '120px';
+        root.style.left = '0px';
+        root.style.width = '390px';
+        root.style.height = '400px';
+        root.style.zIndex = '99999';
+        root.style.background = '#09090e';
+        root.innerHTML =
+          '<style>' +
+          '.calc-btn{position:relative;width:24px;height:24px;padding:0;border:0;}' +
+          '.calc-btn::after{content:"";position:absolute;top:0;left:0;width:calc(100% + 24px);height:calc(100% + 24px);pointer-events:auto;}' +
+          '</style>' +
+          '<div style="padding:24px;"><button type="button" class="calc-btn">CalcPseudo</button></div>';
+        document.body.appendChild(root);
+        // Simulate a browser exposing unresolved calc() in computed style for deterministic unit verification
+        const origGetComputedStyle = window.getComputedStyle.bind(window);
+        (window as unknown as { __origGCS?: typeof getComputedStyle }).__origGCS = origGetComputedStyle;
+        window.getComputedStyle = ((el: Element, pseudo?: string | null) => {
+          const style = origGetComputedStyle(el, pseudo);
+          if (pseudo === '::after' && (el as HTMLElement).classList?.contains('calc-btn')) {
+            return new Proxy(style, {
+              get(target, prop) {
+                if (prop === 'width') return 'calc(100% + 24px)';
+                if (prop === 'height') return 'calc(100% + 24px)';
+                const value = Reflect.get(target, prop, target);
+                return typeof value === 'function' ? value.bind(target) : value;
+              },
+            });
+          }
+          return style;
+        }) as typeof getComputedStyle;
+        return true;
+      });
+      expect(calcPseudoResult).toBe(true);
+      const calcPseudoViolations = await evaluateMobileInteractiveControls(
+        page,
+        'Fixture:calc-pseudo',
+        390,
+        { rootSelector: '#mobile-audit-test-root', autoScrollDocument: false }
+      );
+      await page.evaluate(() => {
+        const w = window as unknown as { __origGCS?: typeof getComputedStyle };
+        if (w.__origGCS) {
+          window.getComputedStyle = w.__origGCS;
+          delete w.__origGCS;
+        }
+      });
+      expect(
+        calcPseudoViolations.some(
+          (v) =>
+            v.desc === 'CalcPseudo' &&
+            v.tag === 'unsupported-pseudo-geometry' &&
+            v.reason.includes('calc(100% + 24px)')
+        )
+      ).toBe(true);
+      // Unsupported pseudo-element must NOT inflate the 24x24 hit-box
+      expect(
+        calcPseudoViolations.some(
+          (v) => v.desc === 'CalcPseudo' && v.reason.includes('hit-box') && v.hitW <= 24.5 && v.hitH <= 24.5
+        )
+      ).toBe(true);
     } finally {
       await page.evaluate(() => {
+        const w = window as unknown as { __origGCS?: typeof getComputedStyle };
+        if (w.__origGCS) {
+          window.getComputedStyle = w.__origGCS;
+          delete w.__origGCS;
+        }
         document.getElementById('mobile-audit-test-root')?.remove();
         document.getElementById('mobile-audit-body-clip-root')?.remove();
       });

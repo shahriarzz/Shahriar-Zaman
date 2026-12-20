@@ -5,6 +5,13 @@ import {
   getSessionSetCounts,
 } from '../utils/sessionSelectors';
 import { getProgrammedFinishStatus } from '../utils/fitnessDerivedSelectors';
+import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
+import { MAX_ASSIGNMENT_SETS } from '../utils/fitnessCalculations';
+import {
+  buildInitialSessionPayload,
+  computeSupersetLabelsByAssignment,
+  resolveNextFocusTarget,
+} from '../components/session/sessionOrchestration';
 import { ExerciseDefinition, ExerciseSnapshot, LegacyWorkout, Routine } from '../types/fitness';
 import { makeTestRoutine, makeTestRoutineExercise } from './testFixtures';
 
@@ -335,5 +342,131 @@ describe('getProgrammedFinishStatus vs getSessionSetCounts separation', () => {
       hasIncompleteProgrammedSets: false,
     });
     expect(getSessionSetCounts(zeroRoutine, {})).toEqual({ completedSets: 0, targetSets: 0 });
+  });
+});
+
+describe('sessionOrchestration — set bounds, superset labels, and focus navigation', () => {
+  it('caps buildInitialSessionPayload set counts at canonical MAX_ASSIGNMENT_SETS (30)', () => {
+    const legacyRoutine = makeTestRoutine({
+      id: 'r-legacy-cap',
+      name: 'Legacy High Set Routine',
+      exerciseAssignments: [
+        makeTestRoutineExercise({
+          id: 'a-presc-45',
+          exerciseDefinitionId: 'ex-bench',
+          order: 0,
+          prescribedSets: 45,
+          setPrescriptions: Array.from({ length: 45 }, (_, i) => ({
+            id: `sp-${i}`,
+            order: i,
+            type: 'working',
+            targetReps: '8',
+          })),
+        }),
+        makeTestRoutineExercise({
+          id: 'a-no-presc-45',
+          exerciseDefinitionId: 'ex-pushup',
+          order: 1,
+          prescribedSets: 45,
+        }),
+      ],
+    });
+
+    const payload = buildInitialSessionPayload({
+      routine: legacyRoutine,
+      defsMap: createExerciseDefinitionMap(DEFS),
+      activeProgram: null,
+      getLatestForExercise: () => null,
+      todayScheduleState: null,
+      sessionStart: 123456,
+    });
+
+    expect(MAX_ASSIGNMENT_SETS).toBe(30);
+    expect(payload.sessionSets['a-presc-45'].length).toBe(30);
+    expect(payload.sessionSets['a-no-presc-45'].length).toBe(3); // sanitizeWorkoutSetCount rejects >30 to fallback 3
+  });
+
+  it('computes superset labels keyed by assignment ID with ordering, orphan exclusion, and >26 groups', () => {
+    const assignments = [
+      makeTestRoutineExercise({ id: 'orphan', exerciseDefinitionId: 'ex-bench', supersetGroupId: 'sg-orphan' }),
+    ];
+    for (let i = 0; i < 27; i++) {
+      assignments.push(makeTestRoutineExercise({ id: `ex-${i}-a`, exerciseDefinitionId: 'ex-bench', supersetGroupId: `sg-${i}` }));
+      assignments.push(makeTestRoutineExercise({ id: `ex-${i}-b`, exerciseDefinitionId: 'ex-pushup', supersetGroupId: `sg-${i}` }));
+    }
+    const labels = computeSupersetLabelsByAssignment(
+      makeTestRoutine({ id: 'r-ss', name: 'SS', exerciseAssignments: assignments })
+    );
+    expect(labels.has('orphan')).toBe(false);
+    expect(labels.get('ex-0-a')).toBe('Superset A');
+    expect(labels.get('ex-0-b')).toBe('Superset A');
+    expect(labels.get('ex-25-a')).toBe('Superset Z');
+    expect(labels.get('ex-26-a')).toBe('Superset AA');
+    expect(labels.get('ex-26-b')).toBe('Superset AA');
+  });
+
+  it('resolveNextFocusTarget preserves intra-exercise flow and selects first unfinished set across exercises', () => {
+    const routine = makeTestRoutine({
+      id: 'r-focus',
+      name: 'Focus Routine',
+      exerciseAssignments: [
+        makeTestRoutineExercise({ id: 'a1', exerciseDefinitionId: 'ex-bench', order: 0, prescribedSets: 2 }),
+        makeTestRoutineExercise({ id: 'a2', exerciseDefinitionId: 'ex-pushup', order: 1, prescribedSets: 2 }),
+        makeTestRoutineExercise({ id: 'a3', exerciseDefinitionId: 'ex-dip-weighted', order: 2, prescribedSets: 0 }),
+        makeTestRoutineExercise({ id: 'a4', exerciseDefinitionId: 'ex-bench', order: 3, prescribedSets: 2 }),
+      ],
+    });
+
+    const baseSets = {
+      a1: [
+        { id: 'a1-s1', weight: '80', reps: '8', done: false },
+        { id: 'a1-s2', weight: '80', reps: '8', done: false },
+      ],
+      a2: [
+        { id: 'a2-s1', weight: '', reps: '15', done: true },
+        { id: 'a2-s2', weight: '', reps: '15', done: true },
+      ],
+      a3: [],
+      a4: [
+        { id: 'a4-s1', weight: '60', reps: '10', done: true },
+        { id: 'a4-s2', weight: '60', reps: '10', done: false },
+      ],
+    };
+
+    // Weight -> Reps on same set
+    expect(
+      resolveNextFocusTarget({ routine, sessionSets: baseSets, assignmentKey: 'a1', setIndex: 0, field: 'weight' })
+    ).toEqual({ assignmentKey: 'a1', setKey: 'a1-s1', field: 'reps' });
+
+    // Reps -> next set Reps within same exercise
+    expect(
+      resolveNextFocusTarget({ routine, sessionSets: baseSets, assignmentKey: 'a1', setIndex: 0, field: 'reps' })
+    ).toEqual({ assignmentKey: 'a1', setKey: 'a1-s2', field: 'reps' });
+
+    // Final set of a1 skips completed a2 and empty a3, focuses first unfinished set (a4-s2) of a4
+    expect(
+      resolveNextFocusTarget({ routine, sessionSets: baseSets, assignmentKey: 'a1', setIndex: 1, field: 'reps' })
+    ).toEqual({ assignmentKey: 'a4', setKey: 'a4-s2', field: 'reps' });
+
+    // Manual extra unfinished set on a2 takes priority over a4
+    const withManualExtra = {
+      ...baseSets,
+      a2: [...baseSets.a2, { id: 'a2-extra', weight: '', reps: '12', done: false }],
+    };
+    expect(
+      resolveNextFocusTarget({ routine, sessionSets: withManualExtra, assignmentKey: 'a1', setIndex: 1, field: 'reps' })
+    ).toEqual({ assignmentKey: 'a2', setKey: 'a2-extra', field: 'reps' });
+
+    // Returns null when every subsequent exercise is completed or empty
+    const allNextDone = {
+      ...baseSets,
+      a4: [
+        { id: 'a4-s1', weight: '60', reps: '10', done: true },
+        { id: 'a4-s2', weight: '60', reps: '10', done: true },
+      ],
+    };
+    expect(
+      resolveNextFocusTarget({ routine, sessionSets: allNextDone, assignmentKey: 'a1', setIndex: 1, field: 'reps' })
+    ).toBeNull();
   });
 });

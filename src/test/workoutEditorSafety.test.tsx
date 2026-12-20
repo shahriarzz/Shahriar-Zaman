@@ -106,6 +106,123 @@ describe('workoutEditorHelpers', () => {
     ).toContain('Invalid set count');
     expect(validateRoutineDraft({ ...base, name: '   ' }, {}, defsMap)).toBe('Routine name cannot be empty.');
   });
+
+  it('normalizes legacy 31–50 set counts and truncates mismatched prescription arrays with sequential order', () => {
+    const legacyPrescriptions = Array.from({ length: 45 }, (_, i) => ({
+      id: `sp-${i}`,
+      order: i * 3 + 2,
+      type: 'working' as const,
+      targetReps: '8',
+    }));
+    const normalized = normalizeAssignments([
+      makeTestRoutineExercise({
+        id: 'a-legacy-45',
+        exerciseDefinitionId: 'e1',
+        prescribedSets: 45,
+        setPrescriptions: legacyPrescriptions,
+      }),
+      makeTestRoutineExercise({
+        id: 'a-excess',
+        exerciseDefinitionId: 'e2',
+        prescribedSets: 2,
+        setPrescriptions: legacyPrescriptions.slice(0, 5),
+      }),
+      makeTestRoutineExercise({
+        id: 'a-empty-presc',
+        exerciseDefinitionId: 'e3',
+        prescribedSets: 3,
+        setPrescriptions: [],
+      }),
+    ]);
+
+    expect(normalized[0].prescribedSets).toBe(30);
+    expect(normalized[0].setPrescriptions?.length).toBe(30);
+    expect(normalized[0].setPrescriptions?.map((s) => s.order)).toEqual(Array.from({ length: 30 }, (_, i) => i));
+    expect(normalized[0].setPrescriptions?.[0].id).toBe('sp-0');
+
+    expect(normalized[1].prescribedSets).toBe(2);
+    expect(normalized[1].setPrescriptions?.length).toBe(2);
+    expect(normalized[1].setPrescriptions?.map((s) => s.order)).toEqual([0, 1]);
+
+    expect(normalized[2].setPrescriptions).toBeUndefined();
+  });
+
+  it('rejects NaN, Infinity, negative, out-of-range, misordered, unsupported setType, and mismatched prescription lengths', () => {
+    const defsMap = createExerciseDefinitionMap(INITIAL_EXERCISE_DEFINITIONS);
+    const makeRoutineWithPrescription = (
+      prescribedSets: number,
+      setPrescriptions: any[]
+    ): Routine =>
+      makeTestRoutine({
+        id: 'r-presc-val',
+        name: 'Validation Routine',
+        exerciseAssignments: [
+          makeTestRoutineExercise({
+            id: 'a1',
+            exerciseDefinitionId: INITIAL_EXERCISE_DEFINITIONS[0].id,
+            prescribedSets,
+            setPrescriptions,
+          }),
+        ],
+      });
+
+    const validSp = (overrides: Record<string, unknown> = {}) => ({
+      id: 'sp-0',
+      order: 0,
+      type: 'working',
+      ...overrides,
+    });
+
+    // Valid baseline
+    expect(validateRoutineDraft(makeRoutineWithPrescription(1, [validSp({ targetRpe: 8, targetRir: 2, restSeconds: 90 })]), {}, defsMap)).toBeNull();
+
+    // Mismatched length
+    expect(validateRoutineDraft(makeRoutineWithPrescription(2, [validSp()]), {}, defsMap)).toContain('must match prescribed sets');
+
+    // Non-sequential order
+    expect(validateRoutineDraft(makeRoutineWithPrescription(1, [validSp({ order: 3 })]), {}, defsMap)).toContain('invalid order');
+
+    // Unsupported set type
+    expect(validateRoutineDraft(makeRoutineWithPrescription(1, [validSp({ type: 'cluster' })]), {}, defsMap)).toContain('unsupported set type');
+
+    // NaN / Infinity / negative / out-of-range
+    for (const badRpe of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, 10.5, -1]) {
+      expect(validateRoutineDraft(makeRoutineWithPrescription(1, [validSp({ targetRpe: badRpe })]), {}, defsMap)).toContain('RPE must be between 1 and 10');
+    }
+    for (const badRir of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1, 11]) {
+      expect(validateRoutineDraft(makeRoutineWithPrescription(1, [validSp({ targetRir: badRir })]), {}, defsMap)).toContain('RIR must be between 0 and 10');
+    }
+    for (const badRest of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -10, 3601]) {
+      expect(validateRoutineDraft(makeRoutineWithPrescription(1, [validSp({ restSeconds: badRest })]), {}, defsMap)).toContain('rest must be between 0 and 3600');
+    }
+    for (const badWeight of [Number.NaN, Number.POSITIVE_INFINITY, -5]) {
+      expect(validateRoutineDraft(makeRoutineWithPrescription(1, [validSp({ targetWeightKg: badWeight })]), {}, defsMap)).toContain('weight must be a finite number >= 0');
+    }
+    for (const badDur of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+      expect(validateRoutineDraft(makeRoutineWithPrescription(1, [validSp({ targetDurationSeconds: badDur })]), {}, defsMap)).toContain('duration must be a finite number >= 0');
+    }
+    for (const badDist of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+      expect(validateRoutineDraft(makeRoutineWithPrescription(1, [validSp({ targetDistanceMeters: badDist })]), {}, defsMap)).toContain('distance must be a finite number >= 0');
+    }
+  });
+
+  it('assigns deterministic unique superset labels for ordering, orphan exclusion, and >26 groups', () => {
+    const assignments = [];
+    // Orphan group before real groups must not consume label "Superset A"
+    assignments.push(makeTestRoutineExercise({ id: 'orphan', exerciseDefinitionId: 'e-o', supersetGroupId: 'sg-orphan' }));
+    for (let i = 0; i < 28; i++) {
+      const gid = `sg-${i}`;
+      assignments.push(makeTestRoutineExercise({ id: `a-${i}-1`, exerciseDefinitionId: `e-${i}`, supersetGroupId: gid }));
+      assignments.push(makeTestRoutineExercise({ id: `a-${i}-2`, exerciseDefinitionId: `e-${i}`, supersetGroupId: gid }));
+    }
+    const labels = getSupersetLabels(assignments);
+    expect(labels.size).toBe(28);
+    expect(labels.has('sg-orphan')).toBe(false);
+    expect(labels.get('sg-0')).toBe('Superset A');
+    expect(labels.get('sg-25')).toBe('Superset Z');
+    expect(labels.get('sg-26')).toBe('Superset AA');
+    expect(labels.get('sg-27')).toBe('Superset AB');
+  });
 });
 
 describe('WorkoutEditor submission safety & save error handling', () => {
@@ -362,5 +479,231 @@ describe('WorkoutEditor submission safety & save error handling', () => {
         message: expect.stringContaining('1 newly created exercise remains in your Exercise Library'),
       })
     );
+  });
+
+  it('ignores stale custom exercise creation after discard without deleting the created library item', async () => {
+    const deferred = createDeferred<ExerciseDefinition>();
+    const addDefMock = vi.fn(() => deferred.promise);
+    const routine = makeBaseRoutine();
+    await renderEditor({ routine, addExerciseDefinition: addDefMock });
+
+    await openCustomCreatePanel();
+    const nameInput = container.querySelector('input[placeholder="e.g. Dumbbell Hammer Curl"]') as HTMLInputElement;
+    await act(async () => {
+      setNativeInputValue(nameInput, 'Async Discard Lift');
+    });
+    await act(async () => {
+      findButton(container, 'Create & Add Exercise')?.click();
+    });
+    expect(addDefMock).toHaveBeenCalledTimes(1);
+
+    // Dirty the draft so Discard button is visible, then discard while creation is still pending
+    const editBtn = container.querySelector('button[aria-label="Edit routine title"]') as HTMLButtonElement;
+    await act(async () => {
+      editBtn.click();
+    });
+    const titleInput = container.querySelector('input[placeholder="Routine Name"]') as HTMLInputElement;
+    await act(async () => {
+      setNativeInputValue(titleInput, 'Renamed While Pending');
+    });
+    await act(async () => {
+      findButton(container, 'Discard')?.click();
+    });
+
+    // Now resolve the earlier deferred creation -> must NOT append to the discarded routine draft
+    await act(async () => {
+      deferred.resolve({
+        ...INITIAL_EXERCISE_DEFINITIONS[0],
+        id: 'custom-after-discard',
+        name: 'Async Discard Lift',
+      });
+      await deferred.promise;
+    });
+
+    expect(container.textContent).not.toContain('Unsaved Changes');
+    expect(container.textContent).not.toContain('Async Discard Lift');
+  });
+
+  it('ignores stale custom exercise creation after switching routines (including A -> B -> A)', async () => {
+    const deferred = createDeferred<ExerciseDefinition>();
+    const addDefMock = vi.fn(() => deferred.promise);
+    const routineA = makeBaseRoutine();
+    const routineB = makeTestRoutine({
+      id: 'r-other',
+      name: 'Lower Routine B',
+      type: 'lower',
+      exerciseAssignments: [
+        makeTestRoutineExercise({
+          id: 'assign-b1',
+          exerciseDefinitionId: INITIAL_EXERCISE_DEFINITIONS[1].id,
+          order: 0,
+          prescribedSets: 3,
+        }),
+      ],
+      updatedAt: 2000,
+    });
+
+    await renderEditor({ routine: routineA, addExerciseDefinition: addDefMock });
+    await openCustomCreatePanel();
+    const nameInput = container.querySelector('input[placeholder="e.g. Dumbbell Hammer Curl"]') as HTMLInputElement;
+    await act(async () => {
+      setNativeInputValue(nameInput, 'Routine A Only Lift');
+    });
+    await act(async () => {
+      findButton(container, 'Create & Add Exercise')?.click();
+    });
+
+    // Switch to routine B while creation is pending
+    await renderEditor({ routine: routineB, addExerciseDefinition: addDefMock });
+    await act(async () => {
+      deferred.resolve({
+        ...INITIAL_EXERCISE_DEFINITIONS[0],
+        id: 'custom-for-a',
+        name: 'Routine A Only Lift',
+      });
+      await deferred.promise;
+    });
+
+    expect(container.textContent).toContain('Lower Routine B');
+    expect(container.textContent).not.toContain('Unsaved Changes');
+    expect(container.textContent).not.toContain('Routine A Only Lift');
+
+    // Also test A -> B -> A invalidation with a second pending creation
+    const deferred2 = createDeferred<ExerciseDefinition>();
+    addDefMock.mockImplementationOnce(() => deferred2.promise);
+    await renderEditor({ routine: routineA, addExerciseDefinition: addDefMock });
+    await openCustomCreatePanel();
+    const nameInput2 = container.querySelector('input[placeholder="e.g. Dumbbell Hammer Curl"]') as HTMLInputElement;
+    await act(async () => {
+      setNativeInputValue(nameInput2, 'Generation Token Lift');
+    });
+    await act(async () => {
+      findButton(container, 'Create & Add Exercise')?.click();
+    });
+    await renderEditor({ routine: routineB, addExerciseDefinition: addDefMock });
+    await renderEditor({ routine: routineA, addExerciseDefinition: addDefMock });
+    await act(async () => {
+      deferred2.resolve({
+        ...INITIAL_EXERCISE_DEFINITIONS[0],
+        id: 'custom-gen-stale',
+        name: 'Generation Token Lift',
+      });
+      await deferred2.promise;
+    });
+    expect(container.textContent).not.toContain('Unsaved Changes');
+    expect(container.textContent).not.toContain('Generation Token Lift');
+  });
+
+  it('ignores deferred custom exercise creation resolution after unmount without throwing', async () => {
+    const deferred = createDeferred<ExerciseDefinition>();
+    const addDefMock = vi.fn(() => deferred.promise);
+    await renderEditor({ routine: makeBaseRoutine(), addExerciseDefinition: addDefMock });
+    await openCustomCreatePanel();
+    const nameInput = container.querySelector('input[placeholder="e.g. Dumbbell Hammer Curl"]') as HTMLInputElement;
+    await act(async () => {
+      setNativeInputValue(nameInput, 'Unmounted Lift');
+    });
+    await act(async () => {
+      findButton(container, 'Create & Add Exercise')?.click();
+    });
+
+    await act(async () => {
+      root.unmount();
+    });
+
+    await expect(
+      act(async () => {
+        deferred.resolve({
+          ...INITIAL_EXERCISE_DEFINITIONS[0],
+          id: 'custom-unmounted',
+          name: 'Unmounted Lift',
+        });
+        await deferred.promise;
+      })
+    ).resolves.not.toThrow();
+
+    // Re-create root so afterEach unmount stays clean
+    root = createRoot(container);
+  });
+
+  it('blocks Discard, Back, and repeated Save clicks while routine save is pending and preserves tracking on failure', async () => {
+    const deferredSave = createDeferred<void>();
+    const onSaveMock = vi
+      .fn()
+      .mockImplementationOnce(() => deferredSave.promise)
+      .mockResolvedValueOnce(undefined);
+    const onBackMock = vi.fn();
+    const addDefMock = vi.fn().mockResolvedValue({
+      ...INITIAL_EXERCISE_DEFINITIONS[0],
+      id: 'custom-pending-save',
+      name: 'Pending Save Lift',
+    });
+
+    await renderEditor({
+      routine: makeBaseRoutine(),
+      addExerciseDefinition: addDefMock,
+      onSaveRoutine: onSaveMock,
+      onBack: onBackMock,
+    });
+
+    await openCustomCreatePanel();
+    const nameInput = container.querySelector('input[placeholder="e.g. Dumbbell Hammer Curl"]') as HTMLInputElement;
+    await act(async () => {
+      setNativeInputValue(nameInput, 'Pending Save Lift');
+    });
+    await act(async () => {
+      findButton(container, 'Create & Add Exercise')?.click();
+    });
+    expect(container.textContent).toContain('Unsaved Changes');
+
+    // Start save -> Save, Discard, and Back must all be disabled/blocked
+    const saveBtn = findButton(container, 'Save Routine')!;
+    await act(async () => {
+      saveBtn.click();
+      saveBtn.click();
+    });
+
+    const backBtn = findButton(container, 'Back')!;
+    const discardBtn = findButton(container, 'Discard')!;
+    expect(backBtn.disabled).toBe(true);
+    expect(discardBtn.disabled).toBe(true);
+    expect(onSaveMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      backBtn.click();
+      discardBtn.click();
+    });
+    expect(onBackMock).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Unsaved Changes');
+
+    // Reject first save -> buttons re-enable, draft & created exercise tracking preserved
+    await act(async () => {
+      deferredSave.reject(new Error('Temporary save failure'));
+      await deferredSave.promise.catch(() => {});
+    });
+    expect(container.textContent).toContain('Temporary save failure');
+    expect(findButton(container, 'Back')?.disabled).toBe(false);
+    expect(findButton(container, 'Discard')?.disabled).toBe(false);
+
+    // Retry save -> confirmed success clears tracking so later discard does NOT report retained exercise
+    await act(async () => {
+      findButton(container, 'Save Routine')?.click();
+    });
+    expect(onSaveMock).toHaveBeenCalledTimes(2);
+    expect(showToastMock).toHaveBeenCalledWith(expect.objectContaining({ tone: 'success' }));
+
+    showToastMock.mockClear();
+    await act(async () => {
+      const editBtn = container.querySelector('button[aria-label="Edit routine title"]') as HTMLButtonElement | null;
+      editBtn?.click();
+    });
+    const titleInput = container.querySelector('input[placeholder="Routine Name"]') as HTMLInputElement;
+    await act(async () => {
+      setNativeInputValue(titleInput, 'Post-Save Edit');
+    });
+    await act(async () => {
+      findButton(container, 'Discard')?.click();
+    });
+    expect(showToastMock).not.toHaveBeenCalled();
   });
 });

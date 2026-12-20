@@ -5,13 +5,18 @@ import {
   SetPrescription,
 } from '../../types/fitness';
 import {
+  DEFAULT_ASSIGNMENT_SETS,
+  MAX_ASSIGNMENT_SETS,
+  MIN_ASSIGNMENT_SETS,
+  VALID_SET_TYPES,
+} from '../../utils/fitnessCalculations';
+import { buildSupersetGroupLabels } from '../../utils/supersetLabels';
+import {
   formatDurationSeconds,
   parseDurationToSeconds,
 } from '../../utils/unitConversion';
 
-export const MIN_ASSIGNMENT_SETS = 1;
-export const MAX_ASSIGNMENT_SETS = 30;
-export const DEFAULT_ASSIGNMENT_SETS = 3;
+export { DEFAULT_ASSIGNMENT_SETS, MAX_ASSIGNMENT_SETS, MIN_ASSIGNMENT_SETS };
 
 export function clampAssignmentSetCount(
   raw: number | string,
@@ -49,7 +54,8 @@ export function validateNewAssignmentSetCount(
 }
 
 /**
- * Normalizes exercise assignment ordering and removes orphaned single-member superset group IDs.
+ * Normalizes exercise assignment ordering, clamps set counts to [MIN_ASSIGNMENT_SETS, MAX_ASSIGNMENT_SETS],
+ * truncates excess custom prescriptions with sequential ordering, and removes orphaned single-member superset group IDs.
  */
 export function normalizeAssignments(assignments: RoutineExercise[]): RoutineExercise[] {
   const counts = new Map<string, number>();
@@ -60,37 +66,30 @@ export function normalizeAssignments(assignments: RoutineExercise[]): RoutineExe
   });
   return assignments.map((a, idx) => {
     const keepGroup = Boolean(a.supersetGroupId && (counts.get(a.supersetGroupId) ?? 0) >= 2);
-    const { supersetGroupId: _drop, ...rest } = a;
+    const prescribedSets = clampAssignmentSetCount(a.prescribedSets, DEFAULT_ASSIGNMENT_SETS);
+    const normalizedPrescriptions =
+      Array.isArray(a.setPrescriptions) && a.setPrescriptions.length > 0
+        ? a.setPrescriptions
+            .slice(0, prescribedSets)
+            .map((sp, spIdx) => ({ ...sp, order: spIdx }))
+        : undefined;
+    const { supersetGroupId: _dropGroup, setPrescriptions: _dropPrescriptions, ...rest } = a;
     return {
       ...rest,
       order: idx,
-      prescribedSets: clampAssignmentSetCount(a.prescribedSets, DEFAULT_ASSIGNMENT_SETS),
+      prescribedSets,
+      ...(normalizedPrescriptions ? { setPrescriptions: normalizedPrescriptions } : {}),
       ...(keepGroup ? { supersetGroupId: a.supersetGroupId } : {}),
     };
   });
 }
 
 /**
- * Produces deterministic superset labels ("Superset A", "Superset B", ...) for groups with 2+ members.
+ * Produces deterministic superset labels ("Superset A", ..., "Superset Z", "Superset AA", ...)
+ * keyed by supersetGroupId for groups with 2+ members.
  */
 export function getSupersetLabels(assignments: RoutineExercise[]): Map<string, string> {
-  const counts = new Map<string, number>();
-  for (const a of assignments) {
-    if (a.supersetGroupId) {
-      counts.set(a.supersetGroupId, (counts.get(a.supersetGroupId) ?? 0) + 1);
-    }
-  }
-  const map = new Map<string, string>();
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-  let idx = 0;
-  for (const a of assignments) {
-    if (a.supersetGroupId && (counts.get(a.supersetGroupId) ?? 0) >= 2 && !map.has(a.supersetGroupId)) {
-      const letter = alphabet[idx % alphabet.length];
-      map.set(a.supersetGroupId, `Superset ${letter}`);
-      idx += 1;
-    }
-  }
-  return map;
+  return buildSupersetGroupLabels(assignments);
 }
 
 export function buildRestTextMap(
@@ -111,20 +110,22 @@ export function resizeSetPrescriptions(
 ): SetPrescription[] | undefined {
   const existing = assignment.setPrescriptions;
   if (!existing || existing.length === 0) return undefined;
-  if (nextCount > existing.length) {
+  const boundedCount = clampAssignmentSetCount(nextCount, DEFAULT_ASSIGNMENT_SETS);
+  const reindexed = existing.map((sp, i) => ({ ...sp, order: i }));
+  if (boundedCount > reindexed.length) {
     const extra: SetPrescription[] = Array.from(
-      { length: nextCount - existing.length },
+      { length: boundedCount - reindexed.length },
       (_, i) => ({
         id: `sp-${createId().slice(0, 8)}`,
-        order: existing.length + i,
+        order: reindexed.length + i,
         type: 'working',
         targetReps: assignment.prescribedReps,
         restSeconds: assignment.restSeconds,
       })
     );
-    return [...existing, ...extra];
+    return [...reindexed, ...extra];
   }
-  return existing.slice(0, nextCount).map((sp, i) => ({ ...sp, order: i }));
+  return reindexed.slice(0, boundedCount);
 }
 
 export function validateRoutineDraft(
@@ -149,19 +150,40 @@ export function validateRoutineDraft(
       return `Invalid rest duration "${restText}" on ${exName}. Use e.g. 90s, 2m, or 1:30.`;
     }
 
-    if (a.setPrescriptions) {
+    if (a.setPrescriptions !== undefined) {
+      if (!Array.isArray(a.setPrescriptions)) {
+        return `Invalid set prescriptions on ${exName}.`;
+      }
+      if (a.setPrescriptions.length > MAX_ASSIGNMENT_SETS) {
+        return `Custom set prescriptions on ${exName} cannot exceed ${MAX_ASSIGNMENT_SETS} sets.`;
+      }
+      if (a.setPrescriptions.length > 0 && a.setPrescriptions.length !== setCheck.sets) {
+        return `Custom set prescriptions count (${a.setPrescriptions.length}) must match prescribed sets (${setCheck.sets}) on ${exName}.`;
+      }
       for (let i = 0; i < a.setPrescriptions.length; i++) {
         const sp = a.setPrescriptions[i];
-        if (sp.targetWeightKg !== undefined && (sp.targetWeightKg < 0 || !Number.isFinite(sp.targetWeightKg))) {
-          return `Set ${i + 1} weight must be >= 0.`;
+        if (!Number.isInteger(sp.order) || sp.order !== i) {
+          return `Set ${i + 1} on ${exName} has invalid order (${sp.order}); expected ${i}.`;
         }
-        if (sp.targetRpe !== undefined && (sp.targetRpe < 1 || sp.targetRpe > 10)) {
+        if (!VALID_SET_TYPES.has(sp.type)) {
+          return `Set ${i + 1} on ${exName} has unsupported set type "${String(sp.type)}".`;
+        }
+        if (sp.targetWeightKg !== undefined && (!Number.isFinite(sp.targetWeightKg) || sp.targetWeightKg < 0)) {
+          return `Set ${i + 1} weight must be a finite number >= 0.`;
+        }
+        if (sp.targetDurationSeconds !== undefined && (!Number.isFinite(sp.targetDurationSeconds) || sp.targetDurationSeconds < 0)) {
+          return `Set ${i + 1} duration must be a finite number >= 0.`;
+        }
+        if (sp.targetDistanceMeters !== undefined && (!Number.isFinite(sp.targetDistanceMeters) || sp.targetDistanceMeters < 0)) {
+          return `Set ${i + 1} distance must be a finite number >= 0.`;
+        }
+        if (sp.targetRpe !== undefined && (!Number.isFinite(sp.targetRpe) || sp.targetRpe < 1 || sp.targetRpe > 10)) {
           return `Set ${i + 1} RPE must be between 1 and 10.`;
         }
-        if (sp.targetRir !== undefined && (sp.targetRir < 0 || sp.targetRir > 10)) {
+        if (sp.targetRir !== undefined && (!Number.isFinite(sp.targetRir) || sp.targetRir < 0 || sp.targetRir > 10)) {
           return `Set ${i + 1} RIR must be between 0 and 10.`;
         }
-        if (sp.restSeconds !== undefined && (sp.restSeconds < 0 || sp.restSeconds > 3600)) {
+        if (sp.restSeconds !== undefined && (!Number.isFinite(sp.restSeconds) || sp.restSeconds < 0 || sp.restSeconds > 3600)) {
           return `Set ${i + 1} rest must be between 0 and 3600 seconds.`;
         }
       }

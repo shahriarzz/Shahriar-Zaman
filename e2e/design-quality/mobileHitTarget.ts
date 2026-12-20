@@ -129,81 +129,64 @@ export async function evaluateMobileInteractiveControls(
         };
       };
 
-      const expandWithPointerPseudo = (
-        el: HTMLElement,
-        pseudo: '::before' | '::after',
-        paddingBox: { left: number; right: number; top: number; bottom: number },
-        bounds: { rawLeft: number; rawRight: number; rawTop: number; rawBottom: number }
-      ) => {
-        const pcs = window.getComputedStyle(el, pseudo);
-        const content = pcs.content;
-        if (!content || content === 'none' || content === 'normal') return;
-        if (pcs.display === 'none' || pcs.visibility === 'hidden' || pcs.pointerEvents === 'none') return;
-        if (pcs.position !== 'absolute' && pcs.position !== 'fixed') return;
+      const STRICT_PX_RE = /^-?(?:\d+\.?\d*|\.\d+)px$/i;
+      const STRICT_PCT_RE = /^(-?(?:\d+\.?\d*|\.\d+))%$/;
 
-        const hasTop = pcs.top !== 'auto' && pcs.top !== '';
-        const hasBottom = pcs.bottom !== 'auto' && pcs.bottom !== '';
-        const hasLeft = pcs.left !== 'auto' && pcs.left !== '';
-        const hasRight = pcs.right !== 'auto' && pcs.right !== '';
-        const topOffset = hasTop ? parseFloat(pcs.top) || 0 : 0;
-        const bottomOffset = hasBottom ? parseFloat(pcs.bottom) || 0 : 0;
-        const leftOffset = hasLeft ? parseFloat(pcs.left) || 0 : 0;
-        const rightOffset = hasRight ? parseFloat(pcs.right) || 0 : 0;
-        const widthPx = parseFloat(pcs.width);
-        const heightPx = parseFloat(pcs.height);
-
-        const pLeft = hasLeft
-          ? paddingBox.left + leftOffset
-          : hasRight && Number.isFinite(widthPx)
-            ? paddingBox.right - rightOffset - widthPx
-            : paddingBox.left;
-        const pRight = hasRight
-          ? paddingBox.right - rightOffset
-          : hasLeft && Number.isFinite(widthPx)
-            ? paddingBox.left + leftOffset + widthPx
-            : paddingBox.right;
-        const pTop = hasTop
-          ? paddingBox.top + topOffset
-          : hasBottom && Number.isFinite(heightPx)
-            ? paddingBox.bottom - bottomOffset - heightPx
-            : paddingBox.top;
-        const pBottom = hasBottom
-          ? paddingBox.bottom - bottomOffset
-          : hasTop && Number.isFinite(heightPx)
-            ? paddingBox.top + topOffset + heightPx
-            : paddingBox.bottom;
-
-        bounds.rawLeft = Math.min(bounds.rawLeft, pLeft);
-        bounds.rawRight = Math.max(bounds.rawRight, pRight);
-        bounds.rawTop = Math.min(bounds.rawTop, pTop);
-        bounds.rawBottom = Math.max(bounds.rawBottom, pBottom);
+      const resolveCssLengthPx = (
+        rawValue: string,
+        basisPx: number
+      ): { ok: boolean; px?: number; raw?: string } => {
+        const trimmed = rawValue.trim();
+        if (trimmed === '0') return { ok: true, px: 0 };
+        if (STRICT_PX_RE.test(trimmed)) {
+          return { ok: true, px: parseFloat(trimmed) };
+        }
+        const pctMatch = STRICT_PCT_RE.exec(trimmed);
+        if (pctMatch) {
+          return { ok: true, px: (parseFloat(pctMatch[1]) / 100) * basisPx };
+        }
+        return { ok: false, raw: trimmed };
       };
 
-      const computeClippedHitBox = (el: HTMLElement) => {
-        const r = el.getBoundingClientRect();
-        const cs = window.getComputedStyle(el);
-        const paddingBox = getPaddingBox(el, cs);
-        const bounds = {
-          rawLeft: r.left,
-          rawRight: r.right,
-          rawTop: r.top,
-          rawBottom: r.bottom,
+      const findFixedContainingBlockForPseudo = (
+        el: HTMLElement,
+        viewW: number,
+        viewH: number
+      ): {
+        box: { left: number; right: number; top: number; bottom: number };
+        clipFrom: HTMLElement | null;
+      } => {
+        let node: HTMLElement | null = el;
+        while (node && node !== document.documentElement) {
+          const ncs = window.getComputedStyle(node);
+          if (isFixedContainingBlock(node, ncs)) {
+            return {
+              box: getPaddingBox(node, ncs),
+              clipFrom: node,
+            };
+          }
+          node = node.parentElement;
+        }
+        return {
+          box: { left: 0, right: viewW, top: 0, bottom: viewH },
+          clipFrom: null,
         };
+      };
 
-        expandWithPointerPseudo(el, '::before', paddingBox, bounds);
-        expandWithPointerPseudo(el, '::after', paddingBox, bounds);
-
-        // Intersect with viewport bounds first
-        const viewW = window.innerWidth || document.documentElement.clientWidth;
-        const viewH = window.innerHeight || document.documentElement.clientHeight;
-        let visLeft = Math.max(bounds.rawLeft, 0);
-        let visRight = Math.min(bounds.rawRight, viewW);
-        let visTop = Math.max(bounds.rawTop, 0);
-        let visBottom = Math.min(bounds.rawBottom, viewH);
-
+      const applyAncestorClips = (
+        rect: { left: number; right: number; top: number; bottom: number },
+        startAncestor: HTMLElement | null,
+        startInFixedPhase: boolean,
+        viewW: number,
+        viewH: number
+      ) => {
+        let visLeft = Math.max(rect.left, 0);
+        let visRight = Math.min(rect.right, viewW);
+        let visTop = Math.max(rect.top, 0);
+        let visBottom = Math.min(rect.bottom, viewH);
         let clippedByAncestor = false;
-        let isFixedPhase = cs.position === 'fixed';
-        let ancestor = el.parentElement;
+        let isFixedPhase = startInFixedPhase;
+        let ancestor = startAncestor;
 
         while (ancestor && ancestor !== document.documentElement) {
           const acs = window.getComputedStyle(ancestor);
@@ -213,8 +196,6 @@ export async function evaluateMobileInteractiveControls(
               ancestor = ancestor.parentElement;
               continue;
             }
-            // This ancestor acts as the containing block for the fixed descendant;
-            // switch to normal ancestor clipping from this point upward.
             isFixedPhase = false;
           }
 
@@ -225,7 +206,7 @@ export async function evaluateMobileInteractiveControls(
             if (clipsX) {
               const nextLeft = Math.max(visLeft, clipRect.left);
               const nextRight = Math.min(visRight, clipRect.right);
-              if (nextLeft > bounds.rawLeft + 0.5 || nextRight < bounds.rawRight - 0.5) {
+              if (nextLeft > rect.left + 0.5 || nextRight < rect.right - 0.5) {
                 clippedByAncestor = true;
               }
               visLeft = nextLeft;
@@ -234,7 +215,7 @@ export async function evaluateMobileInteractiveControls(
             if (clipsY) {
               const nextTop = Math.max(visTop, clipRect.top);
               const nextBottom = Math.min(visBottom, clipRect.bottom);
-              if (nextTop > bounds.rawTop + 0.5 || nextBottom < bounds.rawBottom - 0.5) {
+              if (nextTop > rect.top + 0.5 || nextBottom < rect.bottom - 0.5) {
                 clippedByAncestor = true;
               }
               visTop = nextTop;
@@ -248,14 +229,170 @@ export async function evaluateMobileInteractiveControls(
           ancestor = ancestor.parentElement;
         }
 
+        return { visLeft, visRight, visTop, visBottom, clippedByAncestor };
+      };
+
+      const resolvePointerPseudoRect = (
+        el: HTMLElement,
+        pseudo: '::before' | '::after',
+        paddingBox: { left: number; right: number; top: number; bottom: number },
+        viewW: number,
+        viewH: number
+      ): {
+        rect?: { left: number; right: number; top: number; bottom: number };
+        isFixed?: boolean;
+        clipFrom?: HTMLElement | null;
+        diagnostic?: string;
+      } => {
+        const pcs = window.getComputedStyle(el, pseudo);
+        const content = pcs.content;
+        if (!content || content === 'none' || content === 'normal') return {};
+        if (pcs.display === 'none' || pcs.visibility === 'hidden' || pcs.pointerEvents === 'none') return {};
+        if (pcs.position !== 'absolute' && pcs.position !== 'fixed') return {};
+
+        const isFixed = pcs.position === 'fixed';
+        const containing = isFixed
+          ? findFixedContainingBlockForPseudo(el, viewW, viewH)
+          : { box: paddingBox, clipFrom: el.parentElement };
+        const refBox = containing.box;
+        const refW = Math.max(0, refBox.right - refBox.left);
+        const refH = Math.max(0, refBox.bottom - refBox.top);
+
+        const hasTop = pcs.top !== 'auto' && pcs.top !== '';
+        const hasBottom = pcs.bottom !== 'auto' && pcs.bottom !== '';
+        const hasLeft = pcs.left !== 'auto' && pcs.left !== '';
+        const hasRight = pcs.right !== 'auto' && pcs.right !== '';
+        const hasWidth = pcs.width !== 'auto' && pcs.width !== '';
+        const hasHeight = pcs.height !== 'auto' && pcs.height !== '';
+
+        const unsupported: string[] = [];
+        const resolveProp = (name: string, val: string, basis: number): number | null => {
+          const parsed = resolveCssLengthPx(val, basis);
+          if (parsed.ok && parsed.px !== undefined) return parsed.px;
+          unsupported.push(`${name}=${parsed.raw ?? val}`);
+          return null;
+        };
+
+        const topOffset = hasTop ? resolveProp('top', pcs.top, refH) : null;
+        const bottomOffset = hasBottom ? resolveProp('bottom', pcs.bottom, refH) : null;
+        const leftOffset = hasLeft ? resolveProp('left', pcs.left, refW) : null;
+        const rightOffset = hasRight ? resolveProp('right', pcs.right, refW) : null;
+        const widthPx = hasWidth ? resolveProp('width', pcs.width, refW) : null;
+        const heightPx = hasHeight ? resolveProp('height', pcs.height, refH) : null;
+
+        if (unsupported.length > 0) {
+          return {
+            diagnostic: `excluded ${pseudo} pseudo-element due to unsupported geometry (${unsupported.join(', ')})`,
+          };
+        }
+
+        const pLeft =
+          leftOffset !== null
+            ? refBox.left + leftOffset
+            : rightOffset !== null && widthPx !== null
+              ? refBox.right - rightOffset - widthPx
+              : refBox.left;
+        const pRight =
+          rightOffset !== null
+            ? refBox.right - rightOffset
+            : leftOffset !== null && widthPx !== null
+              ? refBox.left + leftOffset + widthPx
+              : widthPx !== null
+                ? pLeft + widthPx
+                : refBox.right;
+        const pTop =
+          topOffset !== null
+            ? refBox.top + topOffset
+            : bottomOffset !== null && heightPx !== null
+              ? refBox.bottom - bottomOffset - heightPx
+              : refBox.top;
+        const pBottom =
+          bottomOffset !== null
+            ? refBox.bottom - bottomOffset
+            : topOffset !== null && heightPx !== null
+              ? refBox.top + topOffset + heightPx
+              : heightPx !== null
+                ? pTop + heightPx
+                : refBox.bottom;
+
+        return {
+          rect: { left: pLeft, right: pRight, top: pTop, bottom: pBottom },
+          isFixed,
+          clipFrom: containing.clipFrom,
+        };
+      };
+
+      const computeClippedHitBox = (el: HTMLElement) => {
+        const r = el.getBoundingClientRect();
+        const cs = window.getComputedStyle(el);
+        const paddingBox = getPaddingBox(el, cs);
+        const viewW = window.innerWidth || document.documentElement.clientWidth;
+        const viewH = window.innerHeight || document.documentElement.clientHeight;
+        const pseudoDiagnostics: string[] = [];
+
+        const baseClipped = applyAncestorClips(
+          { left: r.left, right: r.right, top: r.top, bottom: r.bottom },
+          el.parentElement,
+          cs.position === 'fixed',
+          viewW,
+          viewH
+        );
+
+        let rawLeft = r.left;
+        let rawRight = r.right;
+        let rawTop = r.top;
+        let rawBottom = r.bottom;
+        let visLeft = baseClipped.visLeft;
+        let visRight = baseClipped.visRight;
+        let visTop = baseClipped.visTop;
+        let visBottom = baseClipped.visBottom;
+        let clippedByAncestor = baseClipped.clippedByAncestor;
+
+        for (const pseudo of ['::before', '::after'] as const) {
+          const pseudoResult = resolvePointerPseudoRect(el, pseudo, paddingBox, viewW, viewH);
+          if (pseudoResult.diagnostic) {
+            pseudoDiagnostics.push(pseudoResult.diagnostic);
+            continue;
+          }
+          if (!pseudoResult.rect) continue;
+
+          rawLeft = Math.min(rawLeft, pseudoResult.rect.left);
+          rawRight = Math.max(rawRight, pseudoResult.rect.right);
+          rawTop = Math.min(rawTop, pseudoResult.rect.top);
+          rawBottom = Math.max(rawBottom, pseudoResult.rect.bottom);
+
+          const pseudoClipped = applyAncestorClips(
+            pseudoResult.rect,
+            pseudoResult.isFixed ? pseudoResult.clipFrom ?? null : el.parentElement,
+            Boolean(pseudoResult.isFixed) ? false : cs.position === 'fixed',
+            viewW,
+            viewH
+          );
+          if (pseudoClipped.visRight > pseudoClipped.visLeft && pseudoClipped.visBottom > pseudoClipped.visTop) {
+            const baseHasArea = visRight > visLeft && visBottom > visTop;
+            if (baseHasArea) {
+              visLeft = Math.min(visLeft, pseudoClipped.visLeft);
+              visRight = Math.max(visRight, pseudoClipped.visRight);
+              visTop = Math.min(visTop, pseudoClipped.visTop);
+              visBottom = Math.max(visBottom, pseudoClipped.visBottom);
+            } else {
+              visLeft = pseudoClipped.visLeft;
+              visRight = pseudoClipped.visRight;
+              visTop = pseudoClipped.visTop;
+              visBottom = pseudoClipped.visBottom;
+            }
+          }
+          clippedByAncestor = clippedByAncestor || pseudoClipped.clippedByAncestor;
+        }
+
         const hitW = Math.max(0, visRight - visLeft);
         const hitH = Math.max(0, visBottom - visTop);
         return {
           r,
-          rawLeft: bounds.rawLeft,
-          rawRight: bounds.rawRight,
-          rawTop: bounds.rawTop,
-          rawBottom: bounds.rawBottom,
+          rawLeft,
+          rawRight,
+          rawTop,
+          rawBottom,
           visLeft,
           visRight,
           visTop,
@@ -263,6 +400,7 @@ export async function evaluateMobileInteractiveControls(
           hitW,
           hitH,
           clippedByAncestor,
+          pseudoDiagnostics,
         };
       };
 
@@ -368,6 +506,18 @@ export async function evaluateMobileInteractiveControls(
         }
 
         const box = computeClippedHitBox(el);
+
+        for (const diagnostic of box.pseudoDiagnostics) {
+          results.push({
+            desc: labelText,
+            reason: diagnostic,
+            visualW: Math.round(box.r.width * 10) / 10,
+            visualH: Math.round(box.r.height * 10) / 10,
+            hitW: Math.round(box.hitW * 10) / 10,
+            hitH: Math.round(box.hitH * 10) / 10,
+            tag: 'unsupported-pseudo-geometry',
+          });
+        }
 
         // Fail explicitly when clipped to zero (<= 1px visible width or height)
         if (box.hitW <= 1 || box.hitH <= 1) {
