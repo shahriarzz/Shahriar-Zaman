@@ -76,7 +76,7 @@ export const MuscleGroupTargetingSection: React.FC<MuscleGroupTargetingSectionPr
         }
       >
         <Stack spacing="lg">
-          {muscleChartData.length > 0 ? (
+          {muscleChartData.some((d) => d.value > 0) ? (
             <div
               className="h-72 w-full"
               role="img"

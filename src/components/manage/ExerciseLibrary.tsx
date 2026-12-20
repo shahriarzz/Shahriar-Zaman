@@ -408,8 +408,13 @@ export const ExerciseLibrary: React.FC<ExerciseLibraryProps> = ({
                     <span className="text-zinc-300 font-bold">{muscleSummary}</span>
                     <span aria-hidden="true">·</span>
                     <span className="text-zinc-400">
-                      Used in {usage.routines.length}{' '}
-                      {usage.routines.length === 1 ? 'routine' : 'routines'}
+                      {(() => {
+                        const activeUsage = usage.routines.filter((r) => r.status !== 'archived').length;
+                        const archivedUsage = usage.routines.length - activeUsage;
+                        return `Used in ${activeUsage} ${activeUsage === 1 ? 'routine' : 'routines'}${
+                          archivedUsage > 0 ? ` (+${archivedUsage} archived)` : ''
+                        }`;
+                      })()}
                     </span>
                   </div>
                 </button>

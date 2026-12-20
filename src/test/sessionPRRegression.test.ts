@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
 import { Routine, ExerciseDefinition, SetLog, SessionLog } from '../types/fitness';
-import { calculateSessionPRs, SessionPR } from '../components/SessionView';
+import { calculateSessionPRs, SessionPR } from '../utils/sessionSelectors';
 import { WeightPRRecord, E1RMPRRecord, buildFitnessIndex } from '../utils/fitnessDerivedSelectors';
 import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
 import { sanitizeSessionLog } from '../utils/fitnessCalculations';

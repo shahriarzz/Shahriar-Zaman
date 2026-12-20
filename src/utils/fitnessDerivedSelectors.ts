@@ -2998,5 +2998,37 @@ export function getProgrammedFinishStatus(
   };
 }
 
+/**
+ * Computes canonical external-load tonnage (kg) for a single SessionLog,
+ * excluding warmup sets and honoring per-assignment ExerciseSnapshot loadMode
+ * before falling back to FitnessIndex resolved exercise metadata.
+ */
+export function selectSessionExternalVolume(
+  log: SessionLog | null | undefined,
+  exerciseMetaById?: Map<string, ResolvedExerciseMeta>
+): number {
+  if (!log || !log.sets || typeof log.sets !== 'object') return 0;
+  let total = 0;
+
+  for (const [assignmentKey, rows] of Object.entries(log.sets)) {
+    if (!Array.isArray(rows) || rows.length === 0) continue;
+
+    const snap = log.exerciseSnapshots?.[assignmentKey];
+    const performedDefId = snap?.exerciseDefinitionId || assignmentKey;
+    const meta = exerciseMetaById?.get(performedDefId);
+    const loadMode: ExerciseLoadMode =
+      snap && isValidExerciseLoadMode(snap.loadMode)
+        ? snap.loadMode
+        : (meta?.resolvedLoadMode ?? 'external');
+
+    if (loadMode !== 'external') continue;
+    for (let i = 0; i < rows.length; i++) {
+      total += calculateSetVolume(rows[i], loadMode);
+    }
+  }
+
+  return total;
+}
+
 
 

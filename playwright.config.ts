@@ -17,9 +17,8 @@ export default defineConfig({
   expect: {
     timeout: 10000,
   },
-  reporter: process.env.CI
-    ? [['list'], ['html', { open: 'never', outputFolder: 'playwright-report' }]]
-    : 'list',
+  snapshotPathTemplate: '{testDir}/design-quality.spec.ts-snapshots/{arg}{-projectName}-{platform}{ext}',
+  reporter: [['list'], ['html', { open: 'never', outputFolder: 'playwright-report' }]],
   use: {
     baseURL: 'http://127.0.0.1:4173/e2e.html',
     browserName: 'chromium',

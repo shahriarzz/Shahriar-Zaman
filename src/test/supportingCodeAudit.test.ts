@@ -18,7 +18,7 @@ import { loadInitialFitnessData, validateSnapshotStructure } from '../utils/fitn
 import { generateId } from '../utils/generateId';
 import { generateId as helperGenId } from '../utils/fitnessHelpers';
 import { computeFirebaseConfigState } from '../lib/firebase';
-import { calculateSessionPRs } from '../components/SessionView';
+import { calculateSessionPRs } from '../utils/sessionSelectors';
 import { Dialog, DialogHeader, DialogBody } from '../components/ui/Dialog';
 import { ToastContainer, showToast } from '../components/ui/Toast';
 import { ErrorFallback } from '../components/ui/ErrorFallback';

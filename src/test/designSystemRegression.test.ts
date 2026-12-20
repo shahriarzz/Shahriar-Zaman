@@ -364,9 +364,15 @@ describe('Design System Consolidation & Token Contracts', () => {
     });
 
     it('preserves the deliberate 500ms set-completion celebration flash in SessionView', () => {
-      const sessionSrc = fs.readFileSync(path.join(rootDir, 'src/components/SessionView.tsx'), 'utf8');
+      const sessionFiles = [
+        path.join(rootDir, 'src/components/SessionView.tsx'),
+        ...fs.readdirSync(path.join(rootDir, 'src/components/session'))
+          .filter((f) => f.endsWith('.tsx'))
+          .map((f) => path.join(rootDir, 'src/components/session', f)),
+      ];
+      const sessionSrc = sessionFiles.map((p) => fs.readFileSync(p, 'utf8')).join('\n');
       expect(sessionSrc).toContain('transition-colors duration-500 motion-reduce:transition-none');
-      expect(sessionSrc).toContain('flashingSets.has(si) ? "bg-emerald-500/10" : "bg-transparent"');
+      expect(sessionSrc).toContain('isFlashing ? "bg-emerald-500/10" : "bg-transparent"');
     });
 
     it('verifies DESIGN_SYSTEM.md exists in root and is wired into AGENTS.md reading order and prohibited actions', () => {
@@ -859,7 +865,13 @@ describe('Design System Consolidation & Token Contracts', () => {
       const calendarSrc = fs.readFileSync(path.join(rootDir, 'src/components/Calendar.tsx'), 'utf8');
       expect(calendarSrc).toContain('CONTROL_HEIGHT.touchTarget');
 
-      const workoutEditorSrc = fs.readFileSync(path.join(rootDir, 'src/components/manage/WorkoutEditor.tsx'), 'utf8');
+      const workoutEditorSrc = [
+        'src/components/manage/WorkoutEditor.tsx',
+        'src/components/manage/RoutineAssignmentCard.tsx',
+        'src/components/manage/RoutineMetaCard.tsx',
+        'src/components/manage/RestDayProtocolCard.tsx',
+        'src/components/manage/AddExercisePanel.tsx',
+      ].map((p) => fs.readFileSync(path.join(rootDir, p), 'utf8')).join('\n');
       expect(workoutEditorSrc).toContain('size="icon"');
       expect(workoutEditorSrc).toMatch(/aria-label=\{isExpanded \? ['"]Collapse exercise details['"] : ['"]Expand exercise details['"]\}/);
     });
@@ -980,7 +992,13 @@ describe('Design System Consolidation & Token Contracts', () => {
     });
 
     it('verifies WorkoutEditor.tsx and ManageView.tsx respect reduced motion and accessibility contracts', () => {
-      const workoutEditorSrc = fs.readFileSync(path.join(rootDir, 'src/components/manage/WorkoutEditor.tsx'), 'utf8');
+      const workoutEditorSrc = [
+        'src/components/manage/WorkoutEditor.tsx',
+        'src/components/manage/RoutineAssignmentCard.tsx',
+        'src/components/manage/RoutineMetaCard.tsx',
+        'src/components/manage/RestDayProtocolCard.tsx',
+        'src/components/manage/AddExercisePanel.tsx',
+      ].map((p) => fs.readFileSync(path.join(rootDir, p), 'utf8')).join('\n');
       expect(workoutEditorSrc).toContain('aria-label="Edit routine title"');
       expect(workoutEditorSrc).toContain('aria-label="Delete rest note"');
       expect(workoutEditorSrc).toContain('MOTION_CONFIG.collapse.initial');
@@ -2149,7 +2167,12 @@ describe('Design System Consolidation & Token Contracts', () => {
       expect(repsInput.className).not.toContain('text-amber-400');
 
       // 2. Supplementary source-level contract checks for SessionView and HistoryView
-      const sessionSrc = fs.readFileSync(path.join(rootDir, 'src/components/SessionView.tsx'), 'utf8');
+      const sessionSrc = [
+        path.join(rootDir, 'src/components/SessionView.tsx'),
+        ...fs.readdirSync(path.join(rootDir, 'src/components/session'))
+          .filter((f) => f.endsWith('.tsx'))
+          .map((f) => path.join(rootDir, 'src/components/session', f)),
+      ].map((p) => fs.readFileSync(p, 'utf8')).join('\n');
       expect(sessionSrc).toContain('<Input');
       expect(sessionSrc).not.toContain('placeholder:text-zinc-850');
       expect(sessionSrc).not.toContain('<input\n                          type="number"');
@@ -3100,7 +3123,12 @@ describe('Design System Consolidation & Token Contracts', () => {
       const dashboardSrc = fs.readFileSync(path.join(rootDir, 'src/components/Dashboard.tsx'), 'utf8');
       const historySrc = fs.readFileSync(path.join(rootDir, 'src/components/HistoryView.tsx'), 'utf8');
       const analyticsSrc = fs.readFileSync(path.join(rootDir, 'src/components/AnalyticsView.tsx'), 'utf8');
-      const sessionSrc = fs.readFileSync(path.join(rootDir, 'src/components/SessionView.tsx'), 'utf8');
+      const sessionSrc = [
+        path.join(rootDir, 'src/components/SessionView.tsx'),
+        ...fs.readdirSync(path.join(rootDir, 'src/components/session'))
+          .filter((f) => f.endsWith('.tsx'))
+          .map((f) => path.join(rootDir, 'src/components/session', f)),
+      ].map((p) => fs.readFileSync(p, 'utf8')).join('\n');
 
       const dashboardAnimatedMatches = dashboardSrc.match(/<StatCard[\s\S]*?\/>/g) || [];
       const animatedLabels = dashboardAnimatedMatches
@@ -3135,8 +3163,19 @@ describe('Design System Consolidation & Token Contracts', () => {
 
     it('verifies Layout mobile bottom nav & header sync button and SessionView controls include 48dp touch hit areas', () => {
       const layoutSrc = fs.readFileSync(path.join(rootDir, 'src/components/Layout.tsx'), 'utf8');
-      const sessionSrc = fs.readFileSync(path.join(rootDir, 'src/components/SessionView.tsx'), 'utf8');
-      const workoutEditorSrc = fs.readFileSync(path.join(rootDir, 'src/components/manage/WorkoutEditor.tsx'), 'utf8');
+      const sessionSrc = [
+        path.join(rootDir, 'src/components/SessionView.tsx'),
+        ...fs.readdirSync(path.join(rootDir, 'src/components/session'))
+          .filter((f) => f.endsWith('.tsx'))
+          .map((f) => path.join(rootDir, 'src/components/session', f)),
+      ].map((p) => fs.readFileSync(p, 'utf8')).join('\n');
+      const workoutEditorSrc = [
+        'src/components/manage/WorkoutEditor.tsx',
+        'src/components/manage/RoutineAssignmentCard.tsx',
+        'src/components/manage/RoutineMetaCard.tsx',
+        'src/components/manage/RestDayProtocolCard.tsx',
+        'src/components/manage/AddExercisePanel.tsx',
+      ].map((p) => fs.readFileSync(path.join(rootDir, p), 'utf8')).join('\n');
 
       expect(layoutSrc).toContain('"flex items-center justify-center relative select-none rounded-full h-12"');
       expect(layoutSrc).toContain('h-12 w-12');
@@ -3548,7 +3587,12 @@ describe('Design System Consolidation & Token Contracts', () => {
       const muscleSummarySrc = fs.readFileSync(path.join(rootDir, 'src/components/analytics/MuscleStimulusSummary.tsx'), 'utf8');
       expect(muscleSummarySrc).not.toContain('<Card');
 
-      const sessionSrc = fs.readFileSync(path.join(rootDir, 'src/components/SessionView.tsx'), 'utf8');
+      const sessionSrc = [
+        path.join(rootDir, 'src/components/SessionView.tsx'),
+        ...fs.readdirSync(path.join(rootDir, 'src/components/session'))
+          .filter((f) => f.endsWith('.tsx'))
+          .map((f) => path.join(rootDir, 'src/components/session', f)),
+      ].map((p) => fs.readFileSync(p, 'utf8')).join('\n');
       expect(sessionSrc).not.toContain('padding="md"');
 
       const historySrc = fs.readFileSync(path.join(rootDir, 'src/components/HistoryView.tsx'), 'utf8');

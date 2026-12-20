@@ -12,7 +12,7 @@ import {
   selectExerciseProgressionComparisons,
   selectUnifiedPerformanceInsights,
 } from '../utils/trainingIntelligence';
-import { computeSessionVolumeByLoadMode, calculateSessionPRs } from '../components/SessionView';
+import { computeSessionVolumeByLoadMode, calculateSessionPRs } from '../utils/sessionSelectors';
 import {
   applyBuiltInExerciseDefaults,
   backfillBuiltInExerciseDefinitions,

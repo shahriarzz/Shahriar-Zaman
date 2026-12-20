@@ -434,9 +434,9 @@ export const Layout: React.FC<LayoutProps> = ({ activeTab, onTabChange, onPrewar
 
       {/* Mobile Bottom Bar */}
       <div className={cn("md:hidden fixed bottom-0 left-0 right-0 z-50 border-t pb-safe h-[calc(4rem+env(safe-area-inset-bottom,0px))] px-3", BORDER.standard, SURFACE.canvasHeader)}>
-        <div className="w-full max-w-md mx-auto grid grid-cols-4 items-center h-full">
+        <div className="w-full max-w-md mx-auto flex items-center justify-between min-[360px]:grid min-[360px]:grid-cols-4 h-full">
           {navConfig.map(item => (
-            <div key={item.id} className="w-full h-full flex items-center justify-center">
+            <div key={item.id} className="min-[360px]:w-full h-full flex items-center justify-center">
               <NavigationItem
                 id={item.id}
                 label={item.label}

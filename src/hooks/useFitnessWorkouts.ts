@@ -167,7 +167,18 @@ export function useFitnessWorkouts({
         try {
           await saveProgram(user.uid, program);
           if (nextState) {
-            await saveAppState(user.uid, { activeProgramId: nextState.activeProgramId, updatedAt: now }, true);
+            await saveAppState(
+              user.uid,
+              {
+                activeProgramId: nextState.activeProgramId,
+                ...(nextState.cycleStart ? { cycleStart: nextState.cycleStart } : {}),
+                ...(nextState.cycleStartUpdatedAt !== undefined
+                  ? { cycleStartUpdatedAt: nextState.cycleStartUpdatedAt }
+                  : {}),
+                updatedAt: now,
+              },
+              true
+            );
           }
         } catch (err) {
           console.error('Failed to sync new program to cloud', err);

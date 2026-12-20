@@ -9,12 +9,11 @@ import {
   formatDateStr,
   isCompletedSession,
   getCompletedSets,
-  calculateSetsVolume,
   BODY_WEIGHT_LIMITS,
 } from '../utils/fitnessCalculations';
 import { Routine, TrainingProgram, UnitSystem } from '../types/fitness';
 import { getRelativeTimeString } from '../utils/dashboardSelectors';
-import { SparklineData } from '../utils/fitnessDerivedSelectors';
+import { SparklineData, selectSessionExternalVolume } from '../utils/fitnessDerivedSelectors';
 import { NextScheduledSession, ScheduledDayState } from '../utils/programSchedule';
 import {
   convertWeightForDisplay,
@@ -202,7 +201,7 @@ export function useDashboardData(): DashboardData {
       return { isCompleted: false, summary: null };
     }
     const completedSets = getCompletedSets(completedLog);
-    const totalVolume = calculateSetsVolume(completedSets);
+    const totalVolume = selectSessionExternalVolume(completedLog, index.exerciseMetaById);
     return {
       isCompleted: true,
       summary: {
@@ -213,7 +212,7 @@ export function useDashboardData(): DashboardData {
         totalVolume
       }
     };
-  }, [todayRoutine, todayDayState?.isScheduledRest, index.logsByDate, todayStr]);
+  }, [todayRoutine, todayDayState?.isScheduledRest, index.logsByDate, index.exerciseMetaById, todayStr]);
 
   // Last completed instance of the same scheduled routine
   const previousProtocolSummary = React.useMemo<PreviousProtocolSummary | null>(() => {
@@ -241,10 +240,10 @@ export function useDashboardData(): DashboardData {
       logId: latestLog.id,
       date: latestLog.date,
       setsCount: completedSets.length,
-      totalVolume: calculateSetsVolume(completedSets),
+      totalVolume: selectSessionExternalVolume(latestLog, index.exerciseMetaById),
       durationMinutes: latestLog.durationMinutes || 0
     };
-  }, [todayRoutine, index.logsByRoutine, todayStr]);
+  }, [todayRoutine, index.logsByRoutine, index.exerciseMetaById, todayStr]);
 
   // Next upcoming scheduled session starting tomorrow when active program exists
   const nextUpcomingSession = React.useMemo<NextScheduledSession | null>(() => {

@@ -54,7 +54,7 @@ export const RestorePointsSection: React.FC<RestorePointsSectionProps> = ({
 
       <div
         className={cn(
-          'max-h-56 overflow-y-auto custom-scrollbar border overflow-hidden',
+          'max-h-56 overflow-y-auto overflow-x-hidden custom-scrollbar border',
           SURFACE.recessed,
           BORDER.subtle,
           RADIUS.button

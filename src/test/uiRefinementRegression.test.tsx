@@ -20,7 +20,8 @@ import { MuscleBalanceRecovery } from '../components/MuscleBalanceRecovery';
 import { Layout } from '../components/Layout';
 import { ExerciseEditor } from '../components/manage/ExerciseEditor';
 import { PrivacyPolicyModal } from '../components/manage/PrivacyPolicyModal';
-import { SessionView, areAllProgrammedSetsDone, getSessionSetCounts } from '../components/SessionView';
+import { SessionView } from '../components/SessionView';
+import { areAllProgrammedSetsDone, getSessionSetCounts } from '../utils/sessionSelectors';
 import { ActiveSessionProvider } from '../context/ActiveSessionContext';
 import { ConfirmProvider } from '../context/ConfirmContext';
 import { FitnessContext } from '../context/FitnessContext';
@@ -576,6 +577,24 @@ describe('Targeted UI Refinement Regression Suite', () => {
         );
       });
       expect(container.textContent).toContain('No muscle targeting data');
+
+      // All-zero muscle chart state (real selector output when window has zero volume)
+      vi.spyOn(useAnalyticsDataModule, 'useAnalyticsData').mockReturnValue(
+        createAnalyticsFixture({
+          muscleChartData: [
+            { category: 'Chest', value: 0, formattedVal: '0 kg' },
+            { category: 'Legs', value: 0, formattedVal: '0 kg' },
+          ],
+        })
+      );
+      act(() => {
+        root.render(
+          <FitnessContext.Provider value={mockFitness}>
+            <AnalyticsView />
+          </FitnessContext.Provider>
+        );
+      });
+      expect(container.textContent).toContain('No muscle targeting data');
     });
 
     it('renders Session type distribution pie with WORKOUT_COLORS mapping, accessible label, and empty state', () => {
@@ -960,7 +979,13 @@ describe('Targeted UI Refinement Regression Suite', () => {
 
   describe('5. SessionView Feedback & Public Assets Cleanliness', () => {
     it('keeps SessionView completed-set emerald fill/border and amber warning inputs without decorative glow shadows', () => {
-      const sessionSrc = fs.readFileSync(path.join(rootDir, 'src/components/SessionView.tsx'), 'utf8');
+      const sessionFiles = [
+        path.join(rootDir, 'src/components/SessionView.tsx'),
+        ...fs.readdirSync(path.join(rootDir, 'src/components/session'))
+          .filter((f) => f.endsWith('.tsx'))
+          .map((f) => path.join(rootDir, 'src/components/session', f)),
+      ];
+      const sessionSrc = sessionFiles.map((p) => fs.readFileSync(p, 'utf8')).join('\n');
       expect(sessionSrc).not.toContain('SHADOW.emeraldGlow');
       expect(sessionSrc).not.toContain('SHADOW.amberWarning');
       expect(sessionSrc).toContain('bg-emerald-500 border-emerald-400 text-black');

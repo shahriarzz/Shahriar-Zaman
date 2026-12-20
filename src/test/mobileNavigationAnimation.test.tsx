@@ -56,16 +56,19 @@ describe('GAINLOG Mobile Navigation Animation & Accessibility Suite', () => {
   }
 
   describe('1. Mobile bottom navigation layout and slot structure', () => {
-    it('renders equal-width 4-column grid for mobile navigation items', () => {
+    it('renders 4-slot mobile navigation layout with equal-width 4-column grid at 360px+ and overlap-safe flex below 360px', () => {
       renderLayout('dashboard');
 
       const mobileBar = container.querySelector('.md\\:hidden.fixed.bottom-0');
       expect(mobileBar).toBeTruthy();
 
-      const grid = mobileBar?.querySelector('.grid.grid-cols-4');
-      expect(grid).toBeTruthy();
+      const navContainer = mobileBar?.querySelector('.max-w-md');
+      expect(navContainer).toBeTruthy();
+      expect(navContainer?.className).toContain('flex');
+      expect(navContainer?.className).toContain('min-[360px]:grid');
+      expect(navContainer?.className).toContain('min-[360px]:grid-cols-4');
 
-      const slots = grid?.querySelectorAll(':scope > div');
+      const slots = navContainer?.querySelectorAll(':scope > div');
       expect(slots?.length).toBe(4);
     });
 

@@ -5,7 +5,8 @@ import {
   selectTimeRangeAnalytics,
   selectWeightSummary,
   selectNextCycleDay,
-  selectCycleDayForDate
+  selectCycleDayForDate,
+  selectSessionExternalVolume
 } from '../utils/fitnessDerivedSelectors';
 import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
 import { calculatePREvents } from '../utils/trainingIntelligence';
@@ -340,6 +341,71 @@ describe('P0 & P1 Pipeline Consistency Regressions', () => {
       expect(index.eligibleSetRowsByDate['2026-10-10']).toBeUndefined(); // future excluded
       expect(index.setsByMuscleCategoryByDate['2026-09-28']?.Chest).toBe(1);
       expect(index.setsByMuscleCategoryByDate['2026-09-28']?.Legs).toBe(0);
+    });
+
+    it('selectSessionExternalVolume excludes warmups and non-external load modes identically to FitnessIndex', () => {
+      const mixedDefs: ExerciseDefinition[] = [
+        ...mockDefs,
+        makeTestExercise({
+          id: 'dip',
+          name: 'Weighted Dip',
+          target: 'Chest',
+          primaryMuscles: ['chest'],
+          equipment: ['bodyweight'],
+          loadMode: 'added_load',
+          updatedAt: 1000,
+        }),
+      ];
+      const mixedDefsMap = createExerciseDefinitionMap(mixedDefs);
+      const log: SessionLog = makeTestSessionLog({
+        id: 'log-mixed-modes',
+        routineId: 'w1',
+        date: '2026-09-29',
+        complete: true,
+        durationMinutes: 45,
+        exerciseSnapshots: {
+          a_bench: {
+            routineExerciseId: 'a_bench',
+            exerciseDefinitionId: 'bench',
+            name: 'Barbell Bench Press',
+            target: 'Chest',
+            primaryMuscles: ['chest'],
+            secondaryMuscles: [],
+            equipment: ['barbell'],
+            loadMode: 'external',
+            trackingMode: 'weight_reps',
+          },
+          a_dip: {
+            routineExerciseId: 'a_dip',
+            exerciseDefinitionId: 'dip',
+            name: 'Weighted Dip',
+            target: 'Chest',
+            primaryMuscles: ['chest'],
+            secondaryMuscles: [],
+            equipment: ['bodyweight'],
+            loadMode: 'added_load',
+            trackingMode: 'weight_reps',
+          },
+        },
+        sets: {
+          a_bench: [
+            { id: 'w1', weight: '60', reps: '10', done: true, setType: 'warmup' },
+            { id: 's1', weight: '100', reps: '8', done: true, setType: 'working' },
+            { id: 's2', weight: '100', reps: '8', done: false, setType: 'working' },
+          ],
+          a_dip: [
+            { id: 'd1', weight: '25', reps: '10', done: true, setType: 'working' },
+          ],
+        },
+      });
+
+      const index = buildFitnessIndex([log], mixedDefsMap, new Date('2026-10-01T12:00:00Z'));
+      const singleSessionVol = selectSessionExternalVolume(log, index.exerciseMetaById);
+
+      // Only the 100kg x 8 working external set counts (800kg); warmup (600kg), undone (800kg), and added_load (250kg) excluded
+      expect(singleSessionVol).toBe(800);
+      expect(index.lifetimeStats.totalVolume).toBe(800);
+      expect(index.volumeByDate['2026-09-29']).toBe(800);
     });
   });
 });

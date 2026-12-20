@@ -9,6 +9,7 @@ import { WorkoutEditor } from '../components/manage/WorkoutEditor';
 import { RoutineList } from '../components/manage/RoutineList';
 import { PreferencesSection } from '../components/manage/PreferencesSection';
 import { BackupImportSection } from '../components/manage/BackupImportSection';
+import { ExerciseLibrary } from '../components/manage/ExerciseLibrary';
 import { FitnessContext } from '../context/FitnessContext';
 import { FitnessDerivedContext } from '../context/FitnessDerivedContext';
 import { ActiveSessionProvider } from '../context/ActiveSessionContext';
@@ -896,5 +897,185 @@ describe('Manage Refactor Stabilization & Hardening Regressions', () => {
     });
 
     expect(container.textContent).toContain('Legacy Backup Weight Units (v1/v2 only)');
+  });
+
+  it('7. syncs cycleStart and cycleStartUpdatedAt to Firestore when createProgram activates a rotation schedule', async () => {
+    const saveAppStateSpy = vi.mocked(firestoreSvc.saveAppState);
+    saveAppStateSpy.mockClear();
+
+    const programsRef = { current: [] as TrainingProgram[] };
+    const routinesRef = { current: [] as Routine[] };
+    const exerciseDefsRef = { current: [] as ExerciseDefinition[] };
+    const logsRef = { current: {} as Record<string, SessionLog> };
+    const appStateRef = { current: makeTestAppState({ activeProgramId: null, cycleStart: '2026-01-01' }) };
+
+    const commitFitnessSnapshot = vi.fn((partial: any) => {
+      if (partial.programs) programsRef.current = partial.programs;
+      if (partial.appState) appStateRef.current = partial.appState;
+      return {
+        success: true,
+        snapshot: {
+          programs: programsRef.current,
+          routines: routinesRef.current,
+          exerciseDefinitions: exerciseDefsRef.current,
+          logs: logsRef.current,
+          appState: appStateRef.current,
+        },
+      };
+    });
+
+    let capturedCreateProgram: ReturnType<typeof useFitnessWorkouts>['createProgram'] | null = null;
+    const Harness: React.FC = () => {
+      const api = useFitnessWorkouts({
+        user: { uid: 'u-rot-sync' } as any,
+        programsRef,
+        routinesRef,
+        exerciseDefsRef,
+        logsRef,
+        appStateRef,
+        commitFitnessSnapshot,
+        pushAutoBackup: vi.fn().mockResolvedValue({ success: true }),
+        setSyncStatus: vi.fn(),
+        setSyncError: vi.fn(),
+      });
+      capturedCreateProgram = api.createProgram;
+      return null;
+    };
+
+    await act(async () => {
+      root.render(<Harness />);
+    });
+
+    await act(async () => {
+      await capturedCreateProgram!({
+        name: '8-Day Rotation',
+        activate: true,
+        schedule: {
+          mode: 'rotation',
+          anchorDate: '2026-10-15',
+          cycleLength: 2,
+          slots: [
+            { position: 1, kind: 'rest' },
+            { position: 2, kind: 'rest' },
+          ],
+          progressionMode: 'carry_forward',
+        },
+      });
+    });
+
+    expect(saveAppStateSpy).toHaveBeenCalledTimes(1);
+    const [uid, payload, merge] = saveAppStateSpy.mock.calls[0];
+    expect(uid).toBe('u-rot-sync');
+    expect(merge).toBe(true);
+    expect(payload.cycleStart).toBe('2026-10-15');
+    expect(typeof payload.cycleStartUpdatedAt).toBe('number');
+    expect(payload.activeProgramId).toBe(appStateRef.current.activeProgramId);
+  });
+
+  it('8. prompts before discarding unsaved edits in WorkoutEditor when clicking Back', async () => {
+    const def = makeTestExercise({ id: 'ex-guard', name: 'Bench Guard' });
+    const routine = makeTestRoutine({
+      id: 'rt-guard',
+      name: 'Push Guard',
+      type: 'push',
+      exerciseAssignments: [
+        makeTestRoutineExercise({ id: 're-guard', exerciseDefinitionId: def.id, prescribedSets: 3, prescribedReps: '8-10' }),
+      ],
+    });
+    const onBack = vi.fn();
+    const mockCtx = createMockFitnessContext({ exerciseDefinitions: [def], routines: [routine] });
+
+    await act(async () => {
+      root.render(
+        <FitnessContext.Provider value={mockCtx}>
+          <ConfirmProvider>
+            <WorkoutEditor
+              routine={routine}
+              onSaveRoutine={vi.fn()}
+              onOpenExerciseEditor={vi.fn()}
+              onBack={onBack}
+            />
+          </ConfirmProvider>
+        </FitnessContext.Provider>
+      );
+    });
+
+    // Trigger a dirty edit via the metadata editor
+    const editDetailsBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Edit Details') || b.getAttribute('aria-label')?.toLowerCase().includes('edit')
+    );
+    expect(editDetailsBtn).toBeTruthy();
+    await act(async () => {
+      editDetailsBtn!.click();
+    });
+
+    const nameInput = container.querySelector('input[value="Push Guard"]') as HTMLInputElement;
+    expect(nameInput).toBeTruthy();
+    await act(async () => {
+      setInputValue(nameInput, 'Push Guard Modified');
+    });
+
+    const backBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Back');
+    expect(backBtn).toBeTruthy();
+    await act(async () => {
+      backBtn!.click();
+    });
+
+    expect(onBack).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('Discard Unsaved Changes');
+
+    const abortBtn = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'ABORT');
+    expect(abortBtn).toBeTruthy();
+    await act(async () => {
+      abortBtn!.click();
+    });
+    expect(onBack).not.toHaveBeenCalled();
+
+    // Clicking Back again and confirming EXECUTE proceeds to onBack
+    await act(async () => {
+      backBtn!.click();
+    });
+    const executeBtn = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'EXECUTE');
+    expect(executeBtn).toBeTruthy();
+    await act(async () => {
+      executeBtn!.click();
+    });
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('9. displays active and archived routine usage counts accurately in ExerciseLibrary', async () => {
+    const def = makeTestExercise({ id: 'ex-usage', name: 'Incline Press Usage' });
+    const activeRoutine = makeTestRoutine({
+      id: 'rt-active',
+      name: 'Active Push',
+      status: 'active',
+      exerciseAssignments: [makeTestRoutineExercise({ id: 're-a', exerciseDefinitionId: def.id })],
+    });
+    const archivedRoutine = makeTestRoutine({
+      id: 'rt-arch',
+      name: 'Archived Push',
+      status: 'archived',
+      exerciseAssignments: [makeTestRoutineExercise({ id: 're-b', exerciseDefinitionId: def.id })],
+    });
+    const mockCtx = createMockFitnessContext({
+      exerciseDefinitions: [def],
+      routines: [activeRoutine, archivedRoutine],
+    });
+
+    await act(async () => {
+      root.render(
+        <FitnessContext.Provider value={mockCtx}>
+          <ConfirmProvider>
+            <ExerciseLibrary
+              routines={[activeRoutine, archivedRoutine]}
+              onOpenExerciseEditor={vi.fn()}
+              onCreateNewExercise={vi.fn()}
+            />
+          </ConfirmProvider>
+        </FitnessContext.Provider>
+      );
+    });
+
+    expect(container.textContent).toContain('Used in 1 routine (+1 archived)');
   });
 });

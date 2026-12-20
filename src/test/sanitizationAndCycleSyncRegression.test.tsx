@@ -12,7 +12,7 @@ import {
   validateAndSanitizeFitnessData
 } from '../utils/fitnessMigration';
 import { mergeAppState } from '../utils/fitnessSyncHelpers';
-import { areAllProgrammedSetsDone, getSessionSetCounts } from '../components/SessionView';
+import { areAllProgrammedSetsDone, getSessionSetCounts } from '../utils/sessionSelectors';
 import { normalizeActiveSession } from '../hooks/useActiveSession';
 import { createRoot, Root } from 'react-dom/client';
 import { act } from 'react';

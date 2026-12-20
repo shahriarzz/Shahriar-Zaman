@@ -25,6 +25,7 @@ import {
 } from '../utils/muscleIntelligence';
 import { MUSCLE_CATEGORIES } from '../utils/exerciseResolver';
 import { resolveLocalCalendarDate } from '../utils/fitnessCalculations';
+import { convertWeightForDisplay, formatCompactTonnage } from '../utils/unitConversion';
 import { WORKOUT_COLORS } from '../utils/fitnessHelpers';
 import { SEMANTIC_COLORS } from '../styles/tokens';
 import { useCalendarGrid } from './useCalendarGrid';
@@ -174,8 +175,6 @@ export function useAnalyticsData({
 
   // 3. Muscle chart data formatted for Recharts
   const muscleChartData = useMemo(() => {
-    const weightFactor = unitSystem === 'imperial' ? 2.20462262185 : 1;
-    const unitLabel = unitSystem === 'imperial' ? 'lbs' : 'kg';
     return MUSCLE_CATEGORIES.map(cat => {
       let val = 0;
       if (muscleMetric === 'volume') {
@@ -185,11 +184,13 @@ export function useAnalyticsData({
       } else {
         val = aggregated.rangeMuscleFrequency[cat]?.size || (typeof aggregated.rangeMuscleFrequency[cat] === 'number' ? aggregated.rangeMuscleFrequency[cat] as number : 0);
       }
-      const displayVal = muscleMetric === 'volume' ? val * weightFactor : val;
+      const displayVal = muscleMetric === 'volume' ? convertWeightForDisplay(val, unitSystem) : val;
       return {
         category: cat,
         value: displayVal,
-        formattedVal: muscleMetric === 'volume' ? `${(displayVal / 1000).toFixed(1)}k ${unitLabel}` : `${displayVal}`
+        formattedVal: muscleMetric === 'volume'
+          ? formatCompactTonnage(val, unitSystem, true)
+          : `${displayVal}`
       };
     });
   }, [muscleMetric, unitSystem, aggregated.rangeMuscleVolume, aggregated.rangeMuscleSets, aggregated.rangeMuscleFrequency]);

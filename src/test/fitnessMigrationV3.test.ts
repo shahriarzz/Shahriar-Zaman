@@ -341,4 +341,166 @@ describe('Schema v3 Migration & Import Validation (WP1 / Phase 11 §36)', () => 
     expect(importedSetWeight).toBeCloseTo(102.0583, 2);
     expect(legacyImperialImport.data!.appState.weightLog!['2026-04-01']).toBeCloseTo(81.65, 1);
   });
+
+  it('migrates schema v1 legacy payloads (missing version, bodyWeightLogs, inline workout exercises) cleanly to v3', () => {
+    const v1Import = validateAndSanitizeFitnessData(
+      {
+        workouts: [
+          {
+            id: 'v1_push',
+            name: 'V1 Push',
+            type: 'push',
+            cycleDay: 1,
+            isCore: true,
+            exercises: [
+              { id: 'v1_ex', name: 'Incline Smith Press', target: 'Upper Chest', equipment: 'Smith Machine', sets: 4, reps: '8-10', rest: '2m' },
+            ],
+          },
+        ],
+        logs: {
+          'v1_log_1': {
+            workoutId: 'v1_push',
+            date: '2026-03-10',
+            completed: true,
+            duration: 42,
+            sets: {
+              v1_ex: [
+                { weight: 320, reps: 8, done: true },
+                { weight: -50, reps: 10.5, durationSeconds: -10, distanceMeters: -5, done: true },
+              ],
+            },
+          },
+        },
+        appState: {
+          cycleStart: '2026-03-01',
+          bodyWeightLogs: [{ date: '2026-03-10', weightKg: 310, timestamp: 1710000000000 }],
+        },
+      },
+      { importUnitSystem: 'imperial' }
+    );
+
+    expect(v1Import.success).toBe(true);
+    expect(v1Import.summary?.sourceSchemaVersion).toBe(1);
+    const data = v1Import.data!;
+    expect(data.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+    expect(data.programs).toHaveLength(1);
+    expect(data.routines[0].exerciseAssignments[0].restSeconds).toBe(120);
+    // 310 lbs (~140.62 kg) must convert BEFORE kg [20..300] bounds validation so heavyweight lifters aren't dropped
+    const bwEntry = data.appState.weightLog!['2026-03-10'] as { weight: number; updatedAt: number };
+    expect(bwEntry.weight).toBeCloseTo(140.61, 1);
+
+    const convertedSets = data.logs['v1_log_1'].sets['v1_push__ex_0'];
+    expect(Number(convertedSets[0].weight)).toBeCloseTo(145.1496, 2);
+    // Negative weight / fractional reps / negative duration & distance are safely rejected
+    expect(convertedSets[1].weight).toBe('');
+    expect(convertedSets[1].reps).toBe('');
+    expect(convertedSets[1].durationSeconds).toBeUndefined();
+    expect(convertedSets[1].distanceMeters).toBeUndefined();
+  });
+
+  it('recovers valid gl_snapshot_staging and quarantines corrupt gl_database_snapshot on startup', () => {
+    const validStaged = {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      timestamp: 2000,
+      data: {
+        exerciseDefinitions: [INITIAL_EXERCISE_DEFINITIONS[0]],
+        programs: [
+          {
+            id: 'prog_recovered',
+            name: 'Recovered Program',
+            routineIds: ['r_rec'],
+            status: 'active',
+            schedule: {
+              mode: 'rotation',
+              anchorDate: '2026-05-01',
+              cycleLength: 1,
+              slots: [{ position: 1, kind: 'routine', routineId: 'r_rec' }],
+              progressionMode: 'carry_forward',
+            },
+          },
+        ],
+        routines: [
+          {
+            id: 'r_rec',
+            name: 'Recovered Routine',
+            type: 'push',
+            status: 'active',
+            exerciseAssignments: [
+              { id: 'r_rec__ex_0', exerciseDefinitionId: 'e1', order: 0, prescribedSets: 3, prescribedReps: '8' },
+            ],
+          },
+        ],
+        logs: {},
+        appState: { activeProgramId: 'prog_recovered', cycleStart: '2026-05-01' },
+      },
+    };
+
+    const corruptPrimary = '{corrupt_json_snapshot';
+    localStorage.setItem('gl_database_snapshot', corruptPrimary);
+    localStorage.setItem('gl_snapshot_staging', JSON.stringify(validStaged));
+
+    const loaded = loadInitialFitnessData();
+    expect(loaded.programs[0].id).toBe('prog_recovered');
+    expect(localStorage.getItem('gl_corrupt_snapshot_backup')).toBe(corruptPrimary);
+    expect(localStorage.getItem('gl_snapshot_staging')).toBeNull();
+    expect(validateSnapshotStructure(JSON.parse(localStorage.getItem('gl_database_snapshot')!))?.programs?.[0].id).toBe(
+      'prog_recovered'
+    );
+  });
+
+  it('rejects fractional schemaVersion and out-of-bounds schedule slots/weekdays on import & snapshot validation', () => {
+    expect(validateAndSanitizeFitnessData({ schemaVersion: 2.5, workouts: [] }).success).toBe(false);
+    expect(validateAndSanitizeFitnessData({ schemaVersion: -1, workouts: [] }).success).toBe(false);
+    expect(
+      validateSnapshotStructure({
+        schemaVersion: 2.5,
+        data: { exerciseDefinitions: [], workouts: [], logs: {}, appState: {} },
+      })
+    ).toBeNull();
+
+    const badSlotImport = validateAndSanitizeFitnessData({
+      schemaVersion: 3,
+      exerciseDefinitions: [{ id: 'e1', name: 'Bench' }],
+      programs: [
+        {
+          id: 'p1',
+          name: 'Bad Slot Prog',
+          routineIds: ['r1'],
+          schedule: {
+            mode: 'rotation',
+            anchorDate: '2026-05-01',
+            cycleLength: 2,
+            slots: [{ position: 99, kind: 'routine', routineId: 'r1' }],
+          },
+        },
+      ],
+      routines: [{ id: 'r1', name: 'R1', exerciseAssignments: [] }],
+      logs: {},
+      appState: { activeProgramId: 'p1' },
+    });
+    expect(badSlotImport.success).toBe(false);
+    expect(badSlotImport.message).toContain('invalid schedule position');
+
+    const badWeekdayImport = validateAndSanitizeFitnessData({
+      schemaVersion: 3,
+      exerciseDefinitions: [{ id: 'e1', name: 'Bench' }],
+      programs: [
+        {
+          id: 'p1',
+          name: 'Bad Weekly Prog',
+          routineIds: ['r1'],
+          schedule: {
+            mode: 'weekly',
+            days: [{ weekday: 7, kind: 'routine', routineId: 'r1' }],
+          },
+        },
+      ],
+      routines: [{ id: 'r1', name: 'R1', exerciseAssignments: [] }],
+      logs: {},
+      appState: { activeProgramId: 'p1' },
+    });
+    expect(badWeekdayImport.success).toBe(false);
+    expect(badWeekdayImport.message).toContain('invalid weekday index');
+  });
 });
+

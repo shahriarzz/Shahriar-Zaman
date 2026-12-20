@@ -24,7 +24,6 @@ import {
 } from '../types/initialData';
 import { dk, generateId } from './fitnessHelpers';
 import {
-  BODY_WEIGHT_LIMITS,
   isValidCalendarDate,
   parseStrictBoolean,
   parseStrictWeight,
@@ -532,23 +531,33 @@ export function migrateV2ToV3(input: MigrateV2ToV3Input): MigrateV2ToV3Result {
   // 3. AppState base (anchorDate & preferences)
   const rawState = input.appState && typeof input.appState === 'object' ? input.appState : {};
   const fallbackAnchor = isValidCalendarDate(rawState.cycleStart) ? rawState.cycleStart.trim() : dk();
-  const baseAppState = sanitizeAppState({
-    ...rawState,
-    cycleStart: fallbackAnchor,
-  });
 
-  if (input.importUnitSystem === 'imperial' && baseAppState.weightLog) {
-    const convertedWeights: Record<string, number | { weight: number; updatedAt?: number }> = {};
-    Object.entries(baseAppState.weightLog).forEach(([date, entry]) => {
-      const val = typeof entry === 'number' ? entry : entry.weight;
-      const kg = Math.round(convertWeightInputToKg(val, 'imperial') * 100) / 100;
-      if (kg >= BODY_WEIGHT_LIMITS.min && kg <= BODY_WEIGHT_LIMITS.max) {
-        convertedWeights[date] =
-          typeof entry === 'number' ? kg : { ...entry, weight: kg };
+  let preparedRawWeightLog = rawState.weightLog;
+  if (
+    input.importUnitSystem === 'imperial' &&
+    rawState.weightLog &&
+    typeof rawState.weightLog === 'object' &&
+    !Array.isArray(rawState.weightLog)
+  ) {
+    const preConverted: Record<string, any> = {};
+    Object.entries(rawState.weightLog).forEach(([date, entry]: [string, any]) => {
+      if (typeof entry === 'number' && Number.isFinite(entry)) {
+        preConverted[date] = Math.round(convertWeightInputToKg(entry, 'imperial') * 100) / 100;
+      } else if (entry && typeof entry === 'object' && typeof entry.weight === 'number' && Number.isFinite(entry.weight)) {
+        preConverted[date] = {
+          ...entry,
+          weight: Math.round(convertWeightInputToKg(entry.weight, 'imperial') * 100) / 100,
+        };
       }
     });
-    baseAppState.weightLog = convertedWeights;
+    preparedRawWeightLog = preConverted;
   }
+
+  const baseAppState = sanitizeAppState({
+    ...rawState,
+    ...(preparedRawWeightLog !== undefined ? { weightLog: preparedRawWeightLog } : {}),
+    cycleStart: fallbackAnchor,
+  });
 
   // 4. Programs
   let programs: TrainingProgram[] = [];
@@ -1016,7 +1025,7 @@ export function validateAndSanitizeFitnessData(
   }
 
   const rawVersion = parsed.schemaVersion ?? parsed.version;
-  if (rawVersion !== undefined && (typeof rawVersion !== 'number' || !Number.isFinite(rawVersion) || rawVersion <= 0)) {
+  if (rawVersion !== undefined && (typeof rawVersion !== 'number' || !Number.isInteger(rawVersion) || rawVersion <= 0)) {
     return { success: false, message: 'Invalid backup schema version.' };
   }
   const version = typeof rawVersion === 'number' ? rawVersion : 1;
@@ -1108,10 +1117,13 @@ export function validateAndSanitizeFitnessData(
         const slots = Array.isArray(p.schedule.slots) ? p.schedule.slots : [];
         const seenPos = new Set<number>();
         for (const slot of slots) {
-          if (seenPos.has(slot?.position)) {
+          if (!Number.isInteger(slot?.position) || slot.position < 1 || slot.position > len) {
+            return { success: false, message: `Program "${p.name}" has invalid schedule position ${slot?.position}.` };
+          }
+          if (seenPos.has(slot.position)) {
             return { success: false, message: `Program "${p.name}" has duplicate schedule position ${slot.position}.` };
           }
-          seenPos.add(slot?.position);
+          seenPos.add(slot.position);
           if (slot?.routineId && !routineIds.has(slot.routineId)) {
             return { success: false, message: `Program "${p.name}" references missing routine "${slot.routineId}".` };
           }
@@ -1119,6 +1131,9 @@ export function validateAndSanitizeFitnessData(
       } else if (p.schedule.mode === 'weekly') {
         const days = Array.isArray(p.schedule.days) ? p.schedule.days : [];
         for (const day of days) {
+          if (!Number.isInteger(day?.weekday) || day.weekday < 0 || day.weekday > 6) {
+            return { success: false, message: `Program "${p.name}" has invalid weekday index ${day?.weekday}.` };
+          }
           if (day?.routineId && !routineIds.has(day.routineId)) {
             return { success: false, message: `Program "${p.name}" references missing routine "${day.routineId}".` };
           }
@@ -1303,7 +1318,7 @@ export function validateSnapshotStructure(candidate: unknown): ValidatedSnapshot
   const obj = candidate as Record<string, any>;
 
   const schemaVer = obj.schemaVersion;
-  if (typeof schemaVer !== 'number' || !Number.isFinite(schemaVer) || schemaVer <= 0 || schemaVer > CURRENT_SCHEMA_VERSION) {
+  if (typeof schemaVer !== 'number' || !Number.isInteger(schemaVer) || schemaVer <= 0 || schemaVer > CURRENT_SCHEMA_VERSION) {
     return null;
   }
 

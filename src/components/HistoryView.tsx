@@ -31,7 +31,8 @@ import {
   parseWeightInputToCanonicalString,
 } from '../utils/unitConversion';
 import { SessionLog, SetLog, WorkoutType } from '../types/fitness';
-import { isCompletedSession, getCompletedSets, calculateSetsVolume, parseStrictWeight, parseStrictReps } from '../utils/fitnessCalculations';
+import { isCompletedSession, getCompletedSets, parseStrictWeight, parseStrictReps } from '../utils/fitnessCalculations';
+import { selectSessionExternalVolume } from '../utils/fitnessDerivedSelectors';
 import {
   compileMonthlySummaries,
   partitionSessionPREvents,
@@ -1188,18 +1189,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     0
                   );
                   const totalSets = completedSets.length;
-                  const vol = Object.entries(session.sets || {}).reduce((acc, [exKey, rows]) => {
-                    const rowArr = Array.isArray(rows) ? (rows as SetLog[]) : [];
-                    const workingDone = rowArr.filter((s) => s.done && s.setType !== 'warmup');
-                    if (workingDone.length === 0) return acc;
-                    const snap = session.exerciseSnapshots?.[exKey];
-                    const defId = snap?.exerciseDefinitionId || exKey;
-                    const loadMode =
-                      snap?.loadMode ??
-                      index.exerciseMetaById.get(defId)?.resolvedLoadMode ??
-                      'external';
-                    return acc + calculateSetsVolume(workingDone, loadMode);
-                  }, 0);
+                  const vol = selectSessionExternalVolume(session, index.exerciseMetaById);
                   const color =
                     (routineType && getAccentColor(routineType as WorkoutType)) ||
                     getAccentColor('zinc') ||

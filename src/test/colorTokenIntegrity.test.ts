@@ -342,10 +342,15 @@ describe('Color Token Integrity & Palette Contracts', () => {
     });
 
     it('verifies SessionView.tsx and Calendar.tsx do not use hardcoded rgba strings for emerald/amber box shadows', () => {
-      const sessionPath = path.join(rootDir, 'src/components/SessionView.tsx');
+      const sessionFiles = [
+        path.join(rootDir, 'src/components/SessionView.tsx'),
+        ...fs.readdirSync(path.join(rootDir, 'src/components/session'))
+          .filter((f) => f.endsWith('.tsx'))
+          .map((f) => path.join(rootDir, 'src/components/session', f)),
+      ];
       const calendarPath = path.join(rootDir, 'src/components/Calendar.tsx');
 
-      const sessionContent = fs.readFileSync(sessionPath, 'utf8');
+      const sessionContent = sessionFiles.map((p) => fs.readFileSync(p, 'utf8')).join('\n');
       const calendarContent = fs.readFileSync(calendarPath, 'utf8');
 
       // Neither should have raw rgba strings for amber or emerald shadows

@@ -6,6 +6,7 @@ import {
   selectDefault1RMExerciseId,
 } from '../utils/fitnessDerivedSelectors';
 import { isValidCalendarDate } from '../utils/fitnessCalculations';
+import { formatCompactTonnage } from '../utils/unitConversion';
 import { createExerciseDefinitionMap, resolveExercise } from '../utils/exerciseResolver';
 import { ExerciseDefinition, Routine, SessionLog, TrainingProgram } from '../types/fitness';
 import {
@@ -243,5 +244,13 @@ describe('Analytics Time Range Selectors, Date Safety & Comparisons (Phases A1â€
     expect(two7d.windowCadence.avgGapDaysInWindow).toBe(2);
     expect(two7d.windowCadence.completedSessionsPerWeek).toBe(2);
     expect(two7d.windowCadence.activeDaysPerWeek).toBe(2);
+  });
+
+  it('formats sub-1000 and >=1000 muscle tonnage consistently in metric and imperial without rounding 850kg to 0.9k', () => {
+    expect(formatCompactTonnage(0, 'metric', true)).toBe('0 kg');
+    expect(formatCompactTonnage(850, 'metric', true)).toBe('850 kg');
+    expect(formatCompactTonnage(1500, 'metric', true)).toBe('1.5k kg');
+    expect(formatCompactTonnage(400, 'imperial', true)).toBe('882 lbs');
+    expect(formatCompactTonnage(500, 'imperial', true)).toBe('1.1k lbs');
   });
 });
