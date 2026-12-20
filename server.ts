@@ -442,15 +442,20 @@ export async function startServer() {
   });
 
   // Runtime asset serving based strictly on explicit APP_MODE
+  let viteServer: { close: () => Promise<void> } | null = null;
   if (runtimeConfig.appMode === 'development') {
     const { createServer: createViteServer } = await import('vite');
+    const disableHmr = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+        ...(disableHmr
+          ? { hmr: false, ws: false as const, watch: null }
+          : { hmr: { server: httpServer } }),
       },
       appType: 'spa',
     });
+    viteServer = vite;
     app.use(vite.middlewares);
   } else {
     const distPath = runtimeConfig.webDir;
@@ -486,6 +491,29 @@ export async function startServer() {
       `serving=${runtimeConfig.servingMode} webDir=${runtimeConfig.webDir} port=${PORT}`
     );
   });
+
+  let isShuttingDown = false;
+  const shutdown = (signal: NodeJS.Signals) => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    const forceExitTimer = setTimeout(() => {
+      process.exit(0);
+    }, 3000);
+    forceExitTimer.unref();
+
+    server.close(() => {
+      Promise.resolve(viteServer?.close())
+        .catch((err) => {
+          console.error(`Error closing Vite server on ${signal}:`, err);
+        })
+        .finally(() => {
+          clearTimeout(forceExitTimer);
+          process.exit(0);
+        });
+    });
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 
   server.on('error', (err: Error) => {
     console.error('HTTP server startup error:', err);

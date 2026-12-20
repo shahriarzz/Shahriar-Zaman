@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useReducedMotion } from 'motion/react';
 import {
   ChevronLeft,
@@ -52,38 +52,17 @@ import { RoutineMetaCard } from './RoutineMetaCard';
 import { RestDayProtocolCard } from './RestDayProtocolCard';
 import { RoutineAssignmentCard } from './RoutineAssignmentCard';
 import { AddExercisePanel } from './AddExercisePanel';
-
-function normalizeAssignments(assignments: RoutineExercise[]): RoutineExercise[] {
-  const counts = new Map<string, number>();
-  assignments.forEach((a) => {
-    if (a.supersetGroupId) {
-      counts.set(a.supersetGroupId, (counts.get(a.supersetGroupId) ?? 0) + 1);
-    }
-  });
-  return assignments.map((a, idx) => {
-    const keepGroup = a.supersetGroupId && (counts.get(a.supersetGroupId) ?? 0) >= 2;
-    const { supersetGroupId: _drop, ...rest } = a;
-    return {
-      ...rest,
-      order: idx,
-      ...(keepGroup ? { supersetGroupId: a.supersetGroupId } : {}),
-    };
-  });
-}
-
-function getSupersetLabels(assignments: RoutineExercise[]): Map<string, string> {
-  const map = new Map<string, string>();
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-  let idx = 0;
-  for (const a of assignments) {
-    if (a.supersetGroupId && !map.has(a.supersetGroupId)) {
-      const letter = alphabet[idx % alphabet.length];
-      map.set(a.supersetGroupId, `Superset ${letter}`);
-      idx += 1;
-    }
-  }
-  return map;
-}
+import {
+  DEFAULT_ASSIGNMENT_SETS,
+  buildRestTextMap,
+  clampAssignmentSetCount,
+  getSupersetLabels,
+  normalizeAssignments,
+  normalizeRoutineForSave,
+  resizeSetPrescriptions,
+  validateNewAssignmentSetCount,
+  validateRoutineDraft,
+} from './workoutEditorHelpers';
 
 export interface WorkoutEditorProps {
   routine: Routine;
@@ -112,11 +91,15 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
   const [draftRoutine, setDraftRoutine] = useState<Routine>(routine);
   const [isSaving, setIsSaving] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [isCreatingExercise, setIsCreatingExercise] = useState(false);
+  const [createExerciseError, setCreateExerciseError] = useState<string | null>(null);
 
   const [expandedExIds, setExpandedExIds] = useState<Set<string>>(new Set());
   const [showPrescriptionsIds, setShowPrescriptionsIds] = useState<Set<string>>(new Set());
   const [showAlternativesIds, setShowAlternativesIds] = useState<Set<string>>(new Set());
-  const [restTextById, setRestTextById] = useState<Record<string, string>>({});
+  const [restTextById, setRestTextById] = useState<Record<string, string>>(() =>
+    buildRestTextMap(routine.exerciseAssignments, defaultRestSec)
+  );
   const [selectedForSuperset, setSelectedForSuperset] = useState<Set<string>>(new Set());
 
   const [isAddingExercise, setIsAddingExercise] = useState(false);
@@ -127,35 +110,50 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
   const [newExEquipment, setNewExEquipment] = useState<EquipmentCategory>('barbell');
   const [newExLoadMode, setNewExLoadMode] = useState<ExerciseLoadMode>('external');
   const [newExTrackingMode, setNewExTrackingMode] = useState<ExerciseTrackingMode>('weight_reps');
-  const [newExSets, setNewExSets] = useState(3);
+  const [newExSets, setNewExSets] = useState(DEFAULT_ASSIGNMENT_SETS);
   const [newExReps, setNewExReps] = useState('10–12');
 
   const [isEditingMeta, setIsEditingMeta] = useState(false);
   const [newRestNote, setNewRestNote] = useState('');
   const [showCardioEditor, setShowCardioEditor] = useState(Boolean(routine.cardio));
 
-  useEffect(() => {
-    setDraftRoutine(routine);
-    const restMap: Record<string, string> = {};
-    (routine.exerciseAssignments || []).forEach((a) => {
-      restMap[a.id] = formatDurationSeconds(a.restSeconds ?? defaultRestSec);
-    });
-    setRestTextById(restMap);
-    setExpandedExIds(new Set());
-    setShowPrescriptionsIds(new Set());
-    setShowAlternativesIds(new Set());
-    setSelectedForSuperset(new Set());
-    setIsAddingExercise(false);
-    setIsEditingMeta(false);
-    setValidationError(null);
-    setShowCardioEditor(Boolean(routine.cardio));
-    setNewRestNote('');
-  }, [routine.id, routine.updatedAt]);
+  const saveInFlightRef = useRef(false);
+  const createExerciseInFlightRef = useRef(false);
+  const lastRoutineIdRef = useRef(routine.id);
+  const justSavedRef = useRef(false);
+  const createdExerciseIdsInDraftRef = useRef<Set<string>>(new Set());
 
   const isDirty = useMemo(
     () => JSON.stringify(draftRoutine) !== JSON.stringify(routine),
     [draftRoutine, routine]
   );
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
+
+  useEffect(() => {
+    const routineSwitched = lastRoutineIdRef.current !== routine.id;
+    const allowRefresh = routineSwitched || !isDirtyRef.current || justSavedRef.current;
+    lastRoutineIdRef.current = routine.id;
+    justSavedRef.current = false;
+    if (!allowRefresh) return;
+
+    setDraftRoutine(routine);
+    setRestTextById(buildRestTextMap(routine.exerciseAssignments, defaultRestSec));
+    if (routineSwitched) {
+      setExpandedExIds(new Set());
+      setShowPrescriptionsIds(new Set());
+      setShowAlternativesIds(new Set());
+      setSelectedForSuperset(new Set());
+      setIsAddingExercise(false);
+      setIsEditingMeta(false);
+      setCreateExerciseError(null);
+      setShowCardioEditor(Boolean(routine.cardio));
+      setNewRestNote('');
+      createdExerciseIdsInDraftRef.current.clear();
+    }
+    setValidationError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routine.id, routine.updatedAt]);
 
   const defsMap = useMemo(
     () => createExerciseDefinitionMap(exerciseDefinitions),
@@ -278,30 +276,11 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
   };
 
   const handleSetCountChange = (assignment: RoutineExercise, nextCountRaw: number) => {
-    const nextCount = Math.max(1, Math.min(30, nextCountRaw));
+    const nextCount = clampAssignmentSetCount(nextCountRaw, DEFAULT_ASSIGNMENT_SETS);
     updateAssignmentsDraft((prev) =>
       prev.map((a) => {
         if (a.id !== assignment.id) return a;
-        let nextPrescriptions = a.setPrescriptions;
-        if (nextPrescriptions && nextPrescriptions.length > 0) {
-          if (nextCount > nextPrescriptions.length) {
-            const extra = Array.from(
-              { length: nextCount - nextPrescriptions.length },
-              (_, i): SetPrescription => ({
-                id: `sp-${generateId().slice(0, 8)}`,
-                order: nextPrescriptions!.length + i,
-                type: 'working',
-                targetReps: a.prescribedReps,
-                restSeconds: a.restSeconds,
-              })
-            );
-            nextPrescriptions = [...nextPrescriptions, ...extra];
-          } else {
-            nextPrescriptions = nextPrescriptions
-              .slice(0, nextCount)
-              .map((sp, i) => ({ ...sp, order: i }));
-          }
-        }
+        const nextPrescriptions = resizeSetPrescriptions(a, nextCount, generateId);
         return {
           ...a,
           prescribedSets: nextCount,
@@ -387,113 +366,119 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
   };
 
   const handleCreateCustomAndAdd = async () => {
-    if (!newExName.trim()) return;
-    haptics.success();
-    const createdDef = await addExerciseDefinition({
-      name: newExName.trim(),
-      target: MUSCLE_GROUP_LABELS[newExMuscle] || 'General',
-      primaryMuscles: [newExMuscle],
-      secondaryMuscles: [],
-      equipment: [newExEquipment],
-      loadMode: newExLoadMode,
-      trackingMode: newExTrackingMode,
-      instructions: '',
-      tags: [],
-    });
+    if (createExerciseInFlightRef.current || isCreatingExercise) return;
 
-    const id = `re-${generateId()}`;
-    const newAssignment: RoutineExercise = {
-      id,
-      exerciseDefinitionId: createdDef.id,
-      order: draftRoutine.exerciseAssignments.length,
-      prescribedSets: Math.max(1, newExSets || 3),
-      prescribedReps: newExReps.trim() || '10–12',
-      restSeconds: defaultRestSec,
-      note: '',
-      tags: [],
-    };
-    setRestTextById((prev) => ({ ...prev, [id]: formatDurationSeconds(defaultRestSec) }));
-    updateAssignmentsDraft((prev) => [...prev, newAssignment]);
-    setNewExName('');
-    setIsAddingExercise(false);
-  };
+    const trimmedName = newExName.trim();
+    if (!trimmedName) {
+      setCreateExerciseError('Exercise name is required.');
+      return;
+    }
 
-  const validateDraftBeforeSave = (): string | null => {
-    if (!draftRoutine.name.trim()) {
-      return 'Routine name cannot be empty.';
+    const setValidation = validateNewAssignmentSetCount(newExSets);
+    if (!setValidation.ok) {
+      haptics.warning();
+      setCreateExerciseError(setValidation.error);
+      return;
     }
-    for (const a of draftRoutine.exerciseAssignments) {
-      const restText = restTextById[a.id];
-      if (restText !== undefined && parseDurationToSeconds(restText) === undefined) {
-        const meta = defsMap.get(a.exerciseDefinitionId);
-        return `Invalid rest duration "${restText}" on ${meta?.name || 'exercise'}. Use e.g. 90s, 2m, or 1:30.`;
-      }
-      if (a.setPrescriptions) {
-        for (let i = 0; i < a.setPrescriptions.length; i++) {
-          const sp = a.setPrescriptions[i];
-          if (sp.targetWeightKg !== undefined && (sp.targetWeightKg < 0 || !Number.isFinite(sp.targetWeightKg))) {
-            return `Set ${i + 1} weight must be >= 0.`;
-          }
-          if (sp.targetRpe !== undefined && (sp.targetRpe < 1 || sp.targetRpe > 10)) {
-            return `Set ${i + 1} RPE must be between 1 and 10.`;
-          }
-          if (sp.targetRir !== undefined && (sp.targetRir < 0 || sp.targetRir > 10)) {
-            return `Set ${i + 1} RIR must be between 0 and 10.`;
-          }
-          if (sp.restSeconds !== undefined && (sp.restSeconds < 0 || sp.restSeconds > 3600)) {
-            return `Set ${i + 1} rest must be between 0 and 3600 seconds.`;
-          }
-        }
-      }
+
+    createExerciseInFlightRef.current = true;
+    setIsCreatingExercise(true);
+    setCreateExerciseError(null);
+    try {
+      const createdDef = await addExerciseDefinition({
+        name: trimmedName,
+        target: MUSCLE_GROUP_LABELS[newExMuscle] || 'General',
+        primaryMuscles: [newExMuscle],
+        secondaryMuscles: [],
+        equipment: [newExEquipment],
+        loadMode: newExLoadMode,
+        trackingMode: newExTrackingMode,
+        instructions: '',
+        tags: [],
+      });
+
+      createdExerciseIdsInDraftRef.current.add(createdDef.id);
+      const id = `re-${generateId()}`;
+      const newAssignment: RoutineExercise = {
+        id,
+        exerciseDefinitionId: createdDef.id,
+        order: draftRoutine.exerciseAssignments.length,
+        prescribedSets: setValidation.sets,
+        prescribedReps: newExReps.trim() || '10–12',
+        restSeconds: defaultRestSec,
+        note: '',
+        tags: [],
+      };
+      setRestTextById((prev) => ({ ...prev, [id]: formatDurationSeconds(defaultRestSec) }));
+      updateAssignmentsDraft((prev) => [...prev, newAssignment]);
+      haptics.success();
+      setNewExName('');
+      setNewExSets(DEFAULT_ASSIGNMENT_SETS);
+      setNewExReps('10–12');
+      setCreateExerciseError(null);
+      setIsAddingExercise(false);
+    } catch (error: unknown) {
+      haptics.warning();
+      const message =
+        error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : 'Failed to create exercise definition. Please review the details and try again.';
+      setCreateExerciseError(message);
+    } finally {
+      createExerciseInFlightRef.current = false;
+      setIsCreatingExercise(false);
     }
-    return null;
   };
 
   const handleSaveRoutine = async () => {
-    const err = validateDraftBeforeSave();
+    if (saveInFlightRef.current || isSaving) return;
+
+    const err = validateRoutineDraft(draftRoutine, restTextById, defsMap);
     if (err) {
       haptics.warning();
       setValidationError(err);
       return;
     }
-    if (isSaving) return;
+
+    saveInFlightRef.current = true;
     setIsSaving(true);
     setValidationError(null);
     try {
-      const normalizedRoutine: Routine = {
-        ...draftRoutine,
-        name: draftRoutine.name.trim(),
-        badge: draftRoutine.badge?.trim() || draftRoutine.type.toUpperCase(),
-        description: draftRoutine.description?.trim() || undefined,
-        exerciseAssignments: normalizeAssignments(
-          draftRoutine.exerciseAssignments.map((a) => {
-            const parsedRest =
-              restTextById[a.id] !== undefined
-                ? parseDurationToSeconds(restTextById[a.id]) ?? a.restSeconds ?? defaultRestSec
-                : a.restSeconds ?? defaultRestSec;
-            return { ...a, restSeconds: parsedRest };
-          })
-        ),
-      };
+      const normalizedRoutine = normalizeRoutineForSave(draftRoutine, restTextById, defaultRestSec);
       await onSaveRoutine(normalizedRoutine);
+      justSavedRef.current = true;
+      createdExerciseIdsInDraftRef.current.clear();
       haptics.success();
       showToast({ message: `Saved routine "${normalizedRoutine.name}"`, tone: 'success' });
       setIsEditingMeta(false);
+    } catch (error: unknown) {
+      haptics.warning();
+      const message =
+        error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : 'Failed to save routine changes. Your draft has been preserved.';
+      setValidationError(message);
     } finally {
+      saveInFlightRef.current = false;
       setIsSaving(false);
     }
   };
 
   const handleDiscard = () => {
     haptics.selection();
+    const retainedLibraryCount = createdExerciseIdsInDraftRef.current.size;
+    createdExerciseIdsInDraftRef.current.clear();
     setDraftRoutine(routine);
-    const restMap: Record<string, string> = {};
-    (routine.exerciseAssignments || []).forEach((a) => {
-      restMap[a.id] = formatDurationSeconds(a.restSeconds ?? defaultRestSec);
-    });
-    setRestTextById(restMap);
+    setRestTextById(buildRestTextMap(routine.exerciseAssignments, defaultRestSec));
     setValidationError(null);
+    setCreateExerciseError(null);
     setIsEditingMeta(false);
+    if (retainedLibraryCount > 0) {
+      showToast({
+        message: `Routine changes discarded. ${retainedLibraryCount} newly created exercise${retainedLibraryCount === 1 ? ' remains' : 's remain'} in your Exercise Library.`,
+        tone: 'info',
+      });
+    }
   };
 
   const handleBackClick = async () => {
@@ -743,16 +728,31 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
           newExTrackingMode={newExTrackingMode}
           newExSets={newExSets}
           newExReps={newExReps}
-          onAddModeChange={setAddMode}
+          isCreatingExercise={isCreatingExercise}
+          createExerciseError={createExerciseError}
+          onAddModeChange={(mode) => {
+            setCreateExerciseError(null);
+            setAddMode(mode);
+          }}
           onSearchQueryChange={setSearchLibraryQuery}
-          onNewExNameChange={setNewExName}
+          onNewExNameChange={(val) => {
+            setCreateExerciseError(null);
+            setNewExName(val);
+          }}
           onNewExMuscleChange={setNewExMuscle}
           onNewExEquipmentChange={setNewExEquipment}
           onNewExLoadModeChange={setNewExLoadMode}
           onNewExTrackingModeChange={setNewExTrackingMode}
-          onNewExSetsChange={setNewExSets}
+          onNewExSetsChange={(val) => {
+            setCreateExerciseError(null);
+            setNewExSets(val);
+          }}
           onNewExRepsChange={setNewExReps}
-          onClose={() => setIsAddingExercise(false)}
+          onClose={() => {
+            if (isCreatingExercise) return;
+            setCreateExerciseError(null);
+            setIsAddingExercise(false);
+          }}
           onAddFromLibrary={handleAddFromLibrary}
           onCreateCustomAndAdd={handleCreateCustomAndAdd}
         />

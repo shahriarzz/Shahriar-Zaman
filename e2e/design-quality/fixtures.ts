@@ -1,5 +1,8 @@
 import { Page } from '@playwright/test';
 import { waitForAppReady } from '../helpers/emulatorE2E';
+import { waitForAnimationsToSettle } from './stabilization';
+
+export { waitForAnimationsToSettle };
 
 export const VIEWPORT_WIDTHS = [320, 360, 390, 428, 768, 1024, 1280] as const;
 export const MOBILE_AUDIT_WIDTHS = [320, 360, 390, 428] as const;
@@ -24,42 +27,6 @@ export async function installFrozenClock(page: Page, isoDate = FROZEN_NOW_ISO): 
     }
     window.Date = FrozenDate as DateConstructor;
   }, fixedMs);
-}
-
-/**
- * Waits for finite Web Animations (including Framer Motion entrance/layout transitions)
- * to finish and flushes paint frames without relying on fixed arbitrary sleeps.
- */
-export async function waitForAnimationsToSettle(page: Page, rootSelector?: string): Promise<void> {
-  await page.evaluate(async (sel) => {
-    const scopeEl = sel ? document.querySelector(sel) : document;
-    const finiteFinishedPromises: Promise<unknown>[] = [];
-
-    if (typeof document.getAnimations === 'function') {
-      const animations = document.getAnimations();
-      for (const anim of animations) {
-        if (scopeEl && scopeEl !== document) {
-          const target = (anim.effect as KeyframeEffect | null)?.target as Node | null;
-          if (target && !scopeEl.contains(target)) {
-            continue;
-          }
-        }
-        const computed = anim.effect?.getComputedTiming();
-        const iterations = computed?.iterations ?? 1;
-        if (Number.isFinite(iterations) && iterations !== Infinity) {
-          finiteFinishedPromises.push(anim.finished.catch(() => {}));
-        }
-      }
-    }
-
-    if (finiteFinishedPromises.length > 0) {
-      await Promise.allSettled(finiteFinishedPromises);
-    }
-
-    await new Promise<void>((resolve) => {
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-    });
-  }, rootSelector ?? null);
 }
 
 export async function seedDeterministicTrainingHistory(page: Page): Promise<void> {

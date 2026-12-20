@@ -12,7 +12,8 @@ import {
   validateAndSanitizeFitnessData
 } from '../utils/fitnessMigration';
 import { mergeAppState } from '../utils/fitnessSyncHelpers';
-import { areAllProgrammedSetsDone, getSessionSetCounts } from '../utils/sessionSelectors';
+import { getSessionSetCounts } from '../utils/sessionSelectors';
+import { getProgrammedFinishStatus } from '../utils/fitnessDerivedSelectors';
 import { normalizeActiveSession } from '../hooks/useActiveSession';
 import { createRoot, Root } from 'react-dom/client';
 import { act } from 'react';
@@ -153,7 +154,8 @@ describe('Issues #5, #6, #7, #10 — Sanitization, Bounds & Cycle-Anchor Sync', 
       });
       const fakeSets: any = { a1: [{ id: 's1', weight: '80', reps: '8', done: 'false' }] };
       expect(getSessionSetCounts(fakeRoutine, fakeSets)).toEqual({ completedSets: 0, targetSets: 1 });
-      expect(areAllProgrammedSetsDone(fakeRoutine, fakeSets)).toBe(false);
+      const status = getProgrammedFinishStatus(fakeRoutine, fakeSets);
+      expect(status.totalProgrammedSets > 0 && !status.hasIncompleteProgrammedSets).toBe(false);
     });
   });
 

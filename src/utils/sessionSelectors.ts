@@ -1,6 +1,8 @@
 import {
   ExerciseDefinition,
+  ExerciseLoadMode,
   ExerciseSnapshot,
+  ExerciseTrackingMode,
   LegacyWorkout,
   ResolvedRoutineExercise,
   Routine,
@@ -8,6 +10,9 @@ import {
 } from '../types/fitness';
 import {
   createExerciseDefinitionMap,
+  isValidExerciseLoadMode,
+  isValidTrackingMode,
+  resolveExercise,
   resolveExerciseLoadMode,
   resolveRoutineExercise,
   resolveWorkoutExercise,
@@ -21,7 +26,6 @@ import {
 import {
   E1RMPRRecord,
   WeightPRRecord,
-  getProgrammedFinishStatus,
   isNewPersonalBest,
 } from './fitnessDerivedSelectors';
 
@@ -70,6 +74,7 @@ export function calculateSessionPRs({
   const aggregatedByDefId = new Map<string, { exName: string; validDoneToday: { w: number; r: number }[] }>();
 
   const collectAssignment = (assignmentKey: string, performedDefId: string, resolvedEx: ResolvedRoutineExercise) => {
+    if (!performedDefId || resolvedEx.isUnknown) return;
     if (resolveExerciseLoadMode(resolvedEx) !== 'external') return;
     if (resolvedEx.trackingMode && resolvedEx.trackingMode !== 'weight_reps') return;
     const todaySets = sessionSets[assignmentKey] || [];
@@ -103,8 +108,25 @@ export function calculateSessionPRs({
     });
   } else if (target && 'exercises' in target && Array.isArray(target.exercises)) {
     target.exercises.forEach((ex) => {
-      const performedDefId = exerciseSubstitutions?.[ex.id] || ex.exerciseDefinitionId;
-      const resolvedEx = resolveWorkoutExercise(ex, defsMap);
+      const subDefId =
+        exerciseSubstitutions?.[ex.id] || exerciseSubstitutions?.[ex.exerciseDefinitionId];
+      const performedDefId = subDefId || ex.exerciseDefinitionId;
+      const resolvedEx = subDefId
+        ? (() => {
+            const meta = resolveExercise(performedDefId, defsMap);
+            return {
+              ...resolveWorkoutExercise(ex, defsMap),
+              exerciseDefinitionId: meta.id,
+              name: meta.name,
+              loadMode: meta.resolvedLoadMode,
+              trackingMode: meta.trackingMode,
+              equipment: meta.equipmentCategories,
+              customEquipment: meta.customEquipment,
+              tags: meta.tags,
+              isUnknown: meta.isUnknown,
+            };
+          })()
+        : resolveWorkoutExercise(ex, defsMap);
       collectAssignment(ex.exerciseDefinitionId, performedDefId, resolvedEx);
     });
   }
@@ -191,6 +213,10 @@ export function calculateSessionPRs({
   return prs;
 }
 
+/**
+ * Counts logged-row progress across all rows (including manual additional sets).
+ * Keep distinct from getProgrammedFinishStatus(), which evaluates strictly programmed sets.
+ */
 export function getSessionSetCounts(
   workout: Routine | LegacyWorkout | null | undefined,
   sessionSets: Record<string, SetLog[]>
@@ -227,14 +253,88 @@ export function getSessionSetCounts(
   return { completedSets, targetSets };
 }
 
-export function areAllProgrammedSetsDone(
+function resolveVolumeEligibility(
+  assignmentKey: string,
   workout: Routine | LegacyWorkout | null | undefined,
-  sessionSets: Record<string, SetLog[]>
-): boolean {
-  const status = getProgrammedFinishStatus(workout, sessionSets);
-  return status.totalProgrammedSets > 0 && !status.hasIncompleteProgrammedSets;
+  defsMap: Map<string, ExerciseDefinition>,
+  exerciseSubstitutions?: Record<string, string>,
+  exerciseSnapshots?: Record<string, ExerciseSnapshot>
+): { loadMode: ExerciseLoadMode; trackingMode: ExerciseTrackingMode } | null {
+  const snap = exerciseSnapshots?.[assignmentKey];
+  const explicitSubDefId = exerciseSubstitutions?.[assignmentKey]?.trim() || undefined;
+
+  let assignmentPlannedDefId: string | undefined;
+  if (isRoutineShape(workout)) {
+    const foundAssignment = workout.exerciseAssignments.find((a) => a.id === assignmentKey);
+    assignmentPlannedDefId = foundAssignment?.exerciseDefinitionId;
+  } else if (workout && 'exercises' in workout && Array.isArray(workout.exercises)) {
+    const legacyEx = workout.exercises.find(
+      (e) => e.exerciseDefinitionId === assignmentKey || e.id === assignmentKey
+    );
+    assignmentPlannedDefId = legacyEx?.exerciseDefinitionId;
+  }
+
+  // Case 1: Active/explicit session substitution — performed definition is authoritative.
+  // Only reuse snapshot metadata when the snapshot itself captured that exact substituted definition.
+  if (explicitSubDefId) {
+    const subDef = defsMap.get(explicitSubDefId);
+    const matchingSnap = snap && snap.exerciseDefinitionId === explicitSubDefId ? snap : undefined;
+    if (!subDef && !matchingSnap) {
+      return null;
+    }
+    const loadMode = subDef
+      ? resolveExerciseLoadMode(subDef)
+      : isValidExerciseLoadMode(matchingSnap?.loadMode)
+        ? matchingSnap.loadMode
+        : null;
+    const trackingMode: ExerciseTrackingMode = subDef
+      ? isValidTrackingMode(subDef.trackingMode)
+        ? subDef.trackingMode
+        : 'weight_reps'
+      : isValidTrackingMode(matchingSnap?.trackingMode)
+        ? matchingSnap.trackingMode
+        : 'weight_reps';
+    if (!loadMode) return null;
+    return { loadMode, trackingMode };
+  }
+
+  // Case 2: Preserved historical snapshot (protects archived sessions from later definition edits/deletions).
+  if (snap) {
+    const snapDef = snap.exerciseDefinitionId ? defsMap.get(snap.exerciseDefinitionId) : undefined;
+    const loadMode = isValidExerciseLoadMode(snap.loadMode)
+      ? snap.loadMode
+      : snapDef
+        ? resolveExerciseLoadMode(snapDef)
+        : null;
+    const trackingMode: ExerciseTrackingMode = isValidTrackingMode(snap.trackingMode)
+      ? snap.trackingMode
+      : snapDef && isValidTrackingMode(snapDef.trackingMode)
+        ? snapDef.trackingMode
+        : 'weight_reps';
+    if (!loadMode) return null;
+    return { loadMode, trackingMode };
+  }
+
+  // Case 3: Routine/legacy assignment mapped to canonical ExerciseDefinition.
+  const targetDefId = assignmentPlannedDefId || assignmentKey;
+  const def = defsMap.get(targetDefId);
+  if (!def) {
+    // Missing definition must never fabricate external-load tonnage.
+    return null;
+  }
+
+  return {
+    loadMode: resolveExerciseLoadMode(def),
+    trackingMode: isValidTrackingMode(def.trackingMode) ? def.trackingMode : 'weight_reps',
+  };
 }
 
+/**
+ * Computes completed external-load working-set tonnage for a session.
+ * - Never fabricates volume for missing/unknown exercise definitions.
+ * - Never generates artificial tonnage for bodyweight, added_load, assistance, reps_only, duration, or distance sets.
+ * - Uses performed definition metadata for substitutions and preserves archived snapshots when un-substituted.
+ */
 export function computeSessionVolumeByLoadMode(
   workout: Routine | LegacyWorkout | null | undefined,
   sessionSets: Record<string, SetLog[]>,
@@ -244,26 +344,28 @@ export function computeSessionVolumeByLoadMode(
 ): number {
   if (!sessionSets) return 0;
   const defsMap = createExerciseDefinitionMap(exerciseDefinitions);
+  const visitedKeys = new Set<string>();
   let total = 0;
 
-  Object.entries(sessionSets).forEach(([assignmentKey, sets]) => {
-    if (!Array.isArray(sets) || sets.length === 0) return;
+  for (const [assignmentKey, sets] of Object.entries(sessionSets)) {
+    if (visitedKeys.has(assignmentKey)) continue;
+    visitedKeys.add(assignmentKey);
+    if (!Array.isArray(sets) || sets.length === 0) continue;
 
-    let performedDefId = exerciseSubstitutions?.[assignmentKey] || exerciseSnapshots?.[assignmentKey]?.exerciseDefinitionId;
-    if (!performedDefId && isRoutineShape(workout)) {
-      const foundAssignment = workout.exerciseAssignments.find((a) => a.id === assignmentKey);
-      performedDefId = foundAssignment?.exerciseDefinitionId;
-    } else if (!performedDefId && workout && 'exercises' in workout && Array.isArray(workout.exercises)) {
-      const legacyEx = workout.exercises.find((e) => e.exerciseDefinitionId === assignmentKey || e.id === assignmentKey);
-      performedDefId = legacyEx?.exerciseDefinitionId;
+    const eligibility = resolveVolumeEligibility(
+      assignmentKey,
+      workout,
+      defsMap,
+      exerciseSubstitutions,
+      exerciseSnapshots
+    );
+    if (!eligibility) continue;
+    if (eligibility.loadMode !== 'external' || eligibility.trackingMode !== 'weight_reps') {
+      continue;
     }
-    performedDefId = performedDefId || assignmentKey;
 
-    const def = defsMap.get(performedDefId);
-    const snapLoadMode = exerciseSnapshots?.[assignmentKey]?.loadMode;
-    const loadMode = snapLoadMode ?? resolveExerciseLoadMode(def);
-    total += calculateSetsVolume(sets, loadMode);
-  });
+    total += calculateSetsVolume(sets, eligibility.loadMode);
+  }
 
   return total;
 }

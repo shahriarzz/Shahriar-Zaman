@@ -6,26 +6,18 @@ import { useActiveSessionContext } from '../context/ActiveSessionContext';
 import { useConfirm } from '../context/ConfirmContext';
 import {
   Routine,
-  RoutineExercise,
   ResolvedRoutineExercise,
   SetLog,
   ExerciseDefinition,
-  ExerciseSnapshot,
-  HistoricalScheduleSnapshot,
-  RoutineSnapshot,
   SessionLog,
 } from '../types/fitness';
 import { dk, generateId, getAdjustedCycleStart } from '../utils/fitnessHelpers';
 import {
   resolveRoutineExercise,
-  filterExerciseDefinitions,
   createExerciseDefinitionMap,
 } from '../utils/exerciseResolver';
 import {
   sanitizeSessionLog,
-  parseStrictWeight,
-  parseStrictReps,
-  sanitizeWorkoutSetCount,
   isValidCalendarDate,
 } from '../utils/fitnessCalculations';
 import {
@@ -34,7 +26,6 @@ import {
   getSessionSetCounts,
   computeSessionVolumeByLoadMode,
 } from '../utils/sessionSelectors';
-import { buildExerciseSnapshotFromDef } from '../utils/fitnessMigration';
 import { formatWeight, getWeightUnitLabel } from '../utils/unitConversion';
 import { useFitnessDerivedData } from '../hooks/useFitnessDerivedData';
 import { getProgrammedFinishStatus } from '../utils/fitnessDerivedSelectors';
@@ -63,6 +54,20 @@ import {
   GhostDataEntry,
 } from './session/SessionExerciseCard';
 import { SetInputField, SetInputFocusTarget } from './session/SessionSetRow';
+import {
+  SessionFinishSummaryData,
+  applySetFieldUpdate,
+  buildFinalExerciseSnapshots,
+  buildInitialSessionPayload,
+  buildRoutineSnapshotSafe,
+  buildSessionFinishSummary,
+  computeSupersetLabelsByAssignment,
+  detectExtremeCompletedSets,
+  findFirstIncompleteAssignmentId,
+  resolveActiveRoutineView,
+  resolveNextFocusTarget,
+  resolveSwapDialogOptions,
+} from './session/sessionOrchestration';
 
 export {
   ExerciseCard,
@@ -72,14 +77,6 @@ export {
   type SetInputField,
   type SetInputFocusTarget,
 };
-
-function buildRoutineSnapshotSafe(routine: Routine): RoutineSnapshot {
-  return {
-    name: routine.name || 'Training Session',
-    type: routine.type || 'custom',
-    ...(routine.description ? { description: routine.description } : {}),
-  };
-}
 
 export interface SessionViewProps {
   onExit: () => void;
@@ -141,12 +138,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
 
   const [startTime, setStartTime] = useState<number | null>(null);
   const [finishedDuration, setFinishedDuration] = useState(0);
-  const [finishedSummary, setFinishedSummary] = useState<{
-    completedSets: number;
-    programmedSets: number;
-    totalVolume: number;
-    wasPartial: boolean;
-  } | null>(null);
+  const [finishedSummary, setFinishedSummary] = useState<SessionFinishSummaryData | null>(null);
   const [sessionPRs, setSessionPRs] = useState<SessionPR[]>([]);
   const [isIncompleteConfirmOpen, setIsIncompleteConfirmOpen] = useState(false);
   const [swapAssignmentKey, setSwapAssignmentKey] = useState<string | null>(null);
@@ -277,52 +269,13 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
   // Resolve active routine: prefer frozen routineSnapshotAtStart during an in-flight session
   // so concurrent Manage edits/reorders/archival never mutate the running workout.
   useEffect(() => {
-    if (!targetRoutineId) {
-      setActiveRoutine(null);
-      setIsUsingArchivedSnapshot(false);
-      return;
-    }
-    const draft = activeSessionRef.current;
-    const found = (routines || []).find((r) => r.id === targetRoutineId);
-    if (draft && draft.routineId === targetRoutineId && draft.routineSnapshotAtStart) {
-      setActiveRoutine(draft.routineSnapshotAtStart);
-      setIsUsingArchivedSnapshot(!found || found.status === 'archived');
-      return;
-    }
-    if (found) {
-      setActiveRoutine(found);
-      setIsUsingArchivedSnapshot(found.status === 'archived');
-      return;
-    }
-    if (draft && draft.routineId === targetRoutineId && draft.routineSnapshot) {
-      const snapshotKeys = Object.keys(draft.sessionSets || {});
-      const assignments: RoutineExercise[] = snapshotKeys.map((key, idx) => {
-        const snap = draft.exerciseSnapshots?.[key];
-        const setsList = draft.sessionSets[key] || [];
-        return {
-          id: key,
-          exerciseDefinitionId: snap?.plannedExerciseDefinitionId || snap?.exerciseDefinitionId || key,
-          order: idx,
-          prescribedSets: Math.max(1, setsList.length || 3),
-          prescribedReps: '10–12',
-        };
-      });
-      setActiveRoutine({
-        id: targetRoutineId,
-        name: draft.routineSnapshot.name,
-        type: draft.routineSnapshot.type,
-        description: draft.routineSnapshot.description || '',
-        status: 'archived',
-        exerciseAssignments: assignments,
-        createdAt: draft.startTime,
-        updatedAt: draft.startTime,
-      });
-      setIsUsingArchivedSnapshot(true);
-      return;
-    }
-
-    setActiveRoutine(null);
-    setIsUsingArchivedSnapshot(false);
+    const resolved = resolveActiveRoutineView({
+      targetRoutineId,
+      routines,
+      activeSession: activeSessionRef.current,
+    });
+    setActiveRoutine(resolved.activeRoutine);
+    setIsUsingArchivedSnapshot(resolved.isUsingArchivedSnapshot);
   }, [targetRoutineId, routines, activeSession?.routineId, activeSession?.routineSnapshotAtStart]);
 
   useEffect(() => {
@@ -365,16 +318,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
     if (!hasSessionSetsInitialized) return;
 
     autoExpandedRoutineIdRef.current = activeRoutine.id;
-    const firstIncomplete = activeRoutine.exerciseAssignments.find((ex) => {
-      const setsForEx = sessionSets[ex.id] || [];
-      const targetCount = ex.setPrescriptions?.length || ex.prescribedSets || 0;
-      return !(
-        setsForEx.length >= targetCount &&
-        setsForEx.length > 0 &&
-        setsForEx.every((s) => s?.done === true)
-      );
-    });
-    setExpandedExId(firstIncomplete?.id || activeRoutine.exerciseAssignments[0]?.id || null);
+    setExpandedExId(findFirstIncompleteAssignmentId(activeRoutine, sessionSets));
   }, [activeRoutine, sessionSets]);
 
   // Session Initialization (runs once per targetRoutineId)
@@ -416,117 +360,23 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
     });
     setSessionPRs([]);
 
-    const initialSets: Record<string, SetLog[]> = {};
-    const initialExerciseSnapshots: Record<string, ExerciseSnapshot> = {};
-
-    (r.exerciseAssignments || []).forEach((assignment) => {
-      const latestForAssignment = getLatestForAssignmentRef.current?.(assignment.id);
-      const latestForDef = getLatestForExerciseRef.current(assignment.exerciseDefinitionId);
-      const lastExSets = (latestForAssignment ?? latestForDef)?.sets || null;
-      const prescriptions = assignment.setPrescriptions;
-      const safeSetCount =
-        Array.isArray(prescriptions) && prescriptions.length > 0
-          ? prescriptions.length
-          : sanitizeWorkoutSetCount(assignment.prescribedSets, 3);
-
-      initialSets[assignment.id] = Array.from({ length: safeSetCount }, (_, idx) => {
-        const prevSet = lastExSets?.[idx];
-        const presc = prescriptions?.[idx];
-        const weightVal =
-          presc?.targetWeightKg !== undefined
-            ? String(presc.targetWeightKg)
-            : prevSet?.weight || '';
-        const repsVal =
-          presc?.targetReps !== undefined
-            ? (/^\d+$/.test(String(presc.targetReps).trim()) ? String(presc.targetReps).trim() : '')
-            : prevSet?.reps || '';
-        return {
-          id: generateId(),
-          weight: weightVal,
-          reps: repsVal,
-          done: false,
-          ...(presc?.type && presc.type !== 'working' ? { setType: presc.type } : {}),
-          ...(presc?.targetDurationSeconds !== undefined
-            ? { durationSeconds: presc.targetDurationSeconds }
-            : prevSet?.durationSeconds !== undefined
-              ? { durationSeconds: prevSet.durationSeconds }
-              : {}),
-          ...(presc?.targetDistanceMeters !== undefined
-            ? { distanceMeters: presc.targetDistanceMeters }
-            : prevSet?.distanceMeters !== undefined
-              ? { distanceMeters: prevSet.distanceMeters }
-              : {}),
-        };
-      });
-
-      initialExerciseSnapshots[assignment.id] = buildExerciseSnapshotFromDef(
-        assignment.id,
-        assignment.exerciseDefinitionId,
-        defsMap.get(assignment.exerciseDefinitionId)
-      );
+    const payload = buildInitialSessionPayload({
+      routine: r,
+      defsMap,
+      activeProgram: activeProgramRef.current,
+      getLatestForAssignment: getLatestForAssignmentRef.current,
+      getLatestForExercise: getLatestForExerciseRef.current,
+      todayScheduleState: programScheduleResolverRef.current?.getDayState?.(new Date()) ?? null,
+      sessionStart,
     });
-
-    const todayScheduleState = programScheduleResolverRef.current?.getDayState?.(new Date()) ?? null;
-    const currentActiveProg = activeProgramRef.current;
-    const scheduleOccurrenceId = todayScheduleState?.occurrenceId ?? null;
-    const scheduleSnapshot: HistoricalScheduleSnapshot | null =
-      currentActiveProg && todayScheduleState
-        ? {
-            programId: currentActiveProg.id,
-            programName: currentActiveProg.name,
-            mode: currentActiveProg.schedule.mode,
-            schedulePosition: todayScheduleState.schedulePosition,
-            weekday: todayScheduleState.weekday,
-            kind: todayScheduleState.kind,
-            expectedRoutineId: todayScheduleState.routineId,
-            ...(todayScheduleState.expectedRoutine?.name
-              ? { expectedRoutineName: todayScheduleState.expectedRoutine.name }
-              : {}),
-            wasScheduledRoutineMatch: Boolean(
-              todayScheduleState.isExpectedTrainingDay && todayScheduleState.routineId === r.id
-            ),
-          }
-        : null;
-
-    startActiveSessionRef.current({
-      routineId: r.id,
-      programId: currentActiveProg?.id ?? null,
-      sessionSets: initialSets,
-      routineSnapshot: buildRoutineSnapshotSafe(r),
-      routineSnapshotAtStart: r,
-      ...(scheduleOccurrenceId ? { scheduleOccurrenceId } : {}),
-      ...(scheduleSnapshot ? { scheduleSnapshot } : {}),
-      exerciseSnapshots: initialExerciseSnapshots,
-      startTime: sessionStart,
-    });
+    startActiveSessionRef.current(payload);
   }, [targetRoutineId, routines, defsMap, activeProgram?.id]);
 
   // Compute deterministic superset badges ("Superset A", "Superset B", ...) in assignment order
-  const supersetLabelsByAssignment = useMemo(() => {
-    const map = new Map<string, string>();
-    if (!activeRoutine) return map;
-    const groupLetters = new Map<string, string>();
-    let letterIdx = 0;
-    const groupCounts = new Map<string, number>();
-
-    activeRoutine.exerciseAssignments.forEach((a) => {
-      if (a.supersetGroupId) {
-        groupCounts.set(a.supersetGroupId, (groupCounts.get(a.supersetGroupId) || 0) + 1);
-      }
-    });
-
-    activeRoutine.exerciseAssignments.forEach((a) => {
-      if (!a.supersetGroupId || (groupCounts.get(a.supersetGroupId) || 0) < 2) return;
-      let letter = groupLetters.get(a.supersetGroupId);
-      if (!letter) {
-        letter = String.fromCharCode(65 + (letterIdx % 26));
-        letterIdx += 1;
-        groupLetters.set(a.supersetGroupId, letter);
-      }
-      map.set(a.id, `Superset ${letter}`);
-    });
-    return map;
-  }, [activeRoutine]);
+  const supersetLabelsByAssignment = useMemo(
+    () => computeSupersetLabelsByAssignment(activeRoutine),
+    [activeRoutine]
+  );
 
   // Ghost data & All-Time Weight PR keyed by assignment.id, resolved via performed exerciseDefinitionId
   const ghostData = useMemo<Record<string, GhostDataEntry>>(() => {
@@ -596,75 +446,27 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
       const currentExSets = currentSnapshot[assignmentKey] || [];
       if (setIndex < 0 || setIndex >= currentExSets.length) return;
 
-      updateActiveSessionSetsRef.current((prev) => {
-        const currentSets = prev[assignmentKey] || [];
-        if (setIndex < 0 || setIndex >= currentSets.length) return prev;
-        const updatedExSets = currentSets.map((s, i) => {
-          if (i !== setIndex) return s;
-          const nextSet = { ...s };
-          if (value === undefined) {
-            delete (nextSet as Record<string, unknown>)[field];
-          } else {
-            (nextSet as Record<string, unknown>)[field] = value;
-          }
-          return nextSet;
-        });
-        return { ...prev, [assignmentKey]: updatedExSets };
-      }, shouldFlushImmediately);
+      updateActiveSessionSetsRef.current(
+        (prev) => applySetFieldUpdate(prev, assignmentKey, setIndex, field, value),
+        shouldFlushImmediately
+      );
     },
     [cancelPendingFocus]
   );
 
   const handleInputEnter = useCallback(
     (assignmentKey: string, setIndex: number, field: SetInputField): boolean => {
-      const routine = activeRoutineRef.current;
-      const setsForEx = sessionSetsRef.current[assignmentKey] || [];
-      if (setIndex < 0 || setIndex >= setsForEx.length) return false;
-
-      if (field === 'weight') {
-        const targetSet = setsForEx[setIndex];
-        requestFocus({
-          assignmentKey,
-          setKey: targetSet.id || String(setIndex),
-          field: 'reps',
-        });
+      const nextTarget = resolveNextFocusTarget({
+        routine: activeRoutineRef.current,
+        sessionSets: sessionSetsRef.current,
+        assignmentKey,
+        setIndex,
+        field,
+      });
+      if (nextTarget) {
+        requestFocus(nextTarget);
         return true;
       }
-
-      if (setIndex + 1 < setsForEx.length) {
-        const nextSet = setsForEx[setIndex + 1];
-        requestFocus({
-          assignmentKey,
-          setKey: nextSet.id || String(setIndex + 1),
-          field: 'reps',
-        });
-        return true;
-      }
-
-      if (!routine || routine.exerciseAssignments.length === 0) {
-        cancelPendingFocus();
-        return false;
-      }
-
-      const currentExIdx = routine.exerciseAssignments.findIndex((e) => e.id === assignmentKey);
-      if (currentExIdx < 0) {
-        cancelPendingFocus();
-        return false;
-      }
-
-      for (let idx = currentExIdx + 1; idx < routine.exerciseAssignments.length; idx++) {
-        const nextEx = routine.exerciseAssignments[idx];
-        const nextSets = sessionSetsRef.current[nextEx.id] || [];
-        if (nextSets.length > 0) {
-          requestFocus({
-            assignmentKey: nextEx.id,
-            setKey: nextSets[0].id || '0',
-            field: 'reps',
-          });
-          return true;
-        }
-      }
-
       cancelPendingFocus();
       return false;
     },
@@ -853,25 +655,21 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
     return activeRoutine.exerciseAssignments.find((a) => a.id === swapAssignmentKey) ?? null;
   }, [swapAssignmentKey, activeRoutine]);
 
-  const currentSwapPerformedDefId = swapAssignment
-    ? (activeSession?.exerciseSubstitutions?.[swapAssignment.id] ?? swapAssignment.exerciseDefinitionId)
-    : null;
-
-  const swapAlternativeDefs = useMemo(() => {
-    if (!swapAssignment?.alternativeExerciseDefinitionIds?.length) return [];
-    return swapAssignment.alternativeExerciseDefinitionIds
-      .map((id) => defsMap.get(id))
-      .filter((d): d is ExerciseDefinition => Boolean(d && !d.archivedAt && d.id !== currentSwapPerformedDefId));
-  }, [swapAssignment, defsMap, currentSwapPerformedDefId]);
-
-  const swapLibraryCandidates = useMemo(() => {
-    if (!swapAssignment) return [];
-    const altSet = new Set(swapAssignment.alternativeExerciseDefinitionIds || []);
-    return filterExerciseDefinitions(exerciseDefinitions, {
-      archiveFilter: 'active',
-      query: swapSearchQuery,
-    }).filter((d) => d.id !== currentSwapPerformedDefId && !altSet.has(d.id));
-  }, [exerciseDefinitions, swapSearchQuery, swapAssignment, currentSwapPerformedDefId]);
+  const {
+    currentPerformedDefId: currentSwapPerformedDefId,
+    alternativeDefs: swapAlternativeDefs,
+    libraryCandidates: swapLibraryCandidates,
+  } = useMemo(
+    () =>
+      resolveSwapDialogOptions({
+        swapAssignment,
+        activeSession,
+        defsMap,
+        exerciseDefinitions,
+        swapSearchQuery,
+      }),
+    [swapAssignment, activeSession, defsMap, exerciseDefinitions, swapSearchQuery]
+  );
 
   const handleSessionOnlySwap = (chosenDef: ExerciseDefinition) => {
     if (!swapAssignment) return;
@@ -911,22 +709,12 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
       });
 
       const substitutions = activeSessionRef.current?.exerciseSubstitutions;
-      const extremeSets: { exName: string; weight: number; reps: number }[] = [];
-      Object.entries(sessionSets).forEach(([assignmentKey, sets]) => {
-        const assignment = activeRoutine.exerciseAssignments.find((e) => e.id === assignmentKey);
-        const performedDefId = substitutions?.[assignmentKey] ?? assignment?.exerciseDefinitionId;
-        const resolvedName = assignment
-          ? resolveRoutineExercise(assignment, defsMap, performedDefId).name
-          : activeSessionRef.current?.exerciseSnapshots?.[assignmentKey]?.name || 'Exercise';
-        (sets as SetLog[]).forEach((s: SetLog) => {
-          if (s.done === true) {
-            const w = parseStrictWeight(s.weight, 0.0001, 5000) || 0;
-            const r = parseStrictReps(s.reps, 1, 1000) || 0;
-            if (w > 500 || r > 100) {
-              extremeSets.push({ exName: resolvedName, weight: w, reps: r });
-            }
-          }
-        });
+      const extremeSets = detectExtremeCompletedSets({
+        routine: activeRoutine,
+        sessionSets,
+        defsMap,
+        substitutions,
+        existingSnapshots: activeSessionRef.current?.exerciseSnapshots,
       });
 
       if (extremeSets.length > 0) {
@@ -962,41 +750,12 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
       let summarySetsSource: Record<string, SetLog[]> = existingPersistedLog?.sets || sessionSets;
 
       if (!alreadyPersistedLocally) {
-        const finalExerciseSnapshots: Record<string, ExerciseSnapshot> = {};
-        activeRoutine.exerciseAssignments.forEach((assignment) => {
-          const existingSnap = activeSessionRef.current?.exerciseSnapshots?.[assignment.id];
-          const subDefId = substitutions?.[assignment.id];
-          const performedDefId = subDefId || existingSnap?.exerciseDefinitionId || assignment.exerciseDefinitionId;
-          const def = defsMap.get(performedDefId);
-          if (def) {
-            finalExerciseSnapshots[assignment.id] = buildExerciseSnapshotFromDef(
-              assignment.id,
-              performedDefId,
-              def,
-              subDefId && subDefId !== assignment.exerciseDefinitionId
-                ? { plannedExerciseDefinitionId: assignment.exerciseDefinitionId, isSubstitution: true }
-                : undefined
-            );
-          } else if (existingSnap) {
-            finalExerciseSnapshots[assignment.id] = existingSnap;
-          } else {
-            finalExerciseSnapshots[assignment.id] = buildExerciseSnapshotFromDef(
-              assignment.id,
-              performedDefId,
-              undefined
-            );
-          }
-        });
-
-        Object.keys(sessionSets).forEach((k) => {
-          if (!finalExerciseSnapshots[k]) {
-            const existingSnap = activeSessionRef.current?.exerciseSnapshots?.[k];
-            if (existingSnap) {
-              finalExerciseSnapshots[k] = existingSnap;
-            } else {
-              finalExerciseSnapshots[k] = buildExerciseSnapshotFromDef(k, k, defsMap.get(k));
-            }
-          }
+        const finalExerciseSnapshots = buildFinalExerciseSnapshots({
+          routine: activeRoutine,
+          sessionSets,
+          defsMap,
+          substitutions,
+          existingSnapshots: activeSessionRef.current?.exerciseSnapshots,
         });
 
         const effectiveProgramId = activeSessionRef.current?.programId ?? activeProgram?.id ?? undefined;
@@ -1054,19 +813,15 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
         }
       }
 
-      const summaryProgrammedStatus = getProgrammedFinishStatus(activeRoutine, summarySetsSource);
-      setFinishedSummary({
-        completedSets: summaryProgrammedStatus.completedProgrammedSets,
-        programmedSets: summaryProgrammedStatus.totalProgrammedSets,
-        totalVolume: computeSessionVolumeByLoadMode(
-          activeRoutine,
+      setFinishedSummary(
+        buildSessionFinishSummary({
+          routine: activeRoutine,
           summarySetsSource,
           exerciseDefinitions,
           substitutions,
-          activeSessionRef.current?.exerciseSnapshots
-        ),
-        wasPartial: summaryProgrammedStatus.hasIncompleteProgrammedSets,
-      });
+          exerciseSnapshots: activeSessionRef.current?.exerciseSnapshots,
+        })
+      );
 
       committedLogIdRef.current = null;
       clearActiveSession();

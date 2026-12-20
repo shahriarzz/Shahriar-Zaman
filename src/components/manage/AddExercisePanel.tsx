@@ -19,6 +19,7 @@ import {
   formatMuscleSummary,
 } from '../../utils/exerciseResolver';
 import {
+  Banner,
   Button,
   Card,
   DropdownSelect,
@@ -36,6 +37,11 @@ import {
   TYPOGRAPHY,
 } from '../../styles/tokens';
 import { cn } from '../../lib/utils';
+import {
+  MAX_ASSIGNMENT_SETS,
+  MIN_ASSIGNMENT_SETS,
+  clampAssignmentSetCount,
+} from './workoutEditorHelpers';
 
 const MUSCLE_OPTIONS: DropdownSelectOption<MuscleGroup>[] = ALL_MUSCLE_GROUPS.map((m) => ({
   value: m,
@@ -69,6 +75,8 @@ export interface AddExercisePanelProps {
   newExTrackingMode: ExerciseTrackingMode;
   newExSets: number;
   newExReps: string;
+  isCreatingExercise?: boolean;
+  createExerciseError?: string | null;
   onAddModeChange: (mode: 'pick' | 'new') => void;
   onSearchQueryChange: (q: string) => void;
   onNewExNameChange: (val: string) => void;
@@ -95,6 +103,8 @@ export const AddExercisePanel: React.FC<AddExercisePanelProps> = ({
   newExTrackingMode,
   newExSets,
   newExReps,
+  isCreatingExercise = false,
+  createExerciseError = null,
   onAddModeChange,
   onSearchQueryChange,
   onNewExNameChange,
@@ -186,12 +196,16 @@ export const AddExercisePanel: React.FC<AddExercisePanelProps> = ({
       </div>
     ) : (
       <div className="space-y-3">
+        {createExerciseError && (
+          <Banner variant="destructive" size="compact" title={createExerciseError} />
+        )}
         <Grid cols={1} colsMd={2} gap="sm">
           <Input
             label="Exercise Name"
             placeholder="e.g. Dumbbell Hammer Curl"
             value={newExName}
             onChange={(e) => onNewExNameChange(e.target.value)}
+            disabled={isCreatingExercise}
             required
           />
           <div className="space-y-1">
@@ -233,15 +247,18 @@ export const AddExercisePanel: React.FC<AddExercisePanelProps> = ({
           <Input
             label="Initial Sets"
             type="number"
-            min={1}
-            max={30}
+            min={MIN_ASSIGNMENT_SETS}
+            max={MAX_ASSIGNMENT_SETS}
+            step={1}
             value={newExSets}
-            onChange={(e) => onNewExSetsChange(parseInt(e.target.value, 10) || 3)}
+            disabled={isCreatingExercise}
+            onChange={(e) => onNewExSetsChange(clampAssignmentSetCount(e.target.value, newExSets))}
           />
           <Input
             label="Initial Rep Range"
             value={newExReps}
             placeholder="e.g. 10–12"
+            disabled={isCreatingExercise}
             onChange={(e) => onNewExRepsChange(e.target.value)}
           />
         </Grid>
@@ -250,6 +267,7 @@ export const AddExercisePanel: React.FC<AddExercisePanelProps> = ({
           <Button
             variant="ghost"
             size="sm"
+            disabled={isCreatingExercise}
             onClick={onClose}
             className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[32px] sm:min-w-0')}
           >
@@ -258,11 +276,12 @@ export const AddExercisePanel: React.FC<AddExercisePanelProps> = ({
           <Button
             variant="primary"
             size="sm"
-            disabled={!newExName.trim()}
+            loading={isCreatingExercise}
+            disabled={!newExName.trim() || isCreatingExercise}
             onClick={() => void onCreateCustomAndAdd()}
             className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[32px] sm:min-w-0')}
           >
-            Create & Add Exercise
+            {isCreatingExercise ? 'Creating...' : 'Create & Add Exercise'}
           </Button>
         </div>
       </div>

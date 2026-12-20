@@ -21,7 +21,8 @@ import { Layout } from '../components/Layout';
 import { ExerciseEditor } from '../components/manage/ExerciseEditor';
 import { PrivacyPolicyModal } from '../components/manage/PrivacyPolicyModal';
 import { SessionView } from '../components/SessionView';
-import { areAllProgrammedSetsDone, getSessionSetCounts } from '../utils/sessionSelectors';
+import { getSessionSetCounts } from '../utils/sessionSelectors';
+import { getProgrammedFinishStatus } from '../utils/fitnessDerivedSelectors';
 import { ActiveSessionProvider } from '../context/ActiveSessionContext';
 import { ConfirmProvider } from '../context/ConfirmContext';
 import { FitnessContext } from '../context/FitnessContext';
@@ -1635,10 +1636,14 @@ describe('Targeted UI Refinement Regression Suite', () => {
       });
 
       // Pure helper invariant checks: missing/shorter-than-programmed AND uncompleted manual extra sets must NOT count as complete
-      expect(areAllProgrammedSetsDone(customWorkout, {})).toBe(false);
+      const isAllProgrammedComplete = (w: Routine, sets: Record<string, any[]>) => {
+        const st = getProgrammedFinishStatus(w, sets);
+        return st.totalProgrammedSets > 0 && !st.hasIncompleteProgrammedSets;
+      };
+      expect(isAllProgrammedComplete(customWorkout, {})).toBe(false);
       expect(getSessionSetCounts(customWorkout, {})).toEqual({ completedSets: 0, targetSets: 2 });
       expect(
-        areAllProgrammedSetsDone(customWorkout, {
+        isAllProgrammedComplete(customWorkout, {
           e1: [{ id: 'only-one', weight: '100', reps: '8', done: true }],
         })
       ).toBe(false);
@@ -1648,7 +1653,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
         })
       ).toEqual({ completedSets: 1, targetSets: 2 });
       expect(
-        areAllProgrammedSetsDone(customWorkout, {
+        isAllProgrammedComplete(customWorkout, {
           e1: [
             { id: 's1', weight: '100', reps: '8', done: true },
             { id: 's2', weight: '100', reps: '8', done: false },
@@ -1656,7 +1661,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
         })
       ).toBe(false);
       expect(
-        areAllProgrammedSetsDone(customWorkout, {
+        isAllProgrammedComplete(customWorkout, {
           e1: [
             { id: 's1', weight: '100', reps: '8', done: true },
             { id: 's2', weight: '100', reps: '8', done: true },
@@ -1673,7 +1678,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
         })
       ).toEqual({ completedSets: 2, targetSets: 3 });
       expect(
-        areAllProgrammedSetsDone(customWorkout, {
+        isAllProgrammedComplete(customWorkout, {
           e1: [
             { id: 's1', weight: '100', reps: '8', done: true },
             { id: 's2', weight: '100', reps: '8', done: true },
@@ -1682,7 +1687,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
         })
       ).toBe(true);
       expect(
-        areAllProgrammedSetsDone(customWorkout, {
+        isAllProgrammedComplete(customWorkout, {
           e1: [
             { id: 's1', weight: '100', reps: '8', done: true },
             { id: 's2', weight: '100', reps: '8', done: true },
@@ -1691,7 +1696,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
         })
       ).toBe(true);
       expect(
-        areAllProgrammedSetsDone(
+        isAllProgrammedComplete(
           makeTestRoutine({
             ...customWorkout,
             exerciseAssignments: [makeTestRoutineExercise({ id: 'e1', exerciseDefinitionId: 'e1', prescribedSets: 0, prescribedReps: '8' })],

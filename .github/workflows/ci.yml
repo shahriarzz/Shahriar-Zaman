@@ -210,8 +210,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run Static Design & UI Regression Checks
-        run: npm run design:check:static
+      - name: Run Focused Design & UI Regression Tests
+        run: npm run design:check:tests
 
       - name: Install Playwright Chromium browser
         run: npx playwright install --with-deps chromium
@@ -227,7 +227,7 @@ jobs:
           path: |
             playwright-report/
             test-results/
-            e2e/design-quality.spec.ts-snapshots/
+            e2e/design-quality-snapshots/
           if-no-files-found: ignore
 
   runtime-smoke-tests:

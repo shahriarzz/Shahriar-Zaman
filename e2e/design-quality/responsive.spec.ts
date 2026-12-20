@@ -250,9 +250,110 @@ test.describe('@design-quality Responsive Geometry & Mobile Hit-Target Audits', 
           '</div>'
       );
       expect(adjacentViolations).toEqual([]);
+
+      // 6. Padding-box clipping: ancestor border-box is 54px high with 10px top/bottom borders -> 34px padding-box
+      const paddingBoxViolations = await runScenario(
+        'padding-box-clip',
+        '<div style="overflow:hidden;box-sizing:border-box;border:10px solid #444;height:54px;width:160px;">' +
+          '<button type="button" style="width:120px;height:48px;">Border Clip</button>' +
+          '</div>'
+      );
+      expect(paddingBoxViolations.some((v) => v.desc === 'Border Clip' && v.hitH <= 34.5)).toBe(true);
+
+      // 7. position:fixed descendant inside non-containing overflow:hidden ancestor is NOT falsely clipped
+      const fixedDescendantViolations = await runScenario(
+        'fixed-descendant',
+        '<div style="overflow:hidden;width:10px;height:10px;">' +
+          '<button type="button" style="position:fixed;top:160px;left:40px;width:64px;height:48px;">Fixed Escape</button>' +
+          '</div>'
+      );
+      expect(fixedDescendantViolations).toEqual([]);
+
+      // 8. ::after with pointer-events:none does NOT artificially inflate a small button to 44px
+      const inertPseudoViolations = await runScenario(
+        'inert-pseudo',
+        '<style>.inert-btn{position:relative;width:24px;height:24px;}.inert-btn::after{content:"";position:absolute;inset:-14px;pointer-events:none;}</style>' +
+          '<div style="padding:24px;"><button type="button" class="inert-btn">Tiny</button></div>'
+      );
+      expect(inertPseudoViolations.some((v) => v.desc === 'Tiny' && v.hitW <= 24.5 && v.hitH <= 24.5)).toBe(true);
+
+      // 9. ::after receiving pointer events expands hit region to >=44x44
+      const activePseudoViolations = await runScenario(
+        'active-pseudo',
+        '<style>.hit-btn{position:relative;width:24px;height:24px;}.hit-btn::after{content:"";position:absolute;inset:-12px;pointer-events:auto;}</style>' +
+          '<div style="padding:24px;"><button type="button" class="hit-btn">Expanded</button></div>'
+      );
+      expect(activePseudoViolations).toEqual([]);
+
+      // 10. Nested overflow clipping intersects every clipping ancestor
+      const nestedClipViolations = await runScenario(
+        'nested-clip',
+        '<div style="overflow:hidden;width:200px;height:80px;">' +
+          '<div style="overflow:auto;width:200px;height:30px;">' +
+          '<button type="button" style="width:120px;height:48px;">Nested Clip</button>' +
+          '</div></div>'
+      );
+      expect(nestedClipViolations.some((v) => v.desc === 'Nested Clip' && v.hitH <= 30.5)).toBe(true);
+
+      // 11. Body-level overflow clipping is respected when auditing a control outside body height
+      await page.evaluate(() => {
+        document.getElementById('mobile-audit-test-root')?.remove();
+        document.body.setAttribute('data-prev-overflow', document.body.style.overflow);
+        document.body.setAttribute('data-prev-height', document.body.style.height);
+        document.body.style.overflow = 'hidden';
+        document.body.style.height = '180px';
+        const wrap = document.createElement('div');
+        wrap.id = 'mobile-audit-body-clip-root';
+        wrap.style.position = 'absolute';
+        wrap.style.top = '260px';
+        wrap.style.left = '20px';
+        wrap.innerHTML = '<button type="button" style="width:120px;height:48px;">Body Clipped</button>';
+        document.body.appendChild(wrap);
+      });
+      const bodyClipViolations = await evaluateMobileInteractiveControls(
+        page,
+        'Fixture:body-clip',
+        390,
+        { rootSelector: '#mobile-audit-body-clip-root', autoScrollDocument: false }
+      );
+      await page.evaluate(() => {
+        document.getElementById('mobile-audit-body-clip-root')?.remove();
+        document.body.style.overflow = document.body.getAttribute('data-prev-overflow') || '';
+        document.body.style.height = document.body.getAttribute('data-prev-height') || '';
+        document.body.removeAttribute('data-prev-overflow');
+        document.body.removeAttribute('data-prev-height');
+      });
+      expect(
+        bodyClipViolations.some((v) => v.desc === 'Body Clipped' && v.reason.includes('clipped-to-zero'))
+      ).toBe(true);
     } finally {
       await page.evaluate(() => {
         document.getElementById('mobile-audit-test-root')?.remove();
+        document.getElementById('mobile-audit-body-clip-root')?.remove();
+      });
+    }
+  });
+
+  test('waitForAnimationsToSettle fails deterministically with diagnostics on paused finite animations', async ({
+    page,
+  }) => {
+    await page.evaluate(() => {
+      const el = document.createElement('div');
+      el.id = 'paused-anim-probe';
+      el.style.width = '20px';
+      el.style.height = '20px';
+      document.body.appendChild(el);
+      const anim = el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 1000, iterations: 1 });
+      anim.pause();
+    });
+
+    try {
+      await expect(waitForAnimationsToSettle(page, '#paused-anim-probe')).rejects.toThrow(
+        /paused-finite-animation.*#paused-anim-probe.*paused/
+      );
+    } finally {
+      await page.evaluate(() => {
+        document.getElementById('paused-anim-probe')?.remove();
       });
     }
   });

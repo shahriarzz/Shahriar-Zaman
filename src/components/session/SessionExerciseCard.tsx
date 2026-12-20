@@ -4,6 +4,7 @@ import { ArrowLeftRight, CheckCircle2, ChevronDown, Plus, Trophy, Zap } from 'lu
 import {
   DistanceUnit,
   ResolvedRoutineExercise,
+  Routine,
   SetLog,
   UnitSystem,
   WorkoutType,
@@ -20,6 +21,7 @@ import {
 import {
   compareExercisePerformanceToPrevious,
   ExerciseSessionHistoryEntry,
+  getProgrammedFinishStatus,
   selectBestPreviousSet,
   WeightPRRecord,
 } from '../../utils/fitnessDerivedSelectors';
@@ -183,22 +185,35 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
 
   const { lastSession, allTimePR } = ghostData || { lastSession: null, allTimePR: null };
   const setsForEx = sets;
-  const rawPrescribedCount =
-    Array.isArray(ex.setPrescriptions) && ex.setPrescriptions.length > 0
-      ? ex.setPrescriptions.length
-      : (ex.prescribedSets ?? ex.sets);
-  const programmedSetCount =
-    typeof rawPrescribedCount === 'number' && Number.isFinite(rawPrescribedCount) && rawPrescribedCount > 0
-      ? Math.floor(rawPrescribedCount)
-      : 0;
   const prescribedRepsLabel = ex.prescribedReps ?? ex.reps ?? '10–12';
-  const programmedRows = setsForEx.slice(0, programmedSetCount);
-  const doneCount = programmedRows.filter((s) => s?.done === true).length;
+  const assignmentRoutineView: Routine = useMemo(
+    () => ({
+      id: '',
+      name: '',
+      type: workoutType,
+      status: 'active',
+      exerciseAssignments: [
+        {
+          id: assignmentKey,
+          exerciseDefinitionId: ex.exerciseDefinitionId || assignmentKey,
+          order: 0,
+          prescribedSets: ex.prescribedSets ?? ex.sets ?? 0,
+          prescribedReps: prescribedRepsLabel,
+          ...(ex.setPrescriptions ? { setPrescriptions: ex.setPrescriptions } : {}),
+        },
+      ],
+      createdAt: 0,
+      updatedAt: 0,
+    }),
+    [assignmentKey, ex.exerciseDefinitionId, ex.prescribedSets, ex.sets, ex.setPrescriptions, prescribedRepsLabel, workoutType]
+  );
+  const programmedStatus = getProgrammedFinishStatus(assignmentRoutineView, {
+    [assignmentKey]: setsForEx,
+  });
+  const programmedSetCount = programmedStatus.totalProgrammedSets;
+  const doneCount = programmedStatus.completedProgrammedSets;
   const totalSets = programmedSetCount;
-  const isDone =
-    programmedSetCount > 0 &&
-    programmedRows.length === programmedSetCount &&
-    doneCount === programmedSetCount;
+  const isDone = programmedSetCount > 0 && !programmedStatus.hasIncompleteProgrammedSets;
 
   const prevIsDoneRef = useRef(false);
   const [justCompleted, setJustCompleted] = useState(false);
