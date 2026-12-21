@@ -337,13 +337,13 @@ export const RecordsAndLifetimeSection: React.FC<RecordsAndLifetimeSectionProps>
               value={lifetimeSets}
               formatValue={(val) => Math.round(val).toLocaleString()}
               accent="zinc"
-              sublabel="Executed sets"
+              sublabel="Completed rows (incl. warm-ups)"
               info={{
                 title: 'Total Sets',
-                measures: 'Cumulative number of completed sets executed across all workouts.',
-                calculation: 'Total sets marked completed inside completed sessions across all load modes.',
+                measures: 'Cumulative number of completed set rows (including warm-ups) executed across all workouts.',
+                calculation: 'Total set rows marked completed inside completed sessions across all load modes, including warm-up sets.',
                 period: 'All-time completed log history.',
-                excludes: 'Unfinished sets, incomplete sessions, and future-dated logs.'
+                excludes: 'Unfinished sets, incomplete sessions, and future-dated logs. Working-set-only counts exclude warm-ups.'
               }}
             />
             <StatCard

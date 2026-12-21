@@ -114,6 +114,8 @@ describe('Step 9 — Regression and Reliability Hardening Test Suite', () => {
           primaryMuscles: ['chest'],
           secondaryMuscles: [],
           equipment: ['dumbbell'],
+          loadMode: 'external',
+          trackingMode: 'weight_reps',
         },
         assign_lat: {
           routineExerciseId: 'assign_lat',
@@ -122,6 +124,8 @@ describe('Step 9 — Regression and Reliability Hardening Test Suite', () => {
           primaryMuscles: ['side_delts'],
           secondaryMuscles: [],
           equipment: ['dumbbell'],
+          loadMode: 'external',
+          trackingMode: 'weight_reps',
         },
       },
       sets: activeSets

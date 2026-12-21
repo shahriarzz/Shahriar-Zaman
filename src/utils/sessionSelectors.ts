@@ -10,10 +10,8 @@ import {
 } from '../types/fitness';
 import {
   createExerciseDefinitionMap,
-  isValidExerciseLoadMode,
-  isValidTrackingMode,
   resolveExercise,
-  resolveExerciseLoadMode,
+  resolveExerciseMetricEligibility,
   resolveRoutineExercise,
   resolveWorkoutExercise,
 } from './exerciseResolver';
@@ -75,8 +73,17 @@ export function calculateSessionPRs({
 
   const collectAssignment = (assignmentKey: string, performedDefId: string, resolvedEx: ResolvedRoutineExercise) => {
     if (!performedDefId || resolvedEx.isUnknown) return;
-    if (resolveExerciseLoadMode(resolvedEx) !== 'external') return;
-    if (resolvedEx.trackingMode && resolvedEx.trackingMode !== 'weight_reps') return;
+    const rawDef = defsMap.get(performedDefId);
+    const eligibility = resolveExerciseMetricEligibility({
+      meta: {
+        loadMode: resolvedEx.loadMode,
+        resolvedLoadMode: resolvedEx.loadMode,
+        trackingMode: resolvedEx.trackingMode,
+        isUnknown: resolvedEx.isUnknown,
+      },
+      rawDef,
+    });
+    if (!eligibility.supportsWeightPR && !eligibility.supportsE1RM) return;
     const todaySets = sessionSets[assignmentKey] || [];
     const validDoneToday: { w: number; r: number }[] = [];
     todaySets.forEach((s) => {
@@ -282,37 +289,24 @@ function resolveVolumeEligibility(
     if (!subDef && !matchingSnap) {
       return null;
     }
-    const loadMode = subDef
-      ? resolveExerciseLoadMode(subDef)
-      : isValidExerciseLoadMode(matchingSnap?.loadMode)
-        ? matchingSnap.loadMode
-        : null;
-    const trackingMode: ExerciseTrackingMode = subDef
-      ? isValidTrackingMode(subDef.trackingMode)
-        ? subDef.trackingMode
-        : 'weight_reps'
-      : isValidTrackingMode(matchingSnap?.trackingMode)
-        ? matchingSnap.trackingMode
-        : 'weight_reps';
-    if (!loadMode) return null;
-    return { loadMode, trackingMode };
+    const eligibility = resolveExerciseMetricEligibility({
+      snapshot: matchingSnap ?? null,
+      rawDef: subDef ?? null,
+    });
+    if (!eligibility.supportsExternalTonnage || !eligibility.loadMode || !eligibility.trackingMode) {
+      return null;
+    }
+    return { loadMode: eligibility.loadMode, trackingMode: eligibility.trackingMode };
   }
 
   // Case 2: Preserved historical snapshot (protects archived sessions from later definition edits/deletions).
+  // Incomplete or invalid snapshots must never be promoted to confirmed external weight/reps metrics.
   if (snap) {
-    const snapDef = snap.exerciseDefinitionId ? defsMap.get(snap.exerciseDefinitionId) : undefined;
-    const loadMode = isValidExerciseLoadMode(snap.loadMode)
-      ? snap.loadMode
-      : snapDef
-        ? resolveExerciseLoadMode(snapDef)
-        : null;
-    const trackingMode: ExerciseTrackingMode = isValidTrackingMode(snap.trackingMode)
-      ? snap.trackingMode
-      : snapDef && isValidTrackingMode(snapDef.trackingMode)
-        ? snapDef.trackingMode
-        : 'weight_reps';
-    if (!loadMode) return null;
-    return { loadMode, trackingMode };
+    const eligibility = resolveExerciseMetricEligibility({ snapshot: snap });
+    if (!eligibility.supportsExternalTonnage || !eligibility.loadMode || !eligibility.trackingMode) {
+      return null;
+    }
+    return { loadMode: eligibility.loadMode, trackingMode: eligibility.trackingMode };
   }
 
   // Case 3: Routine/legacy assignment mapped to canonical ExerciseDefinition.
@@ -323,10 +317,11 @@ function resolveVolumeEligibility(
     return null;
   }
 
-  return {
-    loadMode: resolveExerciseLoadMode(def),
-    trackingMode: isValidTrackingMode(def.trackingMode) ? def.trackingMode : 'weight_reps',
-  };
+  const eligibility = resolveExerciseMetricEligibility({ rawDef: def });
+  if (!eligibility.supportsExternalTonnage || !eligibility.loadMode || !eligibility.trackingMode) {
+    return null;
+  }
+  return { loadMode: eligibility.loadMode, trackingMode: eligibility.trackingMode };
 }
 
 /**

@@ -338,7 +338,7 @@ describe('Canonical Fitness Derived Data Contract Suite (15 Critical Invariants)
     });
 
     const index = buildFitnessIndex([logWithDeletedEx], defsMap);
-    expect(index.lifetimeStats.totalVolume).toBe(500);
+    expect(index.lifetimeStats.totalVolume).toBe(0);
     expect(index.lifetimeStats.totalSets).toBe(1);
   });
 

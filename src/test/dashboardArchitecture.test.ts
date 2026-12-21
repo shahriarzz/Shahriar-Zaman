@@ -10,7 +10,8 @@ import {
 } from '../utils/dashboardSelectors';
 import { buildFitnessIndex } from '../utils/fitnessDerivedSelectors';
 import { SessionLog } from '../types/fitness';
-import { makeTestSessionLog } from './testFixtures';
+import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
+import { makeTestExercise, makeTestSessionLog } from './testFixtures';
 
 describe('Dashboard Architecture & Selectors Suite', () => {
   describe('formatDateStr', () => {
@@ -113,7 +114,10 @@ describe('Dashboard Architecture & Selectors Suite', () => {
         })
       };
 
-      const index = buildFitnessIndex(logs);
+      const index = buildFitnessIndex(logs, createExerciseDefinitionMap([
+        makeTestExercise({ id: 'ex1', name: 'Bench Press', loadMode: 'external', trackingMode: 'weight_reps' }),
+        makeTestExercise({ id: 'ex2', name: 'Cable Row', loadMode: 'external', trackingMode: 'weight_reps' })
+      ]));
       expect(index.lifetimeStats.totalVolume).toBe(2300);
     });
   });

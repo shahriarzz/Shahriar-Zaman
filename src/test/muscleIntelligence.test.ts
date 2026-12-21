@@ -208,6 +208,59 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
       expect(balance.coverage.unclassifiedSets).toBe(1);
     });
 
+    it('distinguishes user_structured custom muscles from app-curated profiles', () => {
+      const customStructured = makeTestExercise({
+        id: 'custom-structured-1',
+        name: 'My Custom Press',
+        target: 'Upper Body',
+        primaryMuscles: ['chest'],
+        secondaryMuscles: ['triceps'],
+      });
+      const modifiedCurated = makeTestExercise({
+        id: 'e1',
+        name: 'Incline DB Press (Customized Muscles)',
+        target: 'Custom Target',
+        primaryMuscles: ['shoulders' as any],
+        secondaryMuscles: ['core'],
+      });
+      expect(resolveExerciseMuscleProfile(customStructured).source).toBe('user_structured');
+      expect(resolveExerciseMuscleProfile(modifiedCurated).source).toBe('user_structured');
+
+      const customDefs = createExerciseDefinitionMap([
+        ...INITIAL_EXERCISE_DEFINITIONS,
+        customStructured,
+        makeTestExercise({ id: 'custom-inferred-2', name: 'Leg Ext', target: 'Quads Isolation', primaryMuscles: [], secondaryMuscles: [] }),
+        makeTestExercise({ id: 'custom-unclassified-2', name: 'Mystery', target: 'Unknown', primaryMuscles: [], secondaryMuscles: [] }),
+      ]);
+      const log: SessionLog = makeTestSessionLog({
+        id: 'log-4-sources',
+        routineId: 'r1',
+        date: '2026-04-10',
+        complete: true,
+        durationMinutes: 40,
+        sets: {
+          e1: [{ id: 's1', weight: '20', reps: '10', done: true }], // curated
+          'custom-structured-1': [{ id: 's2', weight: '30', reps: '10', done: true }, { id: 's3', weight: '30', reps: '10', done: true }], // user_structured
+          'custom-inferred-2': [{ id: 's4', weight: '40', reps: '12', done: true }], // inferred
+          'custom-unclassified-2': [{ id: 's5', weight: '10', reps: '10', done: true }], // unclassified
+        },
+      });
+      const index = buildFitnessIndex([log], customDefs, '2026-04-15');
+      const cov = index.muscleAttributionCoverageByDate['2026-04-10'];
+      expect(cov.curatedSets).toBe(1);
+      expect(cov.userStructuredSets).toBe(2);
+      expect(cov.inferredSets).toBe(1);
+      expect(cov.unclassifiedSets).toBe(1);
+      expect(cov.totalEligibleSets).toBe(5);
+
+      const balance = selectMuscleBalanceForRange(index, '2026-04-01', '2026-04-15');
+      expect(balance.coverage.curatedSets).toBe(1);
+      expect(balance.coverage.userStructuredSets).toBe(2);
+      expect(balance.coverage.inferredSets).toBe(1);
+      expect(balance.coverage.unclassifiedSets).toBe(1);
+      expect(balance.coverage.coveragePercent).toBe(80);
+    });
+
     it('returns coveragePercent as null when totalEligibleSets is 0 instead of false 100%', () => {
       const emptyIndex = buildFitnessIndex([], defsMap, '2026-04-15');
       const balance = selectMuscleBalanceForRange(emptyIndex, '2026-04-01', '2026-04-15');
@@ -556,10 +609,10 @@ describe('Muscle Intelligence & Workload Recovery Analytics', () => {
           '2026-04-15': { calves: 1.0 } as any, // outside
         },
         muscleAttributionCoverageByDate: {
-          '2026-04-01': { curatedSets: 1, inferredSets: 0, unclassifiedSets: 0, totalEligibleSets: 1 },
-          '2026-04-07': { curatedSets: 1, inferredSets: 0, unclassifiedSets: 0, totalEligibleSets: 1 },
-          '2026-04-14': { curatedSets: 2, inferredSets: 0, unclassifiedSets: 0, totalEligibleSets: 2 },
-          '2026-04-15': { curatedSets: 1, inferredSets: 0, unclassifiedSets: 0, totalEligibleSets: 1 },
+          '2026-04-01': { curatedSets: 1, userStructuredSets: 0, inferredSets: 0, unclassifiedSets: 0, totalEligibleSets: 1 },
+          '2026-04-07': { curatedSets: 1, userStructuredSets: 0, inferredSets: 0, unclassifiedSets: 0, totalEligibleSets: 1 },
+          '2026-04-14': { curatedSets: 2, userStructuredSets: 0, inferredSets: 0, unclassifiedSets: 0, totalEligibleSets: 2 },
+          '2026-04-15': { curatedSets: 1, userStructuredSets: 0, inferredSets: 0, unclassifiedSets: 0, totalEligibleSets: 1 },
         },
       };
 

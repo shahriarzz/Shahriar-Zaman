@@ -15,7 +15,8 @@ import * as useAnalyticsDataModule from '../hooks/useAnalyticsData';
 import * as useFitnessDerivedDataModule from '../hooks/useFitnessDerivedData';
 import { useCalendarGrid } from '../hooks/useCalendarGrid';
 import { Routine } from '../types/fitness';
-import { createMockFitnessContext, makeTestSessionLog } from './testFixtures';
+import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
+import { createMockFitnessContext, makeTestExercise, makeTestSessionLog } from './testFixtures';
 
 function createMockAggregatedData(overrides: Partial<any> = {}) {
   return {
@@ -473,18 +474,28 @@ describe('Tab Scroll Reset & Analytics Stat Grid Regression Suite', () => {
 
   describe('4. useCalendarGrid Simplification & Analytics Heatmap Preservation', () => {
     it('returns strictly monthStart, days, logsByDateMap, and dayDetailMap without dead fields while Analytics computes heatmap intensities', () => {
-      const idx = buildFitnessIndex({
-        log_1: makeTestSessionLog({
-          id: 'log_1',
-          routineId: 'push-a',
-          date: '2026-10-15',
-          complete: true,
-          durationMinutes: 45,
-          sets: {
-            'ex-bench': [{ id: 's1', weight: '100', reps: '5', done: true }]
-          }
-        })
-      });
+      const idx = buildFitnessIndex(
+        {
+          log_1: makeTestSessionLog({
+            id: 'log_1',
+            routineId: 'push-a',
+            date: '2026-10-15',
+            complete: true,
+            durationMinutes: 45,
+            sets: {
+              'ex-bench': [{ id: 's1', weight: '100', reps: '5', done: true }]
+            }
+          })
+        },
+        createExerciseDefinitionMap([
+          makeTestExercise({
+            id: 'ex-bench',
+            name: 'Barbell Bench Press',
+            loadMode: 'external',
+            trackingMode: 'weight_reps'
+          })
+        ])
+      );
       const workoutMap = new Map<string, Routine>(INITIAL_ROUTINES.map((w): [string, Routine] => [w.id, w]));
 
       let gridResult: any;
@@ -516,6 +527,14 @@ describe('Tab Scroll Reset & Analytics Stat Grid Regression Suite', () => {
 
       // Analytics useAnalyticsData composes logVolMap and maxDayVol for Monthly Intensity Heatmap
       const mockFitness = createMockFitnessContext({
+        exerciseDefinitions: [
+          makeTestExercise({
+            id: 'ex-bench',
+            name: 'Barbell Bench Press',
+            loadMode: 'external',
+            trackingMode: 'weight_reps'
+          })
+        ],
         logs: {
           log_1: makeTestSessionLog({
             id: 'log_1',

@@ -94,7 +94,6 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     unitSystem,
     activeProgram,
     programScheduleResolver,
-    priorityExercises,
     selectable1RMExercises,
     active1RMExerciseId,
     resolved1RMExerciseName,
@@ -121,13 +120,10 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   });
 
   const liftSelectorOptions = useMemo(() => {
-    if (selectable1RMExercises && selectable1RMExercises.length > 0) {
-      return selectable1RMExercises;
-    }
-    return priorityExercises
-      .filter((ex) => (ex.resolvedLoadMode ?? index.exerciseMetaById.get(ex.id)?.resolvedLoadMode ?? 'external') === 'external')
-      .map((ex) => ({ id: ex.id, name: ex.name }));
-  }, [selectable1RMExercises, priorityExercises, index.exerciseMetaById]);
+    return selectable1RMExercises && selectable1RMExercises.length > 0
+      ? selectable1RMExercises
+      : [];
+  }, [selectable1RMExercises]);
 
   const active1RMExerciseName =
     resolved1RMExerciseName ||

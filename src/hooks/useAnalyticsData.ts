@@ -66,17 +66,11 @@ export function useAnalyticsData({
     [index, priorityExercises, selected1RMExerciseId]
   );
 
-  const active1RMExerciseId =
-    default1RMSelection.selectedId ||
-    selected1RMExerciseId ||
-    priorityExercises.find((ex) => ex.resolvedLoadMode === 'external')?.id ||
-    priorityExercises[0]?.id ||
-    '';
+  const active1RMExerciseId = default1RMSelection.selectedId || '';
 
   const resolved1RMExerciseName =
     default1RMSelection.selectedName ||
-    priorityExercises.find((e) => e.id === active1RMExerciseId)?.name ||
-    index.exerciseMetaById.get(active1RMExerciseId)?.name ||
+    (active1RMExerciseId ? index.exerciseMetaById.get(active1RMExerciseId)?.name : '') ||
     '';
 
   // 1. Time Range Slice & Aggregated Metrics via selector over canonical index

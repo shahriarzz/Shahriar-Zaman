@@ -364,7 +364,8 @@ describe('Migration Regression Fixtures Suite (All Supported Legacy Formats)', (
     // Index builds cleanly without runtime exception
     const defsMap = createExerciseDefinitionMap(data.exerciseDefinitions);
     const index = buildFitnessIndex(data.logs, defsMap);
-    expect(selectLifetimeStats(index).totalVolume).toBe(250);
+    expect(selectLifetimeStats(index).totalVolume).toBe(0);
+    expect(selectLifetimeStats(index).totalSets).toBeGreaterThan(0);
   });
 
   it('Fixture E: Upgrades V2 schema cleanly to V3 without losing definitions, routines, or logs', () => {

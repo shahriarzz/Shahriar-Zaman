@@ -119,6 +119,7 @@ function createAnalyticsFixture(overrides: {
     activeProgram: createInitialProgram('2026-10-01'),
     coreWorkoutByCycleDayMap: new Map(),
     priorityExercises: [{ id: 'ex-bench', name: 'Barbell Bench Press', target: 'Chest' }],
+    selectable1RMExercises: [{ id: 'ex-bench', name: 'Barbell Bench Press', target: 'Chest', latestDate: '2026-10-26', pointsCount: 24, isPriority: true }],
     active1RMExerciseId: 'ex-bench',
     aggregated: {
       totalLogsCount: 10,
@@ -816,7 +817,18 @@ describe('Targeted UI Refinement Regression Suite', () => {
           }),
         },
       });
-      const idx = buildFitnessIndex(mockFitness.logs);
+      const idx = buildFitnessIndex(mockFitness.logs, new Map([
+        ['bench-press', {
+          id: 'bench-press',
+          name: 'Barbell Bench Press',
+          target: 'Chest',
+          primaryMuscles: ['chest'],
+          secondaryMuscles: ['triceps'],
+          equipment: ['barbell'],
+          loadMode: 'external',
+          trackingMode: 'weight_reps',
+        }],
+      ]));
 
       vi.spyOn(useFitnessDerivedDataModule, 'useFitnessDerivedData').mockReturnValue({
         sortedLogs: Object.values(mockFitness.logs).sort((a, b) => b.date.localeCompare(a.date)),
@@ -2158,7 +2170,8 @@ describe('Targeted UI Refinement Regression Suite', () => {
       });
       expect(document.body.textContent).toContain('4 elapsed Mon–Sun weeks (2026-09-28 to 2026-10-25)');
       expect(document.body.textContent).toContain('View Performance Insights');
-      expect(document.body.innerHTML).toContain(SEMANTIC_PALETTE.indigo.bgSubtle);
+      expect(document.body.innerHTML).toContain(SEMANTIC_PALETTE.indigo.textLight);
+      expect(document.body.innerHTML).toMatch(/rgba\(99,\s*102,\s*241|#6366f122/i);
       const closeBtn = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Close') as HTMLButtonElement;
       act(() => {
         closeBtn.click();
@@ -2422,7 +2435,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
             categoryDistributionGroups: [],
             wseByMuscle: {} as any,
             totalWSE: 10,
-            attributionCoverage: { curatedSets: 12, inferredSets: 0, unclassifiedSets: 0, totalEligibleSets: 12, coveragePercent: 100 },
+            attributionCoverage: { curatedSets: 12, userStructuredSets: 0, inferredSets: 0, unclassifiedSets: 0, totalEligibleSets: 12, coveragePercent: 100 },
             volumeWoWPct: null,
             volumeWoWDelta: null,
             setsWoWDelta: null,
@@ -2455,7 +2468,7 @@ describe('Targeted UI Refinement Regression Suite', () => {
             categoryDistributionGroups: [],
             wseByMuscle: {} as any,
             totalWSE: 6,
-            attributionCoverage: { curatedSets: 6, inferredSets: 0, unclassifiedSets: 0, totalEligibleSets: 6, coveragePercent: 100 },
+            attributionCoverage: { curatedSets: 6, userStructuredSets: 0, inferredSets: 0, unclassifiedSets: 0, totalEligibleSets: 6, coveragePercent: 100 },
             volumeWoWPct: -65,
             volumeWoWDelta: -1300,
             setsWoWDelta: -6,

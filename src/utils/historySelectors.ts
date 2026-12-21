@@ -8,7 +8,6 @@ import {
 } from '../types/tabViewState';
 import {
   calculateE1RM,
-  calculateSetsVolume,
   dk,
   getRollingDateRange,
   isCompletedSession,
@@ -28,6 +27,7 @@ import {
   ExerciseLoadCapability,
   ExerciseLoadClassification,
   classifyExerciseCapability,
+  resolveExerciseMetricEligibility,
 } from './exerciseResolver';
 import {
   E1RMPRRecord,
@@ -181,8 +181,8 @@ export interface ExerciseDetailModel {
   entry: ExerciseIndexEntry;
   classification: ExerciseLoadClassification;
   availableMetrics: HistoryMetricConfig[];
-  activeMetric: HistoryExerciseMetric;
-  activeMetricConfig: HistoryMetricConfig;
+  activeMetric: HistoryExerciseMetric | null;
+  activeMetricConfig: HistoryMetricConfig | null;
   chartPoints: ExerciseChartPoint[];
   allTimeHistoryRows: ExerciseDetailHistoryRow[];
   weightPR: WeightPRRecord | null;
@@ -267,7 +267,6 @@ export function compileMonthlySummaries({
 }): MonthlySummary[] {
   const cutoffToday = resolveTodayCutoff(todayStr);
   const summaries: Record<string, MonthlySummary> = {};
-  const fallbackVolumeByMonth = new Map<string, number>();
 
   const eligibleCompletedLogs = (sortedLogs || []).filter(
     (log) => isCompletedSession(log) && Boolean(log.date) && log.date <= cutoffToday
@@ -309,8 +308,6 @@ export function compileMonthlySummaries({
     const routineMeta = resolveLogRoutineMeta(log, routineMap);
     summary.workoutsByType[routineMeta.type] = (summary.workoutsByType[routineMeta.type] || 0) + 1;
 
-    let fallbackLogVolume = 0;
-
     Object.entries(log.sets || {}).forEach(([assignmentKey, sets]) => {
       const doneSets = (sets as SetLog[]).filter((s) => s.done);
       if (doneSets.length === 0) return;
@@ -321,11 +318,9 @@ export function compileMonthlySummaries({
       const meta = exerciseMetaById.get(performedDefId);
       const normId = meta?.id || performedDefId;
       const exerciseName = snap?.name || meta?.name || 'Deleted or Custom Exercise';
-      const loadMode = snap?.loadMode ?? meta?.resolvedLoadMode ?? 'external';
+      const eligibility = resolveExerciseMetricEligibility({ snapshot: snap, meta });
 
-      fallbackLogVolume += calculateSetsVolume(workingDoneSets, loadMode);
-
-      if (loadMode === 'external') {
+      if (eligibility.supportsWeightPR) {
         let logMaxWeight = 0;
         for (const s of workingDoneSets) {
           const w = parseStrictWeight(s.weight, 0.0001, 5000);
@@ -341,11 +336,6 @@ export function compileMonthlySummaries({
         }
       }
     });
-
-    fallbackVolumeByMonth.set(
-      monthKey,
-      (fallbackVolumeByMonth.get(monthKey) || 0) + fallbackLogVolume
-    );
   });
 
   Object.values(summaries).forEach((summary) => {
@@ -354,11 +344,9 @@ export function compileMonthlySummaries({
     const monthStart = `${summary.monthKey}-01`;
     const monthEnd = `${summary.monthKey}-${String(lastDayOfCurMonth).padStart(2, '0')}`;
     const canonicalVol =
-      typeof getVolumeForRange === 'function' ? getVolumeForRange(monthStart, monthEnd) : undefined;
+      typeof getVolumeForRange === 'function' ? getVolumeForRange(monthStart, monthEnd) : 0;
     summary.totalVolume =
-      typeof canonicalVol === 'number' && Number.isFinite(canonicalVol)
-        ? canonicalVol
-        : (fallbackVolumeByMonth.get(summary.monthKey) || 0);
+      typeof canonicalVol === 'number' && Number.isFinite(canonicalVol) ? canonicalVol : 0;
   });
 
   return Object.values(summaries).sort((a, b) => b.monthKey.localeCompare(a.monthKey));
@@ -521,6 +509,15 @@ export function getAvailableMetricsForExercise(
   classification: ExerciseLoadClassification,
   unitSystem: UnitSystem = 'metric'
 ): HistoryMetricConfig[] {
+  if (
+    classification.capability === 'duration' ||
+    classification.capability === 'distance' ||
+    classification.capability === 'unknown' ||
+    classification.isUnknown === true
+  ) {
+    return [];
+  }
+
   const configs = getHistoryMetricConfigs(unitSystem);
   if (classification.capability === 'weighted') {
     return [
@@ -546,7 +543,15 @@ export function getAvailableMetricsForExercise(
 
 export function getDefaultMetricForExercise(
   classification: ExerciseLoadClassification
-): HistoryExerciseMetric {
+): HistoryExerciseMetric | null {
+  if (
+    classification.capability === 'duration' ||
+    classification.capability === 'distance' ||
+    classification.capability === 'unknown' ||
+    classification.isUnknown === true
+  ) {
+    return null;
+  }
   return classification.capability === 'weighted' ? 'e1rm' : 'bestSetReps';
 }
 
@@ -603,7 +608,7 @@ function formatLatestPerformanceSummary(
   const workingSets = latestSession.sets.filter((s) => s.done && s.setType !== 'warmup');
   const candidateSets = workingSets.length > 0 ? workingSets : latestSession.sets.filter((s) => s.done);
 
-  if (trackingMode === 'duration') {
+  if (trackingMode === 'duration' || classification.capability === 'duration') {
     let bestSec = 0;
     for (const s of candidateSets) {
       if (typeof s.durationSeconds === 'number' && s.durationSeconds > bestSec) {
@@ -613,9 +618,10 @@ function formatLatestPerformanceSummary(
     if (bestSec > 0) {
       return formatDurationSeconds(bestSec);
     }
+    return `${latestSession.doneSetsCount} sets`;
   }
 
-  if (trackingMode === 'distance') {
+  if (trackingMode === 'distance' || classification.capability === 'distance') {
     let bestDist = 0;
     for (const s of candidateSets) {
       if (typeof s.distanceMeters === 'number' && s.distanceMeters > bestDist) {
@@ -625,6 +631,11 @@ function formatLatestPerformanceSummary(
     if (bestDist > 0) {
       return formatDistance(bestDist, distanceUnit);
     }
+    return `${latestSession.doneSetsCount} sets`;
+  }
+
+  if (classification.capability === 'unknown' || classification.isUnknown === true) {
+    return `${latestSession.doneSetsCount} sets`;
   }
 
   if (classification.capability === 'weighted') {
@@ -954,13 +965,30 @@ export function selectExerciseDetailModel({
   if (eligibleNewestFirst.length === 0) return null;
 
   const classification = classifyExerciseCapability(entry.resolvedExercise, entry, cutoffToday);
-  const availableMetrics = getAvailableMetricsForExercise(classification, unitSystem);
-  const fallbackMetric = getDefaultMetricForExercise(classification);
+  const eligibility = resolveExerciseMetricEligibility({ meta: entry.resolvedExercise });
+  const hasSnapshotExternal = Boolean(entry.hasSnapshotEligibleE1RM);
+  const effectiveClassification =
+    hasSnapshotExternal && classification.capability !== 'weighted'
+      ? {
+          ...classification,
+          loadMode: 'external' as const,
+          capability: 'weighted' as const,
+          isBodyweight: false,
+          isAssisted: false,
+          isUnknown: false,
+          trackingMode: 'weight_reps' as const,
+        }
+      : classification;
+  const supportsExternalStrength =
+    effectiveClassification.capability === 'weighted' &&
+    (hasSnapshotExternal || (eligibility.supportsE1RM && eligibility.supportsWeightPR));
+  const availableMetrics = getAvailableMetricsForExercise(effectiveClassification, unitSystem);
+  const fallbackMetric = getDefaultMetricForExercise(effectiveClassification);
   const activeMetric =
     requestedMetric && availableMetrics.some((m) => m.value === requestedMetric)
       ? requestedMetric
       : fallbackMetric;
-  const activeMetricConfig = getHistoryMetricConfigs(unitSystem)[activeMetric];
+  const activeMetricConfig = activeMetric ? getHistoryMetricConfigs(unitSystem)[activeMetric] : null;
 
   const logById = buildLogByIdMap(index.sortedLogsDescending);
   const exercisePREvents = (prEvents || []).filter(
@@ -995,15 +1023,23 @@ export function selectExerciseDetailModel({
       routineMap
     );
 
-    const repSummary = summarizeSessionRepsAndLoad(session.sets, unitSystem);
-    const { value: metricValue, setDetail: metricDetail } = computeSessionMetricValue(
-      session,
-      activeMetric,
-      classification,
-      unitSystem
-    );
+    const repSummary =
+      eligibility.supportsRepTracking
+        ? summarizeSessionRepsAndLoad(session.sets, unitSystem)
+        : {
+            bestSetReps: 0,
+            totalReps: 0,
+            bestAddedLoad: 0,
+            bestRepsSetDetail: '',
+            bestAddedLoadDetail: '',
+          };
+    const { value: metricValue, setDetail: metricDetail } =
+      activeMetric !== null && activeMetricConfig !== null
+        ? computeSessionMetricValue(session, activeMetric, classification, unitSystem)
+        : { value: null, setDetail: '' };
 
     if (
+      eligibility.supportsRepTracking &&
       repSummary.bestSetReps > 0 &&
       (!bestRepPerformance || repSummary.bestSetReps > bestRepPerformance.reps)
     ) {
@@ -1015,7 +1051,7 @@ export function selectExerciseDetailModel({
       };
     }
 
-    if (classification.capability === 'weighted') {
+    if (supportsExternalStrength) {
       for (const s of session.sets) {
         if (!s.done || s.setType === 'warmup') continue;
         const w = parseStrictWeight(s.weight, 0.0001, 5000);
@@ -1052,6 +1088,7 @@ export function selectExerciseDetailModel({
         }
       }
     } else if (
+      classification.capability === 'bodyweight_assisted' &&
       classification.hasMeaningfulAddedLoad &&
       !classification.isAssisted &&
       repSummary.bestAddedLoad > 0
@@ -1091,7 +1128,7 @@ export function selectExerciseDetailModel({
     );
 
     let prBadgeLabel: string | null = null;
-    if (classification.capability === 'weighted' && matchedPRs.length > 0) {
+    if (supportsExternalStrength && matchedPRs.length > 0) {
       const hasWeight = matchedPRs.some((p) => p.isWeightPR);
       const hasE1RM = matchedPRs.some((p) => p.isE1RMPR);
       if (hasWeight && hasE1RM) prBadgeLabel = 'PR PEAK';
@@ -1112,9 +1149,9 @@ export function selectExerciseDetailModel({
       workoutType,
       sets: session.sets,
       doneSetsCount: session.doneSetsCount,
-      maxW: session.maxW,
-      maxE1RM: session.maxE1RM,
-      volume: session.volume,
+      maxW: supportsExternalStrength ? session.maxW : 0,
+      maxE1RM: supportsExternalStrength ? session.maxE1RM : 0,
+      volume: supportsExternalStrength ? session.volume : 0,
       bestSetReps: repSummary.bestSetReps,
       totalReps: repSummary.totalReps,
       bestAddedLoad: repSummary.bestAddedLoad,
@@ -1126,6 +1163,7 @@ export function selectExerciseDetailModel({
     rowsOldestFirst.push(row);
 
     if (
+      activeMetricConfig !== null &&
       metricValue !== null &&
       (!rangeWindow || (session.date >= rangeWindow.start && session.date <= rangeWindow.end))
     ) {

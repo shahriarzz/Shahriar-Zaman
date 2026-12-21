@@ -1093,6 +1093,60 @@ export function calculateSetsVolume(
 }
 
 /**
+ * Canonical set-row count breakdown.
+ * - completedSetRows: all completed set rows (done: true), including warm-ups.
+ * - completedWorkingSets: completed non-warmup working sets (done: true && setType !== 'warmup').
+ * - eligibleSetRows: all valid logged set rows (both done: true and done: false) used as completion denominators.
+ */
+export interface SetRowCounts {
+  completedSetRows: number;
+  completedWorkingSets: number;
+  eligibleSetRows: number;
+}
+
+export function countSetRows(
+  sets: (Partial<SetLog> | null | undefined)[] | null | undefined
+): SetRowCounts {
+  if (!Array.isArray(sets) || sets.length === 0) {
+    return { completedSetRows: 0, completedWorkingSets: 0, eligibleSetRows: 0 };
+  }
+  let completedSetRows = 0;
+  let completedWorkingSets = 0;
+  let eligibleSetRows = 0;
+  for (let i = 0; i < sets.length; i++) {
+    const s = sets[i];
+    if (!s) continue;
+    eligibleSetRows++;
+    if (s.done) {
+      completedSetRows++;
+      if (s.setType !== 'warmup') {
+        completedWorkingSets++;
+      }
+    }
+  }
+  return { completedSetRows, completedWorkingSets, eligibleSetRows };
+}
+
+export function countSessionSetRows(
+  log: Pick<SessionLog, 'sets'> | null | undefined
+): SetRowCounts {
+  if (!log || !log.sets || typeof log.sets !== 'object') {
+    return { completedSetRows: 0, completedWorkingSets: 0, eligibleSetRows: 0 };
+  }
+  let completedSetRows = 0;
+  let completedWorkingSets = 0;
+  let eligibleSetRows = 0;
+  const entries = Object.values(log.sets);
+  for (let i = 0; i < entries.length; i++) {
+    const c = countSetRows(entries[i]);
+    completedSetRows += c.completedSetRows;
+    completedWorkingSets += c.completedWorkingSets;
+    eligibleSetRows += c.eligibleSetRows;
+  }
+  return { completedSetRows, completedWorkingSets, eligibleSetRows };
+}
+
+/**
  * Calculates Estimated 1RM (e1RM) using the standard Epley formula:
  * e1RM = weight * (1 + reps / 30) for reps > 1, or weight for reps === 1.
  * Capped at 30 reps for realism.

@@ -16,7 +16,12 @@ import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { useFitness } from '../context/FitnessContext';
 import { useFitnessDerivedData } from '../hooks/useFitnessDerivedData';
 import { WORKOUT_COLORS } from '../utils/fitnessHelpers';
-import { parseStrictWeight } from '../utils/fitnessCalculations';
+import {
+  countSessionSetRows,
+  isCompletedSession,
+  parseStrictWeight,
+} from '../utils/fitnessCalculations';
+import { selectSessionExternalVolume } from '../utils/fitnessDerivedSelectors';
 import { resolveCalendarDayStatus } from '../utils/calendarHelpers';
 import {
   formatCompactTonnage,
@@ -74,6 +79,7 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
   const todayDate = currentDate || new Date();
   const [currentMonth, setCurrentMonth] = useState<Date>(() => todayDate);
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
+  const [selectedLogId, setSelectedLogId] = useState<string | null>(null);
   const shouldReduceMotion = useReducedMotion();
 
   // 1. Shared Calendar Grid hook for month dates and log mapping consuming canonical FitnessIndex
@@ -132,7 +138,22 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
 
   // 4. Selected date analysis
   const selectedDateStr = selectedDate ? format(selectedDate, 'yyyy-MM-dd') : null;
-  const selectedLog = selectedDateStr ? (logsByDateMap.get(selectedDateStr) || null) : null;
+  const selectedDayDetail = selectedDateStr ? (dayDetailMap[selectedDateStr] ?? null) : null;
+  const selectedDateLogs = selectedDayDetail?.logs ?? [];
+  const selectedLog = useMemo(() => {
+    if (selectedDateLogs.length === 0) return null;
+    if (selectedLogId) {
+      const exact = selectedDateLogs.find((l) => l.id === selectedLogId);
+      if (exact) return exact;
+    }
+    return (
+      selectedDayDetail?.completedLogs[0] ||
+      selectedDayDetail?.incompleteLogs[0] ||
+      selectedDayDetail?.futureLogs[0] ||
+      selectedDateLogs[0] ||
+      null
+    );
+  }, [selectedDateLogs, selectedLogId, selectedDayDetail]);
   const selectedDayState = selectedDateStr ? (activeResolver?.getDayState(selectedDateStr) ?? null) : null;
   const expectedWoForSelected = selectedDayState?.expectedRoutine ?? null;
   const isSelectedScheduledRest = Boolean(
@@ -145,10 +166,25 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
   const isSelectedDateToday = selectedDate ? isSameDay(selectedDate, todayDate) : false;
   const isSelectedDatePast = selectedDate && !isSelectedDateToday && !isSelectedDateFuture;
 
-  // Canonical completed / planned sets and volume for selected date from index
-  const selectedDoneSets = selectedDateStr ? (index.completedSetsByDate[selectedDateStr] ?? 0) : 0;
-  const selectedPlannedSets = selectedDateStr ? (index.plannedSetsByDate[selectedDateStr] ?? 0) : 0;
-  const selectedDayVolume = selectedDateStr ? (index.volumeByDate[selectedDateStr] ?? 0) : 0;
+  // Per-session counts and external volume derived strictly from the currently selected SessionLog
+  const selectedLogIsCompleted = selectedLog
+    ? !isSelectedDateFuture && isCompletedSession(selectedLog)
+    : false;
+  const selectedLogCounts = useMemo(
+    () => countSessionSetRows(selectedLog),
+    [selectedLog]
+  );
+  const selectedLogVolume = useMemo(
+    () => selectSessionExternalVolume(selectedLog, index.exerciseMetaById),
+    [selectedLog, index.exerciseMetaById]
+  );
+
+  // Combined Day Total across completed sessions only (never mixed into a single-session summary)
+  const dayCompletedCount = selectedDayDetail?.completedCount ?? 0;
+  const dayIncompleteCount = selectedDayDetail?.incompleteCount ?? 0;
+  const dayTotalCompletedVolume = selectedDateStr ? (index.volumeByDate[selectedDateStr] ?? 0) : 0;
+  const dayTotalCompletedSets = selectedDateStr ? (index.completedSetsByDate[selectedDateStr] ?? 0) : 0;
+  const dayTotalCompletedWorkingSets = selectedDateStr ? (index.completedWorkingSetsByDate?.[selectedDateStr] ?? 0) : 0;
 
   return (
     <Stack spacing="md" className="pt-0 pb-6">
@@ -413,14 +449,22 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                     <>
                       <Badge
                         label={
-                          selectedLog.complete
+                          selectedLogIsCompleted
                             ? 'COMPLETED SESSION'
-                            : `PARTIAL (${selectedDoneSets}/${selectedPlannedSets || selectedDoneSets} SETS)`
+                            : `PARTIAL (${selectedLogCounts.completedSetRows}/${selectedLogCounts.eligibleSetRows || selectedLogCounts.completedSetRows} SETS)`
                         }
-                        color={selectedLog.complete ? 'emerald' : 'zinc'}
+                        color={selectedLogIsCompleted ? 'emerald' : 'amber'}
                         variant="subtle"
                         size="md"
                       />
+                      {selectedDateLogs.length > 1 && (
+                        <Badge
+                          label={`${selectedDateLogs.length} SESSIONS LOGGED`}
+                          color="zinc"
+                          variant="subtle"
+                          size="md"
+                        />
+                      )}
                       {isSelectedDateToday && (
                         <Badge label="TODAY" color="orange" variant="subtle" size="md" />
                       )}
@@ -461,6 +505,64 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
 
               {/* Scrollable Content Area: PRIMARY Exercise List, SECONDARY Stats below */}
               <div className="flex-1 p-5 overflow-y-auto space-y-5">
+                {/* Multi-session picker when more than one session exists on this date */}
+                {selectedDateLogs.length > 1 && (
+                  <div className="space-y-2" data-testid="calendar-session-picker">
+                    <span className={cn(TYPOGRAPHY.label, "block")}>
+                      Sessions on this date ({selectedDateLogs.length})
+                    </span>
+                    <div className="space-y-1.5">
+                      {selectedDateLogs.map((logItem, idx) => {
+                        const rId = logItem.routineId || (logItem as { workoutId?: string }).workoutId || '';
+                        const wo = rId ? effectiveRoutineMap.get(rId) : undefined;
+                        const snapName = logItem.routineSnapshot?.name?.trim();
+                        const hasRealSnap = Boolean(snapName) && snapName !== 'Archived / Removed Routine';
+                        const itemName = hasRealSnap ? snapName! : (wo?.name || `Session ${idx + 1}`);
+                        const itemCompleted = !isSelectedDateFuture && isCompletedSession(logItem);
+                        const itemCounts = countSessionSetRows(logItem);
+                        const itemVol = selectSessionExternalVolume(logItem, index.exerciseMetaById);
+                        const isActive = selectedLog?.id === logItem.id;
+                        return (
+                          <button
+                            key={logItem.id || `sess-${idx}`}
+                            type="button"
+                            onClick={() => {
+                              haptics.selection();
+                              setSelectedLogId(logItem.id);
+                            }}
+                            aria-pressed={isActive}
+                            className={cn(
+                              "w-full text-left border px-3 py-2 flex items-center justify-between gap-2 cursor-pointer",
+                              RADIUS.button,
+                              TRANSITION.colors,
+                              FOCUS.visible,
+                              isActive
+                                ? cn(SURFACE.default, BORDER.strong, "text-white")
+                                : cn(SURFACE.recessed, BORDER.subtle, "text-zinc-300 hover:text-white")
+                            )}
+                          >
+                            <div className="min-w-0">
+                              <span className="text-xs font-semibold block truncate">{itemName}</span>
+                              <span className={cn(TYPOGRAPHY.caption, "tabular-nums block")}>
+                                {itemCompleted
+                                  ? `${itemCounts.completedSetRows} sets (${itemCounts.completedWorkingSets} working)`
+                                  : `${itemCounts.completedSetRows}/${itemCounts.eligibleSetRows || itemCounts.completedSetRows} sets · Partial`}
+                                {itemVol > 0 ? ` · ${formatCompactTonnage(itemVol, unitSystem)} ${unitLabel}` : ''}
+                              </span>
+                            </div>
+                            <Badge
+                              label={itemCompleted ? 'COMPLETE' : 'PARTIAL'}
+                              color={itemCompleted ? 'emerald' : 'amber'}
+                              variant="subtle"
+                              size="sm"
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {/* 1. PRIMARY SECTION: Exercise & Set Breakdown (Logged Session) */}
                 {selectedLog && (
                   <div className="space-y-3">
@@ -487,7 +589,7 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                           : null;
                         const setsList = (sets as SetLog[]) || [];
                         const doneSets = setsList.filter(s => s && s.done);
-                        const trackingMode = snap?.trackingMode ?? meta?.trackingMode ?? 'weight_reps';
+                        const trackingMode = snap?.trackingMode ?? meta?.trackingMode;
 
                         if (setsList.length === 0) return null;
 
@@ -725,21 +827,29 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                   />
                 )}
 
-                {/* 5. SECONDARY SECTION: Stats Cards (Volume, Time, Sets Completed) */}
+                {/* 5. SECONDARY SECTION: Per-Session Stats (strictly from the selected SessionLog) */}
                 {selectedLog && (
                   <div className={cn("space-y-3 pt-3 border-t", BORDER.standard)}>
-                    <span className={cn(TYPOGRAPHY.label, "block")}>
-                      Session Summary
-                    </span>
-                    <Grid cols={1} colsSm={3} gap="sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={cn(TYPOGRAPHY.label, "block")}>
+                        {selectedLogIsCompleted ? 'Session Summary' : 'Partial Session Summary'}
+                      </span>
+                      {!selectedLogIsCompleted && (
+                        <span className={cn(TYPOGRAPHY.caption, "text-amber-400")}>
+                          Excluded from lifetime analytics
+                        </span>
+                      )}
+                    </div>
+                    <Grid cols={1} colsSm={3} gap="sm" data-testid="calendar-session-summary">
                       <StatCard
-                        label="Total Volume"
-                        value={selectedDayVolume}
+                        label={selectedLogIsCompleted ? 'Session Volume' : 'Recorded Vol.'}
+                        value={selectedLogVolume}
                         formatValue={(v) => formatCompactTonnage(v, unitSystem)}
                         unit={unitLabel}
-                        accent="zinc"
+                        accent={selectedLogIsCompleted ? 'zinc' : 'amber'}
                         icon={TrendingUp}
                         size="standard"
+                        sublabel="External working sets"
                       />
                       <StatCard
                         label="Duration"
@@ -751,12 +861,50 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                       />
                       <StatCard
                         label="Sets Done"
-                        value={`${selectedDoneSets}/${selectedPlannedSets || selectedDoneSets}`}
+                        value={
+                          selectedLogIsCompleted
+                            ? `${selectedLogCounts.completedSetRows}/${selectedLogCounts.eligibleSetRows || selectedLogCounts.completedSetRows}`
+                            : `${selectedLogCounts.completedSetRows}/${selectedLogCounts.eligibleSetRows || selectedLogCounts.completedSetRows}`
+                        }
                         accent="zinc"
                         icon={CheckCircle2}
                         size="standard"
+                        sublabel={`${selectedLogCounts.completedWorkingSets} working · incl. warm-ups`}
                       />
                     </Grid>
+
+                    {/* Combined Day Total — shown separately only when multiple sessions exist on this date */}
+                    {selectedDateLogs.length > 1 && (
+                      <div
+                        className={cn("p-3 border space-y-2", SURFACE.recessed, BORDER.subtle, RADIUS.button)}
+                        data-testid="calendar-day-total"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={cn(TYPOGRAPHY.eyebrow, "text-zinc-300")}>Day Total</span>
+                          <span className={cn(TYPOGRAPHY.caption, "tabular-nums text-zinc-400")}>
+                            {dayCompletedCount} completed
+                            {dayIncompleteCount > 0 ? ` · ${dayIncompleteCount} partial` : ''}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+                          <div>
+                            <span className={cn(TYPOGRAPHY.caption, "block")}>Completed Volume</span>
+                            <span className="font-mono font-bold text-white">
+                              {formatCompactTonnage(dayTotalCompletedVolume, unitSystem)} {unitLabel}
+                            </span>
+                          </div>
+                          <div>
+                            <span className={cn(TYPOGRAPHY.caption, "block")}>Completed Sets</span>
+                            <span className="font-mono font-bold text-white">
+                              {dayTotalCompletedSets} ({dayTotalCompletedWorkingSets} working)
+                            </span>
+                          </div>
+                        </div>
+                        <p className={cn(TYPOGRAPHY.helperText)}>
+                          Includes completed sessions only; warm-ups are included in Completed Sets.
+                        </p>
+                      </div>
+                    )}
 
                     {/* View Full Log Button inside detail panel */}
                     {onNavigateToHistory && (

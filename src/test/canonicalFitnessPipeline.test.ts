@@ -107,7 +107,10 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
         })
       };
 
-      const index = buildFitnessIndex(logs);
+      const index = buildFitnessIndex(logs, createExerciseDefinitionMap([
+        makeTestExercise({ id: 'ex1', name: 'Bench Press', loadMode: 'external', trackingMode: 'weight_reps' }),
+        makeTestExercise({ id: 'ex2', name: 'Deadlift', loadMode: 'external', trackingMode: 'weight_reps' })
+      ]));
       expect(index.lifetimeStats.totalVolume).toBe(2000);
     });
   });
@@ -391,7 +394,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
 
       expect(entry).toBeDefined();
       expect(entry?.name).toBe('Unknown Exercise');
-      expect(entry?.maxWeight).toBe(80);
+      expect(entry?.maxWeight).toBe(0);
     });
   });
 
@@ -872,7 +875,9 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
         })
       ];
 
-      const index = buildFitnessIndex(logs);
+      const index = buildFitnessIndex(logs, createExerciseDefinitionMap([
+        makeTestExercise({ id: 'ex1', name: 'Bench Press', loadMode: 'external', trackingMode: 'weight_reps' })
+      ]));
       expect(index.volumeByDate['2026-08-15']).toBe(1000);
       expect(index.volumeByDate['2026-08-16']).toBeUndefined();
       expect(index.lifetimeStats.totalVolume).toBe(1000);
@@ -913,7 +918,9 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
         })
       ];
 
-      const index = buildFitnessIndex(logs);
+      const index = buildFitnessIndex(logs, createExerciseDefinitionMap([
+        makeTestExercise({ id: 'ex_bench', name: 'Bench Press', loadMode: 'external', trackingMode: 'weight_reps' })
+      ]));
 
       // Weight PR must be 110kg x 1
       const weightPR = selectExerciseWeightPR(index, 'ex_bench');
@@ -952,7 +959,7 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
       const index = buildFitnessIndex(logs);
       const muscleDist = selectMuscleDistribution(index);
       
-      expect(muscleDist.volume.Uncategorized).toBe(500);
+      expect(muscleDist.volume.Uncategorized).toBe(0);
       expect(muscleDist.sets.Uncategorized).toBe(1);
       expect(muscleDist.volume.Chest).toBe(0);
       expect(muscleDist.volume.Back).toBe(0);
@@ -992,7 +999,10 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
         })
       ];
 
-      const index = buildFitnessIndex(logs);
+      const index = buildFitnessIndex(logs, createExerciseDefinitionMap([
+        makeTestExercise({ id: 'ex_squat', name: 'Back Squat', loadMode: 'external', trackingMode: 'weight_reps' }),
+        makeTestExercise({ id: 'ex_bench', name: 'Bench Press', loadMode: 'external', trackingMode: 'weight_reps' })
+      ]));
 
       // 1. Weight PRs canonical records
       const weightPRs = selectWeightPRs(index);
@@ -1302,7 +1312,10 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
         }
       });
 
-      const index = buildFitnessIndex([logCompleted, logIncomplete]);
+      const index = buildFitnessIndex([logCompleted, logIncomplete], createExerciseDefinitionMap([
+        makeTestExercise({ id: 'def_bench', name: 'Bench Press', loadMode: 'external', trackingMode: 'weight_reps' }),
+        makeTestExercise({ id: 'def_squat', name: 'Back Squat', loadMode: 'external', trackingMode: 'weight_reps' })
+      ]));
 
       // 1. Weight PR: The highest actual successfully performed weight (110 kg x 1, NOT 100 kg x 5, NOT 150 kg undone, NOT 200 kg incomplete)
       const benchWeightPR = selectExerciseWeightPR(index, 'def_bench');
@@ -1360,7 +1373,9 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
         }
       });
 
-      const index = buildFitnessIndex([log]);
+      const index = buildFitnessIndex([log], createExerciseDefinitionMap([
+        makeTestExercise({ id: 'legacy_overhead_press', name: 'Overhead Press', loadMode: 'external', trackingMode: 'weight_reps' })
+      ]));
       const weightPR = selectExerciseWeightPR(index, 'legacy_overhead_press');
       expect(weightPR?.exerciseDefinitionId).toBe('legacy_overhead_press');
       expect('exerciseId' in (weightPR as any)).toBe(false);
@@ -1409,7 +1424,10 @@ describe('Canonical Fitness Calculation & Index Pipeline', () => {
         }
       });
 
-      const index = buildFitnessIndex([logCompleted, logIncomplete]);
+      const index = buildFitnessIndex([logCompleted, logIncomplete], createExerciseDefinitionMap([
+        makeTestExercise({ id: 'def_bench', name: 'Bench Press', loadMode: 'external', trackingMode: 'weight_reps' }),
+        makeTestExercise({ id: 'def_squat', name: 'Back Squat', loadMode: 'external', trackingMode: 'weight_reps' })
+      ]));
 
       // completedSetsByDate only counts sets from verified completed sessions = 3
       expect(index.completedSetsByDate['2026-08-28']).toBe(3);

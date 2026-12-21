@@ -311,6 +311,21 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
                   : 'Bodyweight movement: tracking rep progression cleanly without synthetic kg volume or e1RM.'}
               </p>
             )}
+            {classification.capability === 'duration' && (
+              <p className={cn(TYPOGRAPHY.helperText, "text-zinc-400 pt-0.5")}>
+                Duration-tracked movement: strength tonnage, weight PR, and e1RM metrics are excluded.
+              </p>
+            )}
+            {classification.capability === 'distance' && (
+              <p className={cn(TYPOGRAPHY.helperText, "text-zinc-400 pt-0.5")}>
+                Distance-tracked movement: strength tonnage, weight PR, and e1RM metrics are excluded.
+              </p>
+            )}
+            {(classification.capability === 'unknown' || classification.isUnknown === true) && (
+              <p className={cn(TYPOGRAPHY.helperText, "text-zinc-400 pt-0.5")}>
+                Classification unavailable: raw session history is retained without inferred strength metrics or PRs.
+              </p>
+            )}
           </div>
         </div>
 
@@ -347,7 +362,7 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
                 }
               />
             </>
-          ) : (
+          ) : classification.capability === 'bodyweight_assisted' ? (
             <>
               <StatCard
                 label="Best Recorded Set"
@@ -382,6 +397,31 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
                 />
               )}
             </>
+          ) : (
+            <>
+              <StatCard
+                label="Completed Sessions"
+                value={completedSessionsCount}
+                accent="zinc"
+                icon={CalendarIcon}
+                sublabel={`Last trained · ${latestDate}`}
+              />
+              <StatCard
+                label="Strength PRs"
+                value={null}
+                accent="zinc"
+                icon={Trophy}
+                isUnavailable
+                unavailableLabel="Not Applicable"
+                sublabel={
+                  classification.capability === 'duration'
+                    ? 'Excluded for duration exercises'
+                    : classification.capability === 'distance'
+                    ? 'Excluded for distance exercises'
+                    : 'Exercise classification unavailable'
+                }
+              />
+            </>
           )}
         </Grid>
 
@@ -392,81 +432,103 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
           title="Progression Chart"
           padding="section"
         >
-          <Stack spacing="md">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <SegmentedControl
-                options={availableMetrics.map((m) => ({
-                  value: m.value,
-                  label: m.shortLabel,
-                }))}
-                value={activeMetric}
-                onChange={(val) => {
-                  haptics.selection();
-                  onChartMetricChange(val);
-                }}
-                accent="indigo"
-                size="sm"
-                label="Progression metric"
-                className="overflow-x-auto scrollbar-none"
-              />
-
-              <SegmentedControl
-                options={CHART_RANGE_OPTIONS}
-                value={chartRange}
-                onChange={(val) => {
-                  haptics.selection();
-                  onChartRangeChange(val);
-                }}
-                accent="orange"
-                size="sm"
-                label="Progression time range"
-                className="self-start sm:self-auto"
-              />
-            </div>
-
-            {chartPoints.length > 0 ? (
-              <Suspense
-                fallback={
-                  <div
-                    className={cn(
-                      "h-44 sm:h-52 w-full border flex items-center justify-center",
-                      SURFACE.recessed,
-                      BORDER.subtle,
-                      RADIUS.card
-                    )}
-                    aria-busy="true"
-                  >
-                    <div className="w-5 h-5 border-2 border-zinc-800 border-t-orange-500 rounded-full motion-safe:animate-spin [animation-duration:1s]" />
-                  </div>
-                }
-              >
-                <ProgressionChart
-                  exerciseName={entry.name}
-                  points={chartPoints}
-                  metricConfig={activeMetricConfig}
+          {availableMetrics.length > 0 && activeMetric !== null && activeMetricConfig !== null ? (
+            <Stack spacing="md">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <SegmentedControl
+                  options={availableMetrics.map((m) => ({
+                    value: m.value,
+                    label: m.shortLabel,
+                  }))}
+                  value={activeMetric}
+                  onChange={(val) => {
+                    haptics.selection();
+                    onChartMetricChange(val);
+                  }}
+                  accent="indigo"
+                  size="sm"
+                  label="Progression metric"
+                  className="overflow-x-auto scrollbar-none"
                 />
-              </Suspense>
-            ) : (
-              <div
-                className={cn(
-                  "h-36 w-full border flex flex-col items-center justify-center text-center px-4",
-                  SURFACE.recessed,
-                  BORDER.standard,
-                  RADIUS.card
-                )}
-              >
-                <p className={cn(TYPOGRAPHY.bodySecondary, "text-zinc-300 font-medium")}>
-                  No qualifying {activeMetricConfig.label.toLowerCase()} data points in the selected{' '}
-                  {chartRange === 'all' ? 'all-time' : chartRange.toUpperCase()} window.
-                </p>
-                <p className={cn(TYPOGRAPHY.helperText, "mt-1")}>
-                  {chartRange !== 'all'
-                    ? 'Switch to ALL or another metric to inspect earlier logged sets.'
-                    : 'Log completed sets with valid values to plot progression.'}
-                </p>
+
+                <SegmentedControl
+                  options={CHART_RANGE_OPTIONS}
+                  value={chartRange}
+                  onChange={(val) => {
+                    haptics.selection();
+                    onChartRangeChange(val);
+                  }}
+                  accent="orange"
+                  size="sm"
+                  label="Progression time range"
+                  className="self-start sm:self-auto"
+                />
               </div>
-            )}
-          </Stack>
+
+              {chartPoints.length > 0 ? (
+                <Suspense
+                  fallback={
+                    <div
+                      className={cn(
+                        "h-44 sm:h-52 w-full border flex items-center justify-center",
+                        SURFACE.recessed,
+                        BORDER.subtle,
+                        RADIUS.card
+                      )}
+                      aria-busy="true"
+                    >
+                      <div className="w-5 h-5 border-2 border-zinc-800 border-t-orange-500 rounded-full motion-safe:animate-spin [animation-duration:1s]" />
+                    </div>
+                  }
+                >
+                  <ProgressionChart
+                    exerciseName={entry.name}
+                    points={chartPoints}
+                    metricConfig={activeMetricConfig}
+                  />
+                </Suspense>
+              ) : (
+                <div
+                  className={cn(
+                    "h-36 w-full border flex flex-col items-center justify-center text-center px-4",
+                    SURFACE.recessed,
+                    BORDER.standard,
+                    RADIUS.card
+                  )}
+                >
+                  <p className={cn(TYPOGRAPHY.bodySecondary, "text-zinc-300 font-medium")}>
+                    No qualifying {activeMetricConfig.label.toLowerCase()} data points in the selected{' '}
+                    {chartRange === 'all' ? 'all-time' : chartRange.toUpperCase()} window.
+                  </p>
+                  <p className={cn(TYPOGRAPHY.helperText, "mt-1")}>
+                    {chartRange !== 'all'
+                      ? 'Switch to ALL or another metric to inspect earlier logged sets.'
+                      : 'Log completed sets with valid values to plot progression.'}
+                  </p>
+                </div>
+              )}
+            </Stack>
+          ) : (
+            <div
+              className={cn(
+                "h-32 w-full border flex flex-col items-center justify-center text-center px-4",
+                SURFACE.recessed,
+                BORDER.standard,
+                RADIUS.card
+              )}
+            >
+              <p className={cn(TYPOGRAPHY.bodySecondary, "text-zinc-300 font-medium")}>
+                Progression chart unavailable for this exercise type.
+              </p>
+              <p className={cn(TYPOGRAPHY.helperText, "mt-1")}>
+                {classification.capability === 'duration'
+                  ? 'Duration-tracked exercises do not generate weight, tonnage, or e1RM charts.'
+                  : classification.capability === 'distance'
+                  ? 'Distance-tracked exercises do not generate weight, tonnage, or e1RM charts.'
+                  : 'Complete exercise classification metadata is required before plotting strength metrics.'}
+              </p>
+            </div>
+          )}
         </Section>
 
         {/* All-Time History Timeline (unfiltered by chartRange, newest first) */}
@@ -479,7 +541,7 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
           <div className="space-y-2.5" data-testid="exercise-all-time-history">
             {allTimeHistoryRows.map((row, idx) => {
               const metricDisplay =
-                row.metricValue !== null
+                activeMetricConfig !== null && row.metricValue !== null
                   ? activeMetricConfig.unit === 'reps'
                     ? `${Math.round(row.metricValue)} reps`
                     : `${activeMetric === 'maxAddedLoad' ? '+' : ''}${Math.round(row.metricValue * 10) / 10}${activeMetricConfig.unit}`

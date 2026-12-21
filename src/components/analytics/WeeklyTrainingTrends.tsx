@@ -360,7 +360,7 @@ export const WeeklyTrainingTrends: React.FC<WeeklyTrainingTrendsProps> = ({
                   </span>
                 </div>
                 <div className={cn("p-2.5 border", SURFACE.default, BORDER.subtle, RADIUS.badge)}>
-                  <span className={cn(TYPOGRAPHY.label, "block")}>Completed Sets</span>
+                  <span className={cn(TYPOGRAPHY.label, "block")}>Completed Sets (incl. warm-ups)</span>
                   <span className={cn(TYPOGRAPHY.listValue, "block mt-0.5")}>
                     {periodComparison.current.completedSets}
                   </span>

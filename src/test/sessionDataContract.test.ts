@@ -522,7 +522,7 @@ describe('GainLog Session Data Contract & Analytics Invariants Suite', () => {
       expect(logsState[logId].sets['def_incline']).toHaveLength(2);
 
       // 6. Verification: Dashboard volume calculation via canonical index
-      const dashboardTotalVolume = buildFitnessIndex([logsState[logId]]).lifetimeStats.totalVolume;
+      const dashboardTotalVolume = buildFitnessIndex([logsState[logId]], defsMap).lifetimeStats.totalVolume;
       // Bench: 100*8 + 100*8 + 100*7 + 100*6 = 2900 kg
       // Incline: 30*12 + 30*10 = 660 kg
       // Total = 3560 kg

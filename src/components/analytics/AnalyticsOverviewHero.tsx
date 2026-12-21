@@ -72,31 +72,44 @@ export const AnalyticsOverviewHero: React.FC<AnalyticsOverviewHeroProps> = ({
   return (
     <Grid cols={2} colsLg={4} gap="md">
       {/* 1. Scheduled Training Streak */}
-      <StatCard
-        label="Scheduled Training Streak"
-        value={trainingStreak.currentStreak}
-        unit={trainingStreak.currentStreak === 1 ? 'day' : 'days'}
-        accent="zinc"
-        sublabel="Lifetime protocol streak · Respects recovery days"
-        trend={
-          <span className={cn(TYPOGRAPHY.label, "text-zinc-400 font-bold tabular-nums")}>
-            Best: {trainingStreak.longestStreak}d
-          </span>
-        }
-        detailAction={{
-          label: 'Jump to Training Cadence',
-          actionText: 'View Training Cadence',
-          onClick: () => onFocusSection('frequency')
-        }}
-        info={{
-          title: 'Scheduled Training Streak',
-          measures: 'Consecutive scheduled training workouts completed in sequence.',
-          calculation: 'Increments by 1 for each expected workout completed on its scheduled day.',
-          period: programPeriodDescription,
-          excludes: "Scheduled rest days, unassigned days, bonus workouts, and today's uncompleted workout do not break or inflate the streak.",
-          limitations: 'Skipping a past scheduled training day resets the current streak to 0.'
-        }}
-      />
+      {(() => {
+        const streakUnavailable = !activeProgram || Boolean(trainingStreak.isUnavailable);
+        return (
+          <StatCard
+            label="Scheduled Training Streak"
+            value={streakUnavailable ? '—' : trainingStreak.currentStreak}
+            unit={streakUnavailable ? undefined : (trainingStreak.currentStreak === 1 ? 'session' : 'sessions')}
+            isUnavailable={streakUnavailable}
+            unavailableLabel="No active program"
+            accent="zinc"
+            sublabel={
+              streakUnavailable
+                ? 'Select an active program to track streak'
+                : 'Lifetime protocol streak · Respects recovery days'
+            }
+            trend={
+              streakUnavailable ? undefined : (
+                <span className={cn(TYPOGRAPHY.label, "text-zinc-400 font-bold tabular-nums")}>
+                  Best: {trainingStreak.longestStreak} {trainingStreak.longestStreak === 1 ? 'session' : 'sessions'}
+                </span>
+              )
+            }
+            detailAction={{
+              label: 'Jump to Training Cadence',
+              actionText: 'View Training Cadence',
+              onClick: () => onFocusSection('frequency')
+            }}
+            info={{
+              title: 'Scheduled Training Streak',
+              measures: 'Consecutive scheduled training workouts completed in sequence.',
+              calculation: 'Increments by 1 for each expected workout completed on its scheduled day.',
+              period: programPeriodDescription,
+              excludes: "Scheduled rest days, unassigned days, bonus workouts, and today's uncompleted workout do not break or inflate the streak.",
+              limitations: 'Skipping a past scheduled training day resets the current streak to 0.'
+            }}
+          />
+        );
+      })()}
 
       {/* 2. Adherence Rate */}
       <StatCard

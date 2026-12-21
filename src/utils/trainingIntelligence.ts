@@ -34,6 +34,7 @@ import {
   buildProgramScheduleResolver,
   ProgramScheduleResolver,
 } from './programSchedule';
+import { resolveExerciseMetricEligibility } from './exerciseResolver';
 
 // ----------------------------------------------------------------------------
 // Types & Contracts
@@ -44,6 +45,7 @@ export interface StreakInsight {
   longestStreak: number;
   streakStartDate: string | null;
   streakEndDate: string | null;
+  isUnavailable?: boolean;
 }
 
 export interface TrainingFrequencyInsight {
@@ -198,20 +200,22 @@ function calculateScheduledProtocolStreak({
   routines,
 }: CalculateStreakOptions): StreakInsight {
   const completedLogs = index.sortedLogsAscending.filter(isCompletedSession);
-  if (completedLogs.length === 0) {
-    return {
-      currentStreak: 0,
-      longestStreak: 0,
-      streakStartDate: null,
-      streakEndDate: null
-    };
-  }
 
-  // If explicitly using a TrainingProgram schedule and there is no active program, do not fabricate a schedule.
+  // If explicitly using a TrainingProgram schedule and there is no active program, mark unavailable.
   if (
     activeProgram === null ||
     (isProgramScheduleResolver(scheduleResolver) && scheduleResolver.program === null)
   ) {
+    return {
+      currentStreak: 0,
+      longestStreak: 0,
+      streakStartDate: null,
+      streakEndDate: null,
+      isUnavailable: true
+    };
+  }
+
+  if (completedLogs.length === 0) {
     return {
       currentStreak: 0,
       longestStreak: 0,
@@ -657,8 +661,9 @@ function calculateExerciseStrengthTrend(
   currentRange: DateRange,
   comparisonRange: DateRange
 ): ExerciseStrengthTrendBreakdown | null {
-  // Strength e1RM comparisons apply strictly to weighted external-load exercises
-  if (exerciseEntry.resolvedExercise && exerciseEntry.resolvedExercise.resolvedLoadMode !== 'external') {
+  // Strength e1RM comparisons apply strictly to known external-load weight_reps exercises (or valid archived snapshots)
+  const eligibility = resolveExerciseMetricEligibility({ meta: exerciseEntry.resolvedExercise });
+  if (!exerciseEntry.hasSnapshotEligibleE1RM && !eligibility.supportsE1RM) {
     return null;
   }
 
@@ -910,7 +915,8 @@ export function calculatePerformanceScore({
   const maxPrecedingAgeDaysStr = format(subDays(resolveLocalCalendarDate(evalWindow.currentRange.end), 90), 'yyyy-MM-dd');
 
   index.exerciseIndex.forEach(entry => {
-    if (entry.resolvedExercise && entry.resolvedExercise.resolvedLoadMode !== 'external') {
+    const eligibility = resolveExerciseMetricEligibility({ meta: entry.resolvedExercise });
+    if (!entry.hasSnapshotEligibleE1RM && !eligibility.supportsE1RM) {
       return;
     }
     if (entry.sessions.length >= 2) {
@@ -1169,8 +1175,8 @@ export function calculatePREvents(
           ? snap.exerciseDefinitionId.trim()
           : assignmentKey;
       const meta = index.exerciseMetaById.get(performedDefId);
-      const effectiveLoadMode = snap?.loadMode ?? meta?.resolvedLoadMode ?? 'external';
-      if (effectiveLoadMode !== 'external') return;
+      const eligibility = resolveExerciseMetricEligibility({ snapshot: snap, meta });
+      if (!eligibility.supportsWeightPR && !eligibility.supportsE1RM) return;
       const normId = meta?.id || performedDefId;
       const exName =
         snap?.name && snap.name !== 'Unknown Exercise' && !snap.metadataIncomplete
@@ -1254,7 +1260,8 @@ export function selectExerciseProgressionComparisons(
   const results: ExerciseProgressionComparisonItem[] = [];
 
   index.exerciseIndex.forEach(entry => {
-    if (entry.resolvedExercise && entry.resolvedExercise.resolvedLoadMode !== 'external') {
+    const eligibility = resolveExerciseMetricEligibility({ meta: entry.resolvedExercise });
+    if (!entry.hasSnapshotEligibleE1RM && !eligibility.supportsE1RM) {
       return;
     }
 

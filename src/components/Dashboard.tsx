@@ -199,11 +199,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
         {/* Stable 4-KPI Overview Grid (Locked slot identities) */}
         <Grid cols={2} colsMd={4} gap="md" data-testid="dashboard-overview-stats">
           <StatCard
-            animateValue
+            animateValue={!trainingStreak.isUnavailable}
             label="Scheduled Streak"
-            value={trainingStreak.currentStreak}
-            unit={trainingStreak.currentStreak === 1 ? 'session' : 'sessions'}
-            sublabel={`Best: ${trainingStreak.longestStreak} ${trainingStreak.longestStreak === 1 ? 'session' : 'sessions'} · Recovery days neutral`}
+            value={trainingStreak.isUnavailable ? '—' : trainingStreak.currentStreak}
+            unit={trainingStreak.isUnavailable ? undefined : (trainingStreak.currentStreak === 1 ? 'session' : 'sessions')}
+            isUnavailable={Boolean(trainingStreak.isUnavailable)}
+            unavailableLabel="No active program"
+            sublabel={
+              trainingStreak.isUnavailable
+                ? 'Select an active program to track streak'
+                : `Best: ${trainingStreak.longestStreak} ${trainingStreak.longestStreak === 1 ? 'session' : 'sessions'} · Recovery days neutral`
+            }
             accent="zinc"
             icon={TrendingUp}
             size="standard"

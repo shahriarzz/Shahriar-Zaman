@@ -68,7 +68,7 @@ export function getRoleWeight(role: MuscleInvolvementRole): number {
 // ATTRIBUTION SOURCE & PROFILE CONTRACT
 // -------------------------------------------------------------
 
-export type AttributionSource = 'curated' | 'inferred' | 'unclassified';
+export type AttributionSource = 'curated' | 'user_structured' | 'inferred' | 'unclassified';
 
 export interface ExerciseMuscleProfile {
   source: AttributionSource;
@@ -78,6 +78,7 @@ export interface ExerciseMuscleProfile {
 
 export interface AttributionCoverageCounts {
   curatedSets: number;
+  userStructuredSets: number;
   inferredSets: number;
   unclassifiedSets: number;
   totalEligibleSets: number;
@@ -651,7 +652,7 @@ export function resolveExerciseMuscleProfile(
 
     if (hasStructured) {
       return {
-        source: 'curated',
+        source: 'user_structured',
         involvements: structuredInvolvements,
         ...(currentFp ? { targetFingerprint: currentFp } : {}),
       };
@@ -662,7 +663,7 @@ export function resolveExerciseMuscleProfile(
 
   if (structuredInvolvements.length > 0) {
     return {
-      source: 'curated',
+      source: 'user_structured',
       involvements: structuredInvolvements,
       ...(currentFp ? { targetFingerprint: currentFp } : {}),
     };
@@ -797,6 +798,7 @@ export function selectMuscleBalanceForRange(
   });
 
   let totalCurated = 0;
+  let totalUserStructured = 0;
   let totalInferred = 0;
   let totalUnclassified = 0;
   let totalEligible = 0;
@@ -815,6 +817,7 @@ export function selectMuscleBalanceForRange(
       const dayCov = index.muscleAttributionCoverageByDate?.[d];
       if (dayCov) {
         totalCurated += dayCov.curatedSets || 0;
+        totalUserStructured += dayCov.userStructuredSets || 0;
         totalInferred += dayCov.inferredSets || 0;
         totalUnclassified += dayCov.unclassifiedSets || 0;
         totalEligible += dayCov.totalEligibleSets || 0;
@@ -843,11 +846,12 @@ export function selectMuscleBalanceForRange(
   }).sort((a, b) => b.wse - a.wse || a.label.localeCompare(b.label));
 
   const coveragePercent = totalEligible > 0
-    ? Math.round(((totalCurated + totalInferred) / totalEligible) * 1000) / 10
+    ? Math.round(((totalCurated + totalUserStructured + totalInferred) / totalEligible) * 1000) / 10
     : null;
 
   const coverage: AttributionCoverageSummary = {
     curatedSets: totalCurated,
+    userStructuredSets: totalUserStructured,
     inferredSets: totalInferred,
     unclassifiedSets: totalUnclassified,
     totalEligibleSets: totalEligible,

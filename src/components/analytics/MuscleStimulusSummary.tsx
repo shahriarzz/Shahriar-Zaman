@@ -21,6 +21,7 @@ import {
 
 const EMPTY_COVERAGE = {
   curatedSets: 0,
+  userStructuredSets: 0,
   inferredSets: 0,
   unclassifiedSets: 0,
   totalEligibleSets: 0,
@@ -125,7 +126,7 @@ export const MuscleStimulusSummary: React.FC<MuscleStimulusSummaryProps> = ({
                 <span className="font-mono font-medium tabular-nums text-white">
                   {coverage.totalEligibleSets === 0
                     ? '—'
-                    : `${coverage.curatedSets + coverage.inferredSets} / ${coverage.totalEligibleSets} sets`}
+                    : `${coverage.curatedSets + (coverage.userStructuredSets || 0) + coverage.inferredSets} / ${coverage.totalEligibleSets} sets`}
                 </span>
                 <span className="text-emerald-400 font-mono font-bold tabular-nums">
                   {coverage.coveragePercent !== null
@@ -379,6 +380,8 @@ export const MuscleStimulusSummary: React.FC<MuscleStimulusSummaryProps> = ({
           <div className={cn("px-3 pb-3 pt-2 border-t space-y-3", TYPOGRAPHY.bodySecondary, BORDER.standard)}>
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span>Curated: <strong className="text-zinc-200 font-mono">{coverage.curatedSets}</strong></span>
+              <span aria-hidden="true" className="text-zinc-600">·</span>
+              <span>Structured: <strong className="text-zinc-200 font-mono">{coverage.userStructuredSets || 0}</strong></span>
               <span aria-hidden="true" className="text-zinc-600">·</span>
               <span>Inferred: <strong className="text-zinc-200 font-mono">{coverage.inferredSets}</strong></span>
               <span aria-hidden="true" className="text-zinc-600">·</span>

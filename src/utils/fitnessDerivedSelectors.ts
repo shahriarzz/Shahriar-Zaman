@@ -43,7 +43,9 @@ import {
   getPreviousDateRange,
   dk,
   CYCLE_LENGTH,
-  SparklineData
+  SparklineData,
+  countSetRows,
+  SetRowCounts
 } from './fitnessCalculations';
 import {
   ProgramScheduleResolver,
@@ -72,7 +74,8 @@ import {
   mapTargetToCategory,
   isValidExerciseLoadMode,
   isValidMovementPattern,
-  isValidTrackingMode
+  isValidTrackingMode,
+  resolveExerciseMetricEligibility
 } from './exerciseResolver';
 import { calculateAdherence, calculateTrainingStreak } from './trainingIntelligence';
 import {
@@ -164,7 +167,10 @@ export interface MuscleDistributionStats {
 export interface LifetimeStats {
   totalSessions: number;
   totalVolume: number;
+  /** Completed set rows including warm-up sets (done: true) */
   totalSets: number;
+  /** Completed non-warmup working sets (done: true && setType !== 'warmup') */
+  totalWorkingSets?: number;
   totalMinutes: number;
   measuredSessionsCount: number;
   /** Consecutive calendar training dates streak */
@@ -229,6 +235,8 @@ export interface ExerciseIndexEntry {
   weightPR: WeightPRRecord | null;
   e1RMPR: E1RMPRRecord | null;
   progression: E1RMProgressionPoint[];
+  /** True when at least one completed session had valid snapshot/meta eligibility for e1RM */
+  hasSnapshotEligibleE1RM?: boolean;
 }
 
 export type AnalyticsTimeRange = '7d' | '30d' | '90d' | 'all';
@@ -420,7 +428,8 @@ export interface Selectable1RMExercise {
  * Constructed in O(N log N + S + E log E + D log D) over session logs, sets, exercises, and distinct dates.
  *
  * Sets Accounting Semantics:
- * - `completedSetsByDate`: Total performed (done: true) sets from verified completed sessions only.
+ * - `completedSetsByDate`: Total performed (done: true) set rows including warm-ups from verified completed sessions only.
+ * - `completedWorkingSetsByDate`: Total performed non-warmup working sets from verified completed sessions only.
  * - `eligibleSetRowsByDate`: All logged set rows (both done: true and done: false) from verified non-future completed sessions.
  * - `plannedSetsByDate`: Total programmed or logged set rows on this date across all sessions (including incomplete sessions).
  */
@@ -430,8 +439,10 @@ export interface FitnessIndex {
   logsByDate: Map<string, SessionLog[]>;
   distinctDates: string[];
   volumeByDate: Record<string, number>;
-  /** Total performed (done: true) sets from verified completed sessions */
+  /** Total performed (done: true) set rows including warm-ups from verified completed sessions */
   completedSetsByDate: Record<string, number>;
+  /** Total performed non-warmup working sets from verified completed sessions */
+  completedWorkingSetsByDate: Record<string, number>;
   /** All logged set rows from verified non-future completed sessions (completion-rate denominator) */
   eligibleSetRowsByDate: Record<string, number>;
   /** Total verified non-future completed sessions per calendar date */
@@ -468,6 +479,10 @@ export interface FitnessIndex {
   e1RMPRsMap: Map<string, E1RMPRRecord>;
   e1RMPRs: E1RMPRRecord[];
   repBandPRsMap: Map<string, Partial<Record<RepBandKey, RepBandPRRecord>>>;
+  /** Exercise IDs with at least one completed session authorized for e1RM via valid snapshot or definition */
+  snapshotEligibleE1RMIds?: Set<string>;
+  /** Exercise IDs with at least one completed session authorized for rep-band PRs via valid snapshot or definition */
+  snapshotEligibleRepBandIds?: Set<string>;
   e1rmHistoryByExercise: Map<string, E1RMProgressionPoint[]>;
   nonExternalProgressionByExercise: Map<string, NonExternalProgressionPoint[]>;
   lifetimeStats: LifetimeStats;
@@ -596,8 +611,10 @@ function buildResolvedMetaFromSnapshot(
   fallbackId: string
 ): ResolvedExerciseMeta {
   const defId = snapshot.exerciseDefinitionId || fallbackId;
-  const loadMode = isValidExerciseLoadMode(snapshot.loadMode) ? snapshot.loadMode : 'external';
-  const trackingMode = isValidTrackingMode(snapshot.trackingMode) ? snapshot.trackingMode : 'weight_reps';
+  const hasValidLoad = isValidExerciseLoadMode(snapshot.loadMode);
+  const hasValidTracking = isValidTrackingMode(snapshot.trackingMode);
+  const isIncomplete = snapshot.metadataIncomplete === true || !hasValidLoad || !hasValidTracking;
+  const loadMode: ExerciseLoadMode = hasValidLoad ? snapshot.loadMode : 'external';
   const movementPattern = isValidMovementPattern(snapshot.movementPattern) ? snapshot.movementPattern : undefined;
   const equipmentCategories = (Array.isArray(snapshot.equipment) ? snapshot.equipment : []).filter(
     (e): e is NonNullable<ResolvedExerciseMeta['equipmentCategories']>[number] => typeof e === 'string'
@@ -615,12 +632,13 @@ function buildResolvedMetaFromSnapshot(
     equipmentCategories,
     ...(snapshot.customEquipment ? { customEquipment: snapshot.customEquipment } : {}),
     instructions: '',
-    loadMode,
-    trackingMode,
+    loadMode: hasValidLoad ? snapshot.loadMode : undefined,
+    trackingMode: hasValidTracking ? snapshot.trackingMode : undefined,
     ...(movementPattern ? { movementPattern } : {}),
     resolvedLoadMode: loadMode,
     resolvedMovementPattern: movementPattern ?? 'unclassified',
-    isUnknown: false
+    isUnknown: isIncomplete,
+    ...(isIncomplete ? { metadataIncomplete: true } : {})
   };
 }
 
@@ -676,6 +694,7 @@ export function buildFitnessIndex(
   // Additional indexed structures populated in single pass
   const volumeByDate: Record<string, number> = {};
   const completedSetsByDate: Record<string, number> = {};
+  const completedWorkingSetsByDate: Record<string, number> = {};
   const eligibleSetRowsByDate: Record<string, number> = {};
   const completedSessionCountByDate: Record<string, number> = {};
   const volumeByMuscleCategoryByDate: Record<string, Record<MuscleCategory, number>> = {};
@@ -688,6 +707,8 @@ export function buildFitnessIndex(
   const setsByRoutine: Record<string, number> = {};
   const muscleFrequencyByDate: Record<string, Record<MuscleCategory, number>> = {};
   const maxWeightByExercise = new Map<string, number>();
+  const snapshotEligibleE1RMIds = new Set<string>();
+  const snapshotEligibleRepBandIds = new Set<string>();
 
   // Initialize muscle aggregations with all categories including Uncategorized
   const volumeByMuscle = createEmptyMuscleCategoryRecord();
@@ -708,6 +729,7 @@ export function buildFitnessIndex(
 
   let totalLifetimeVolume = 0;
   let totalLifetimeSets = 0;
+  let totalLifetimeWorkingSets = 0;
   let totalLifetimeMinutes = 0;
   let measuredLifetimeCount = 0;
   let totalCompletedSessions = 0;
@@ -770,6 +792,7 @@ export function buildFitnessIndex(
         if (!muscleAttributionCoverageByDate[log.date]) {
           muscleAttributionCoverageByDate[log.date] = {
             curatedSets: 0,
+            userStructuredSets: 0,
             inferredSets: 0,
             unclassifiedSets: 0,
             totalEligibleSets: 0
@@ -793,7 +816,14 @@ export function buildFitnessIndex(
         normId: string;
         exMeta: ResolvedExerciseMeta;
         category: MuscleCategory;
-        loadMode: ExerciseLoadMode;
+        loadMode: ExerciseLoadMode | null;
+        supportsExternalTonnage: boolean;
+        supportsWeightPR: boolean;
+        supportsE1RM: boolean;
+        supportsRepBandPR: boolean;
+        supportsRepTracking: boolean;
+        supportsAddedLoad: boolean;
+        supportsAssistance: boolean;
         movementPattern: MovementPatternCategory;
         doneSets: SetLog[];
         workingDoneSets: SetLog[];
@@ -838,10 +868,12 @@ export function buildFitnessIndex(
           ? mapTargetToCategory(snap.target || '', snap.primaryMuscles)
           : 'Uncategorized';
         const category = snapCategory !== 'Uncategorized' ? snapCategory : exMeta.category;
-        const loadMode: ExerciseLoadMode =
-          snap && isValidExerciseLoadMode(snap.loadMode)
-            ? snap.loadMode
-            : exMeta.resolvedLoadMode;
+        const eligibility = resolveExerciseMetricEligibility({
+          snapshot: snap,
+          meta: exMeta,
+          rawDef,
+        });
+        const loadMode = eligibility.loadMode;
         const movementPattern: MovementPatternCategory =
           snap && !snap.metadataIncomplete && isValidMovementPattern(snap.movementPattern)
             ? snap.movementPattern
@@ -852,8 +884,9 @@ export function buildFitnessIndex(
         if (!isCompleted) return;
 
         const loggedSets = setList.filter((s): s is SetLog => Boolean(s));
+        const rowCounts: SetRowCounts = countSetRows(loggedSets);
         // Eligible set rows denominator includes all logged rows (done: true and done: false) within verified completed sessions
-        eligibleSetRowsByDate[log.date] = (eligibleSetRowsByDate[log.date] || 0) + loggedSets.length;
+        eligibleSetRowsByDate[log.date] = (eligibleSetRowsByDate[log.date] || 0) + rowCounts.eligibleSetRows;
 
         const doneSets = loggedSets.filter(s => Boolean(s.done));
         const workingDoneSets = doneSets.filter(s => s.setType !== 'warmup');
@@ -867,14 +900,13 @@ export function buildFitnessIndex(
           const w = parsedW !== null ? parsedW : 0;
           const parsedR = parseStrictReps(s.reps, 1, 1000);
           const r = parsedR !== null ? parsedR : 0;
-          const sv = calculateSetVolume(s, loadMode);
-          assignVol += sv;
-          if (loadMode === 'external') {
-            if (w > assignMaxW) assignMaxW = w;
-            if (w > 0 && r > 0) {
-              const e = calculateE1RM(w, r);
-              if (e > assignMaxEpley) assignMaxEpley = e;
-            }
+          if (eligibility.supportsExternalTonnage && loadMode) {
+            assignVol += calculateSetVolume(s, loadMode);
+          }
+          if (eligibility.supportsWeightPR && w > assignMaxW) assignMaxW = w;
+          if (eligibility.supportsE1RM && w > 0 && r > 0) {
+            const e = calculateE1RM(w, r);
+            if (e > assignMaxEpley) assignMaxEpley = e;
           }
         });
         latestLoggedSessionByAssignment.set(assignmentKey, {
@@ -897,6 +929,13 @@ export function buildFitnessIndex(
             exMeta,
             category,
             loadMode,
+            supportsExternalTonnage: eligibility.supportsExternalTonnage,
+            supportsWeightPR: eligibility.supportsWeightPR,
+            supportsE1RM: eligibility.supportsE1RM,
+            supportsRepBandPR: eligibility.supportsRepBandPR,
+            supportsRepTracking: eligibility.supportsRepTracking,
+            supportsAddedLoad: eligibility.supportsAddedLoad,
+            supportsAssistance: eligibility.supportsAssistance,
             movementPattern,
             doneSets: [],
             workingDoneSets: [],
@@ -942,6 +981,8 @@ export function buildFitnessIndex(
             dateCoverage.totalEligibleSets += workingDoneSets.length;
             if (muscleProfile.source === 'curated') {
               dateCoverage.curatedSets += workingDoneSets.length;
+            } else if (muscleProfile.source === 'user_structured') {
+              dateCoverage.userStructuredSets += workingDoneSets.length;
             } else if (muscleProfile.source === 'inferred') {
               dateCoverage.inferredSets += workingDoneSets.length;
             } else {
@@ -961,8 +1002,10 @@ export function buildFitnessIndex(
           }
         }
 
-        totalLifetimeSets += doneSets.length;
-        completedSetsByDate[log.date] = (completedSetsByDate[log.date] || 0) + doneSets.length;
+        totalLifetimeSets += rowCounts.completedSetRows;
+        totalLifetimeWorkingSets += rowCounts.completedWorkingSets;
+        completedSetsByDate[log.date] = (completedSetsByDate[log.date] || 0) + rowCounts.completedSetRows;
+        completedWorkingSetsByDate[log.date] = (completedWorkingSetsByDate[log.date] || 0) + rowCounts.completedWorkingSets;
         if (workingDoneSets.length > 0) {
           setsByMuscleCategoryByDate[log.date][category] =
             (setsByMuscleCategoryByDate[log.date][category] || 0) + workingDoneSets.length;
@@ -972,7 +1015,7 @@ export function buildFitnessIndex(
         }
 
         if (routineKey) {
-          setsByRoutine[routineKey] = (setsByRoutine[routineKey] || 0) + doneSets.length;
+          setsByRoutine[routineKey] = (setsByRoutine[routineKey] || 0) + rowCounts.completedSetRows;
         }
 
         workingDoneSets.forEach(s => {
@@ -980,18 +1023,21 @@ export function buildFitnessIndex(
           const w = parsedW !== null ? parsedW : 0;
           const parsedR = parseStrictReps(s.reps, 1, 1000);
           const r = parsedR !== null ? parsedR : 0;
-          const setVol = calculateSetVolume(s, loadMode);
-          accum!.volume += setVol;
+          if (eligibility.supportsExternalTonnage && loadMode) {
+            accum!.volume += calculateSetVolume(s, loadMode);
+          }
 
-          if (loadMode === 'external') {
-            if (w > accum!.maxW) accum!.maxW = w;
+          if (eligibility.supportsWeightPR || eligibility.supportsE1RM || eligibility.supportsRepBandPR) {
+            if (eligibility.supportsWeightPR && w > accum!.maxW) accum!.maxW = w;
 
-            const prevExMax = maxWeightByExercise.get(normId) || 0;
-            if (w > prevExMax) {
-              maxWeightByExercise.set(normId, w);
+            if (eligibility.supportsWeightPR) {
+              const prevExMax = maxWeightByExercise.get(normId) || 0;
+              if (w > prevExMax) {
+                maxWeightByExercise.set(normId, w);
+              }
             }
 
-            if (w > 0) {
+            if (eligibility.supportsWeightPR && w > 0) {
               const existingWeightPR = weightPRsMap.get(normId);
               const isWeightPR = !existingWeightPR || w > existingWeightPR.weight || (w === existingWeightPR.weight && r > existingWeightPR.reps);
               if (isWeightPR) {
@@ -1008,62 +1054,67 @@ export function buildFitnessIndex(
             }
 
             if (w > 0 && r > 0) {
-              const epley = calculateE1RM(w, r);
-              if (epley > accum!.maxEpley) {
-                accum!.maxEpley = epley;
-                accum!.maxSetDetail = `${w}kg × ${r} reps`;
-              }
-
-              const existingE1RMPR = e1RMPRsMap.get(normId);
-              const isE1RMPR = !existingE1RMPR || epley > existingE1RMPR.maxEpley;
-              if (isE1RMPR) {
-                e1RMPRsMap.set(normId, {
-                  exerciseDefinitionId: normId,
-                  exerciseName: displayExName,
-                  maxEpley: epley,
-                  weight: w,
-                  reps: r,
-                  date: log.date,
-                  logId: log.id,
-                  setDetail: `${w}kg × ${r} reps`,
-                  category
-                });
-              }
-
-              // Rep-band personal records (1-5, 6-10, 11-15, 16-20; reps > 20 excluded)
-              const band = getRepBandKey(r);
-              if (band) {
-                let exBands = repBandPRsMap.get(normId);
-                if (!exBands) {
-                  exBands = {};
-                  repBandPRsMap.set(normId, exBands);
+              if (eligibility.supportsE1RM) {
+                const epley = calculateE1RM(w, r);
+                if (epley > accum!.maxEpley) {
+                  accum!.maxEpley = epley;
+                  accum!.maxSetDetail = `${w}kg × ${r} reps`;
                 }
-                const prevBand = exBands[band];
-                if (
-                  !prevBand ||
-                  w > prevBand.weight ||
-                  (w === prevBand.weight && r >= prevBand.reps)
-                ) {
-                  exBands[band] = {
+
+                const existingE1RMPR = e1RMPRsMap.get(normId);
+                const isE1RMPR = !existingE1RMPR || epley > existingE1RMPR.maxEpley;
+                if (isE1RMPR) {
+                  e1RMPRsMap.set(normId, {
                     exerciseDefinitionId: normId,
                     exerciseName: displayExName,
-                    repBand: band,
+                    maxEpley: epley,
                     weight: w,
                     reps: r,
                     date: log.date,
                     logId: log.id,
+                    setDetail: `${w}kg × ${r} reps`,
                     category
-                  };
+                  });
+                }
+              }
+
+              // Rep-band personal records (1-5, 6-10, 11-15, 16-20; reps > 20 excluded)
+              if (eligibility.supportsRepBandPR) {
+                snapshotEligibleRepBandIds.add(normId);
+                const band = getRepBandKey(r);
+                if (band) {
+                  let exBands = repBandPRsMap.get(normId);
+                  if (!exBands) {
+                    exBands = {};
+                    repBandPRsMap.set(normId, exBands);
+                  }
+                  const prevBand = exBands[band];
+                  if (
+                    !prevBand ||
+                    w > prevBand.weight ||
+                    (w === prevBand.weight && r >= prevBand.reps)
+                  ) {
+                    exBands[band] = {
+                      exerciseDefinitionId: normId,
+                      exerciseName: displayExName,
+                      repBand: band,
+                      weight: w,
+                      reps: r,
+                      date: log.date,
+                      logId: log.id,
+                      category
+                    };
+                  }
                 }
               }
             }
-          } else {
-            // Non-external bodyweight / added_load / assistance tracking
+          } else if (eligibility.hasValidMetadata && eligibility.supportsRepTracking) {
+            // Non-external bodyweight / added_load / assistance rep tracking (never duration/distance/unknown)
             accum!.totalReps += r;
             if (r > accum!.bestSetReps) {
               accum!.bestSetReps = r;
             }
-            if (loadMode === 'added_load' && w > 0) {
+            if (eligibility.supportsAddedLoad && w > 0) {
               if (
                 accum!.bestAddedLoad === null ||
                 w > accum!.bestAddedLoad ||
@@ -1072,7 +1123,7 @@ export function buildFitnessIndex(
                 accum!.bestAddedLoad = w;
                 accum!.repsAtBestAddedLoad = r;
               }
-            } else if (loadMode === 'assistance' && w > 0) {
+            } else if (eligibility.supportsAssistance && w > 0) {
               if (
                 accum!.minAssistanceWeight === null ||
                 w < accum!.minAssistanceWeight ||
@@ -1159,7 +1210,8 @@ export function buildFitnessIndex(
         }
         sessionsByExercise[normId].push(sessionHistoryItem);
 
-        if (loadMode === 'external' && accum.maxEpley > 0) {
+        if (accum.supportsE1RM && accum.maxEpley > 0) {
+          snapshotEligibleE1RMIds.add(normId);
           if (!e1rmHistoryByExercise.has(normId)) {
             e1rmHistoryByExercise.set(normId, []);
           }
@@ -1170,18 +1222,20 @@ export function buildFitnessIndex(
             setDetail: accum.maxSetDetail
           });
         } else if (
+          loadMode !== null &&
           loadMode !== 'external' &&
+          accum.supportsRepTracking &&
           (accum.bestSetReps > 0 || accum.bestAddedLoad !== null || accum.minAssistanceWeight !== null)
         ) {
           if (!nonExternalProgressionByExercise.has(normId)) {
             nonExternalProgressionByExercise.set(normId, []);
           }
           let detail = `${accum.bestSetReps} reps best · ${accum.totalReps} total`;
-          if (loadMode === 'added_load' && accum.bestAddedLoad !== null) {
+          if (accum.supportsAddedLoad && accum.bestAddedLoad !== null) {
             detail = accum.repsAtBestAddedLoad > 0
               ? `+${accum.bestAddedLoad}kg × ${accum.repsAtBestAddedLoad} reps`
               : `+${accum.bestAddedLoad}kg`;
-          } else if (loadMode === 'assistance' && accum.minAssistanceWeight !== null) {
+          } else if (accum.supportsAssistance && accum.minAssistanceWeight !== null) {
             detail = accum.repsAtMinAssistance > 0
               ? `${accum.minAssistanceWeight}kg assist × ${accum.repsAtMinAssistance} reps`
               : `${accum.minAssistanceWeight}kg assist`;
@@ -1278,7 +1332,8 @@ export function buildFitnessIndex(
       maxWeight,
       weightPR,
       e1RMPR,
-      progression
+      progression,
+      hasSnapshotEligibleE1RM: snapshotEligibleE1RMIds.has(exId)
     });
   });
 
@@ -1289,6 +1344,7 @@ export function buildFitnessIndex(
     totalSessions: totalCompletedSessions,
     totalVolume: totalLifetimeVolume,
     totalSets: totalLifetimeSets,
+    totalWorkingSets: totalLifetimeWorkingSets,
     totalMinutes: totalLifetimeMinutes,
     measuredSessionsCount: measuredLifetimeCount,
     calendarTrainingStreak: calendarCurrentStreak,
@@ -1308,6 +1364,7 @@ export function buildFitnessIndex(
     distinctDates,
     volumeByDate,
     completedSetsByDate,
+    completedWorkingSetsByDate,
     eligibleSetRowsByDate,
     completedSessionCountByDate,
     volumeByMuscleCategoryByDate,
@@ -1338,6 +1395,8 @@ export function buildFitnessIndex(
     e1RMPRsMap,
     e1RMPRs,
     repBandPRsMap,
+    snapshotEligibleE1RMIds,
+    snapshotEligibleRepBandIds,
     e1rmHistoryByExercise,
     nonExternalProgressionByExercise,
     lifetimeStats,
@@ -1712,7 +1771,9 @@ export function selectDefault1RMExerciseId(
     const validPoints = points.filter(p => isValidCalendarDate(p.date) && p.date <= validToday && p.epley1RM > 0);
     if (validPoints.length === 0) return;
     const meta = index.exerciseMetaById.get(exId);
-    if (!meta || meta.resolvedLoadMode !== 'external') return;
+    const eligibility = resolveExerciseMetricEligibility({ meta });
+    const isEligible = eligibility.supportsE1RM || Boolean(index.snapshotEligibleE1RMIds?.has(exId));
+    if (!meta || !isEligible) return;
 
     const latestDate = validPoints[validPoints.length - 1].date;
     validExercisesMap.set(exId, {
@@ -2359,6 +2420,7 @@ export function selectWeeklyAnalyticsTrends(
       wseByMuscle[m] = 0;
     });
     let curatedSets = 0;
+    let userStructuredSets = 0;
     let inferredSets = 0;
     let unclassifiedSets = 0;
     let totalEligibleSets = 0;
@@ -2401,6 +2463,7 @@ export function selectWeeklyAnalyticsTrends(
         const dayCov = index.muscleAttributionCoverageByDate[dStr];
         if (dayCov) {
           curatedSets += dayCov.curatedSets || 0;
+          userStructuredSets += dayCov.userStructuredSets || 0;
           inferredSets += dayCov.inferredSets || 0;
           unclassifiedSets += dayCov.unclassifiedSets || 0;
           totalEligibleSets += dayCov.totalEligibleSets || 0;
@@ -2416,7 +2479,7 @@ export function selectWeeklyAnalyticsTrends(
     totalWSE = Math.round(totalWSE * 100) / 100;
 
     const coveragePercent = totalEligibleSets > 0
-      ? Math.round(((curatedSets + inferredSets) / totalEligibleSets) * 1000) / 10
+      ? Math.round(((curatedSets + userStructuredSets + inferredSets) / totalEligibleSets) * 1000) / 10
       : null;
 
     // C12: Primary-category tonnage grouping preserving underlying categories
@@ -2482,6 +2545,7 @@ export function selectWeeklyAnalyticsTrends(
       totalWSE,
       attributionCoverage: {
         curatedSets,
+        userStructuredSets,
         inferredSets,
         unclassifiedSets,
         totalEligibleSets,
@@ -2593,7 +2657,9 @@ export function selectRepBandPRs(index: FitnessIndex): ExerciseRepBandPRSummary[
 
   index.repBandPRsMap.forEach((bands, exId) => {
     const meta = index.exerciseMetaById.get(exId);
-    if (!meta || meta.resolvedLoadMode !== 'external') return;
+    const eligibility = resolveExerciseMetricEligibility({ meta });
+    const isEligible = eligibility.supportsRepBandPR || Boolean(index.snapshotEligibleRepBandIds?.has(exId));
+    if (!meta || !isEligible) return;
     const records = Object.values(bands).filter((r): r is RepBandPRRecord => Boolean(r));
     if (records.length === 0) return;
     let latestDate = '';
@@ -2655,7 +2721,8 @@ export function selectNonExternalExerciseProgressions(
 
   index.nonExternalProgressionByExercise.forEach((rawPoints, exId) => {
     const meta = index.exerciseMetaById.get(exId);
-    if (!meta || meta.resolvedLoadMode === 'external') return;
+    const eligibility = resolveExerciseMetricEligibility({ meta });
+    if (!meta || !eligibility.hasValidMetadata || eligibility.loadMode === 'external' || !eligibility.supportsRepTracking) return;
     const points = rawPoints.filter(p => {
       if (!isValidCalendarDate(p.date) || p.date > endBound) return false;
       if (startBound && p.date < startBound) return false;
@@ -2758,7 +2825,7 @@ export function selectNonExternalExerciseProgressions(
     results.push({
       exerciseDefinitionId: exId,
       exerciseName: meta.name,
-      loadMode: meta.resolvedLoadMode,
+      loadMode: eligibility.loadMode as 'bodyweight' | 'added_load' | 'assistance',
       category: meta.category,
       points,
       latestDetail: latest.detail,
@@ -3016,14 +3083,11 @@ export function selectSessionExternalVolume(
     const snap = log.exerciseSnapshots?.[assignmentKey];
     const performedDefId = snap?.exerciseDefinitionId || assignmentKey;
     const meta = exerciseMetaById?.get(performedDefId);
-    const loadMode: ExerciseLoadMode =
-      snap && isValidExerciseLoadMode(snap.loadMode)
-        ? snap.loadMode
-        : (meta?.resolvedLoadMode ?? 'external');
+    const eligibility = resolveExerciseMetricEligibility({ snapshot: snap, meta });
 
-    if (loadMode !== 'external') continue;
+    if (!eligibility.supportsExternalTonnage || !eligibility.loadMode) continue;
     for (let i = 0; i < rows.length; i++) {
-      total += calculateSetVolume(rows[i], loadMode);
+      total += calculateSetVolume(rows[i], eligibility.loadMode);
     }
   }
 

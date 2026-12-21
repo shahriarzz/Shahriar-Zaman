@@ -3,6 +3,7 @@ import {
   ExerciseDefinition,
   ExerciseLaterality,
   ExerciseLoadMode,
+  ExerciseSnapshot,
   ExerciseTrackingMode,
   LegacyWorkoutExercise,
   MovementPattern,
@@ -181,15 +182,146 @@ export function formatEquipmentSummary(
   return labels.join(', ');
 }
 
-export type ExerciseLoadCapability = 'weighted' | 'bodyweight_assisted';
+export type ExerciseLoadCapability = 'weighted' | 'bodyweight_assisted' | 'duration' | 'distance' | 'unknown';
 
 export interface ExerciseLoadClassification {
-  loadMode: ExerciseLoadMode;
+  loadMode: ExerciseLoadMode | null;
   capability: ExerciseLoadCapability;
   isBodyweight: boolean;
   isAssisted: boolean;
   hasMeaningfulAddedLoad: boolean;
   isExplicitMode: boolean;
+  isUnknown?: boolean;
+  trackingMode?: ExerciseTrackingMode;
+}
+
+export interface ExerciseMetricEligibility {
+  loadMode: ExerciseLoadMode | null;
+  trackingMode: ExerciseTrackingMode | null;
+  isKnown: boolean;
+  hasValidMetadata: boolean;
+  source: 'snapshot' | 'definition' | 'unknown';
+  supportsExternalTonnage: boolean;
+  supportsWeightPR: boolean;
+  supportsE1RM: boolean;
+  supportsRepBandPR: boolean;
+  supportsRepTracking: boolean;
+  supportsAddedLoad: boolean;
+  supportsAssistance: boolean;
+}
+
+const UNKNOWN_METRIC_ELIGIBILITY: ExerciseMetricEligibility = {
+  loadMode: null,
+  trackingMode: null,
+  isKnown: false,
+  hasValidMetadata: false,
+  source: 'unknown',
+  supportsExternalTonnage: false,
+  supportsWeightPR: false,
+  supportsE1RM: false,
+  supportsRepBandPR: false,
+  supportsRepTracking: false,
+  supportsAddedLoad: false,
+  supportsAssistance: false,
+};
+
+/**
+ * Single canonical resolver determining which strength/progression metrics are valid
+ * for a given exercise instance.
+ *
+ * External tonnage, weight PR, e1RM, and rep-band PR strictly require:
+ * - Known, valid exercise metadata (never isUnknown, missing definition, or incomplete snapshot).
+ * - loadMode === 'external'.
+ * - trackingMode === 'weight_reps'.
+ *
+ * Preserves valid immutable ExerciseSnapshot metadata for historical calculations even
+ * after the live ExerciseDefinition is modified or deleted.
+ */
+export function resolveExerciseMetricEligibility(params: {
+  snapshot?: ExerciseSnapshot | null;
+  meta?: Pick<ResolvedExerciseMeta, 'loadMode' | 'resolvedLoadMode' | 'trackingMode' | 'isUnknown' | 'metadataIncomplete'> | null;
+  rawDef?: Pick<ExerciseDefinition, 'name' | 'equipment' | 'customEquipment' | 'tags' | 'loadMode' | 'trackingMode'> | null;
+}): ExerciseMetricEligibility {
+  const { snapshot, meta, rawDef } = params;
+
+  let loadMode: ExerciseLoadMode | null = null;
+  let trackingMode: ExerciseTrackingMode | null = null;
+  let source: 'snapshot' | 'definition' | 'unknown' = 'unknown';
+
+  if (snapshot) {
+    // Incomplete snapshots must never be promoted to confirmed external weight/reps metrics.
+    if (snapshot.metadataIncomplete === true) {
+      return UNKNOWN_METRIC_ELIGIBILITY;
+    }
+
+    const snapLoad = isValidExerciseLoadMode(snapshot.loadMode) ? snapshot.loadMode : null;
+    const snapTracking = isValidTrackingMode(snapshot.trackingMode) ? snapshot.trackingMode : null;
+    if (!snapLoad || !snapTracking) {
+      return {
+        ...UNKNOWN_METRIC_ELIGIBILITY,
+        loadMode: snapLoad,
+        trackingMode: snapTracking,
+      };
+    }
+
+    loadMode = snapLoad;
+    trackingMode = snapTracking;
+    source = 'snapshot';
+  } else if (meta) {
+    if (meta.isUnknown === true || meta.metadataIncomplete === true) {
+      return UNKNOWN_METRIC_ELIGIBILITY;
+    }
+
+    const metaLoad = isValidExerciseLoadMode(meta.resolvedLoadMode)
+      ? meta.resolvedLoadMode
+      : (isValidExerciseLoadMode(meta.loadMode) ? meta.loadMode : null);
+    const metaTracking = isValidTrackingMode(meta.trackingMode) ? meta.trackingMode : null;
+    if (!metaLoad || !metaTracking) {
+      return {
+        ...UNKNOWN_METRIC_ELIGIBILITY,
+        loadMode: metaLoad,
+        trackingMode: metaTracking,
+      };
+    }
+
+    loadMode = metaLoad;
+    trackingMode = metaTracking;
+    source = 'definition';
+  } else if (rawDef) {
+    const defLoad = isValidExerciseLoadMode(rawDef.loadMode)
+      ? rawDef.loadMode
+      : resolveExerciseLoadMode(rawDef);
+    const defTracking = isValidTrackingMode(rawDef.trackingMode) ? rawDef.trackingMode : null;
+    if (!defLoad || !defTracking) {
+      return {
+        ...UNKNOWN_METRIC_ELIGIBILITY,
+        loadMode: defLoad,
+        trackingMode: defTracking,
+      };
+    }
+
+    loadMode = defLoad;
+    trackingMode = defTracking;
+    source = 'definition';
+  } else {
+    return UNKNOWN_METRIC_ELIGIBILITY;
+  }
+
+  const isExternalWeightReps = loadMode === 'external' && trackingMode === 'weight_reps';
+  return {
+    loadMode,
+    trackingMode,
+    isKnown: true,
+    hasValidMetadata: true,
+    source,
+    supportsExternalTonnage: isExternalWeightReps,
+    supportsWeightPR: isExternalWeightReps,
+    supportsE1RM: isExternalWeightReps,
+    supportsRepBandPR: isExternalWeightReps,
+    supportsRepTracking: trackingMode === 'weight_reps' || trackingMode === 'reps_only',
+    supportsAddedLoad: loadMode === 'added_load' && trackingMode === 'weight_reps',
+    supportsAssistance: loadMode === 'assistance' && trackingMode === 'weight_reps',
+  };
 }
 
 const EXTERNAL_LOAD_EQUIPMENT_RE = /\b(barbell|dumbbell|dumbbells|db|cable|kettlebell|smith|ez[- ]?bar|trap[- ]?bar|plate)\b/i;
@@ -229,10 +361,71 @@ function hasCompletedPositiveWeight(
  * when loadMode is undefined.
  */
 export function classifyExerciseCapability(
-  meta: { name?: string; equipment?: EquipmentCategory[] | string; customEquipment?: string; tags?: string[]; loadMode?: ExerciseLoadMode },
+  meta: {
+    name?: string;
+    equipment?: EquipmentCategory[] | string;
+    customEquipment?: string;
+    tags?: string[];
+    loadMode?: ExerciseLoadMode;
+    trackingMode?: ExerciseTrackingMode;
+    isUnknown?: boolean;
+    metadataIncomplete?: boolean;
+  },
   entry?: { sessions: ExerciseSessionLikeForCapability[] } | null,
   todayStr?: string
 ): ExerciseLoadClassification {
+  const validTrackingMode = isValidTrackingMode(meta.trackingMode) ? meta.trackingMode : undefined;
+
+  if (meta.isUnknown === true || meta.metadataIncomplete === true) {
+    return {
+      loadMode: null,
+      capability: 'unknown',
+      isBodyweight: false,
+      isAssisted: false,
+      hasMeaningfulAddedLoad: false,
+      isExplicitMode: false,
+      isUnknown: true,
+      ...(validTrackingMode ? { trackingMode: validTrackingMode } : {}),
+    };
+  }
+
+  if (validTrackingMode === 'duration') {
+    return {
+      loadMode: isValidExerciseLoadMode(meta.loadMode) ? meta.loadMode : null,
+      capability: 'duration',
+      isBodyweight: false,
+      isAssisted: false,
+      hasMeaningfulAddedLoad: false,
+      isExplicitMode: isValidExerciseLoadMode(meta.loadMode),
+      trackingMode: 'duration',
+    };
+  }
+
+  if (validTrackingMode === 'distance') {
+    return {
+      loadMode: isValidExerciseLoadMode(meta.loadMode) ? meta.loadMode : null,
+      capability: 'distance',
+      isBodyweight: false,
+      isAssisted: false,
+      hasMeaningfulAddedLoad: false,
+      isExplicitMode: isValidExerciseLoadMode(meta.loadMode),
+      trackingMode: 'distance',
+    };
+  }
+
+  if (validTrackingMode === 'reps_only') {
+    const explicitMode = isValidExerciseLoadMode(meta.loadMode) ? meta.loadMode : null;
+    return {
+      loadMode: explicitMode,
+      capability: 'bodyweight_assisted',
+      isBodyweight: explicitMode === 'bodyweight' || explicitMode === 'added_load',
+      isAssisted: explicitMode === 'assistance',
+      hasMeaningfulAddedLoad: false,
+      isExplicitMode: explicitMode !== null,
+      trackingMode: 'reps_only',
+    };
+  }
+
   if (isValidExerciseLoadMode(meta.loadMode)) {
     const mode = meta.loadMode;
     if (mode === 'external') {
@@ -242,7 +435,8 @@ export function classifyExerciseCapability(
         isBodyweight: false,
         isAssisted: false,
         hasMeaningfulAddedLoad: false,
-        isExplicitMode: true
+        isExplicitMode: true,
+        ...(validTrackingMode ? { trackingMode: validTrackingMode } : {}),
       };
     }
     if (mode === 'bodyweight') {
@@ -252,7 +446,8 @@ export function classifyExerciseCapability(
         isBodyweight: true,
         isAssisted: false,
         hasMeaningfulAddedLoad: false,
-        isExplicitMode: true
+        isExplicitMode: true,
+        ...(validTrackingMode ? { trackingMode: validTrackingMode } : {}),
       };
     }
     if (mode === 'assistance') {
@@ -262,7 +457,8 @@ export function classifyExerciseCapability(
         isBodyweight: false,
         isAssisted: true,
         hasMeaningfulAddedLoad: false,
-        isExplicitMode: true
+        isExplicitMode: true,
+        ...(validTrackingMode ? { trackingMode: validTrackingMode } : {}),
       };
     }
     return {
@@ -271,7 +467,8 @@ export function classifyExerciseCapability(
       isBodyweight: true,
       isAssisted: false,
       hasMeaningfulAddedLoad: entry ? hasCompletedPositiveWeight(entry, todayStr) : true,
-      isExplicitMode: true
+      isExplicitMode: true,
+      ...(validTrackingMode ? { trackingMode: validTrackingMode } : {}),
     };
   }
 
@@ -435,6 +632,7 @@ export interface ResolvedExerciseMeta {
   resolvedMovementPattern: MovementPatternCategory;
   archivedAt?: number;
   isUnknown?: boolean;
+  metadataIncomplete?: boolean;
 }
 
 export function createExerciseDefinitionMap(defs: ExerciseDefinition[] | undefined | null): Map<string, ExerciseDefinition> {

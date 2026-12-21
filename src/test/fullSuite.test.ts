@@ -331,7 +331,35 @@ describe('GainLog Comprehensive Validation Suite', () => {
   // -------------------------------------------------------------
   describe('7. Pipeline Architecture Performance & Benchmark Tests', () => {
     function generateSyntheticData(logCount: number) {
-      const defsMap = createExerciseDefinitionMap(INITIAL_EXERCISE_DEFINITIONS);
+      const defsMap = createExerciseDefinitionMap([
+        ...INITIAL_EXERCISE_DEFINITIONS,
+        {
+          id: 'barbell-bench-press',
+          name: 'Barbell Bench Press',
+          target: 'Chest',
+          primaryMuscles: ['chest'],
+          secondaryMuscles: ['triceps'],
+          equipment: ['barbell'],
+          loadMode: 'external',
+          trackingMode: 'weight_reps',
+          laterality: 'bilateral',
+          movementPattern: 'horizontal_push',
+          tags: ['priority'],
+        },
+        {
+          id: 'barbell-squat',
+          name: 'Barbell Squat',
+          target: 'Quads',
+          primaryMuscles: ['quads'],
+          secondaryMuscles: ['glutes'],
+          equipment: ['barbell'],
+          loadMode: 'external',
+          trackingMode: 'weight_reps',
+          laterality: 'bilateral',
+          movementPattern: 'squat',
+          tags: ['priority'],
+        },
+      ]);
       const routineMap = new Map<string, Routine>();
       const coreRoutineByCycleDayMap = new Map<number, Routine>();
       INITIAL_ROUTINES.forEach((r, idx) => {
