@@ -259,8 +259,20 @@ describe('Calendar Per-Session Accounting Regression', () => {
 
     const text = container.textContent || '';
     expect(text).toContain('FUTURE / EXCLUDED');
+    expect(text).toContain('Planned Exercise Breakdown');
+    expect(text).toContain('1 planned');
     expect(text).not.toContain('COMPLETED SESSION');
     expect(text).not.toContain('PARTIAL');
+    expect(text).not.toMatch(/1\s*\/\s*1\s*sets/i);
+    expect(text).not.toContain('Session Volume');
+    expect(text).not.toContain('Recorded Vol.');
+    const breakdown = container.querySelector('[data-testid="calendar-exercise-breakdown"]')!;
+    expect(breakdown.textContent).not.toMatch(/1\s*\/\s*1\s*sets/i);
+    expect(breakdown.innerHTML).not.toContain('emerald');
+    const plannedSet = container.querySelector('[data-testid="calendar-future-planned-set"]')!;
+    expect(plannedSet.className).not.toContain('line-through');
+    expect(plannedSet.className).not.toContain('border-zinc-700');
+    expect(plannedSet.className).toContain('text-zinc-300');
     expect(container.querySelector('[data-testid="calendar-future-excluded-notice"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="calendar-session-summary"]')).toBeNull();
     expect(container.querySelector('[data-testid="calendar-day-total"]')).toBeNull();

@@ -175,7 +175,35 @@ jobs:
           KEYSTORE_PATH: release.keystore
         run: |
           chmod +x ./gradlew
-          ./gradlew bundleRelease --no-daemon
+          ATTEMPT=1
+          MAX_ATTEMPTS=3
+          LOG_FILE="$(mktemp)"
+          while [ "$ATTEMPT" -le "$MAX_ATTEMPTS" ]; do
+            echo "Running Gradle bundleRelease (attempt $ATTEMPT/$MAX_ATTEMPTS)..."
+            set +e
+            ./gradlew bundleRelease --no-daemon --max-workers=2 2>&1 | tee "$LOG_FILE"
+            STATUS=${PIPESTATUS[0]}
+            set -e
+            if [ "$STATUS" -eq 0 ]; then
+              rm -f "$LOG_FILE"
+              exit 0
+            fi
+            if grep -Eqi '(status code:? *429|HTTP[/0-9.]* +429|returned status code 429|Too Many Requests)' "$LOG_FILE"; then
+              if [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; then
+                BACKOFF=$((ATTEMPT * 20))
+                echo "::warning::Gradle dependency resolution hit HTTP 429 (attempt $ATTEMPT/$MAX_ATTEMPTS). Retrying in ${BACKOFF}s..."
+                sleep "$BACKOFF"
+                ATTEMPT=$((ATTEMPT + 1))
+                continue
+              fi
+              echo "::error::Gradle bundleRelease still failed with HTTP 429 after $MAX_ATTEMPTS attempts."
+              rm -f "$LOG_FILE"
+              exit "$STATUS"
+            fi
+            echo "::error::Gradle bundleRelease failed with a non-429 error; aborting immediately without retry."
+            rm -f "$LOG_FILE"
+            exit "$STATUS"
+          done
 
       - name: Upload Release AAB Artifact
         uses: actions/upload-artifact@v7
@@ -226,7 +254,7 @@ jobs:
 
   design-quality:
     name: Design Quality & Accessibility
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: validate
 
     steps:

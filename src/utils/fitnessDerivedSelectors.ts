@@ -193,6 +193,27 @@ export interface WeightSummaryData {
   sparklineData: SparklineData | null;
 }
 
+export interface ExerciseAssignmentSegment {
+  assignmentId: string;
+  sets: SetLog[];
+  loggedSets: SetLog[];
+  doneSetsCount: number;
+  category: MuscleCategory;
+  exerciseName: string;
+  loadMode: ExerciseLoadMode | null;
+  trackingMode: ExerciseTrackingMode | null;
+  hasValidMetadata: boolean;
+  metricSource: 'snapshot' | 'definition' | 'unknown';
+  metricEligibility: ExerciseMetricEligibility;
+  volume: number;
+  maxW: number;
+  maxE1RM: number;
+  bestSetReps: number;
+  totalReps: number;
+  bestAddedLoad: number | null;
+  minAssistanceWeight: number | null;
+}
+
 export interface ExerciseSessionHistoryEntry {
   date: string;
   sets: SetLog[];
@@ -210,7 +231,9 @@ export interface ExerciseSessionHistoryEntry {
   hasValidMetadata?: boolean;
   metricSource?: 'snapshot' | 'definition' | 'unknown';
   metricEligibility?: ExerciseMetricEligibility;
-  /** True when another assignment sharing this definition ID in the same log had conflicting load/tracking metadata */
+  /** Per-assignment segments preserving individual metadata and eligibility within this (logId, exerciseDefinitionId) */
+  assignmentSegments?: ExerciseAssignmentSegment[];
+  /** True when assignments sharing this definition ID in the same log had conflicting load/tracking metadata */
   hasConflictingAssignmentEligibility?: boolean;
 }
 
@@ -835,6 +858,7 @@ export function buildFitnessIndex(
         doneSets: SetLog[];
         workingDoneSets: SetLog[];
         loggedSets: SetLog[];
+        segments: ExerciseAssignmentSegment[];
         volume: number;
         maxW: number;
         maxEpley: number;
@@ -935,18 +959,60 @@ export function buildFitnessIndex(
           metricEligibility: eligibility
         });
 
-        // Key by (normId + load/tracking eligibility signature) so assignments sharing a definition ID
-        // with conflicting metadata inside the same log never merge or authorize one another's metrics.
-        const compatKey = `${eligibility.hasValidMetadata ? 1 : 0}:${eligibility.loadMode ?? 'null'}:${eligibility.trackingMode ?? 'null'}:${eligibility.source}`;
+        // Track eligibility compatibility strictly by (hasValidMetadata, loadMode, trackingMode).
+        // Snapshot vs definition is provenance only — never a metric-eligibility conflict.
+        const compatKey = `${eligibility.hasValidMetadata ? 1 : 0}:${eligibility.loadMode ?? 'null'}:${eligibility.trackingMode ?? 'null'}`;
         let seenCompatKeys = compatKeysByNormId.get(normId);
         if (!seenCompatKeys) {
           seenCompatKeys = new Set<string>();
           compatKeysByNormId.set(normId, seenCompatKeys);
         }
         seenCompatKeys.add(compatKey);
-        const accumKey = `${normId}::${compatKey}`;
 
-        let accum = perExMap.get(accumKey);
+        // Compute per-assignment segment metrics strictly from this assignment's own eligibility
+        let segBestSetReps = 0;
+        let segTotalReps = 0;
+        let segBestAddedLoad: number | null = null;
+        let segMinAssistanceWeight: number | null = null;
+        if (eligibility.hasValidMetadata && eligibility.supportsRepTracking) {
+          workingDoneSets.forEach(s => {
+            const parsedW = parseStrictWeight(s.weight, 0.0001, 5000);
+            const w = parsedW !== null ? parsedW : 0;
+            const parsedR = parseStrictReps(s.reps, 1, 1000);
+            const r = parsedR !== null ? parsedR : 0;
+            segTotalReps += r;
+            if (r > segBestSetReps) segBestSetReps = r;
+            if (eligibility.supportsAddedLoad && w > 0) {
+              if (segBestAddedLoad === null || w > segBestAddedLoad) segBestAddedLoad = w;
+            } else if (eligibility.supportsAssistance && w > 0) {
+              if (segMinAssistanceWeight === null || w < segMinAssistanceWeight) segMinAssistanceWeight = w;
+            }
+          });
+        }
+
+        const segment: ExerciseAssignmentSegment = {
+          assignmentId: assignmentKey,
+          sets: doneSets,
+          loggedSets,
+          doneSetsCount: doneSets.length,
+          category,
+          exerciseName: displayExName,
+          loadMode: eligibility.loadMode,
+          trackingMode: eligibility.trackingMode,
+          hasValidMetadata: eligibility.hasValidMetadata,
+          metricSource: eligibility.source,
+          metricEligibility: eligibility,
+          volume: eligibility.supportsExternalTonnage ? assignVol : 0,
+          maxW: eligibility.supportsWeightPR ? assignMaxW : 0,
+          maxE1RM: eligibility.supportsE1RM ? assignMaxEpley : 0,
+          bestSetReps: segBestSetReps,
+          totalReps: segTotalReps,
+          bestAddedLoad: eligibility.supportsAddedLoad ? segBestAddedLoad : null,
+          minAssistanceWeight: eligibility.supportsAssistance ? segMinAssistanceWeight : null
+        };
+
+        // Guarantee exactly one accumulator per (logId, normId)
+        let accum = perExMap.get(normId);
         if (!accum) {
           accum = {
             normId,
@@ -969,6 +1035,7 @@ export function buildFitnessIndex(
             doneSets: [],
             workingDoneSets: [],
             loggedSets: [],
+            segments: [],
             volume: 0,
             maxW: 0,
             maxEpley: 0,
@@ -980,9 +1047,25 @@ export function buildFitnessIndex(
             minAssistanceWeight: null,
             repsAtMinAssistance: 0
           };
-          perExMap.set(accumKey, accum);
+          perExMap.set(normId, accum);
+        } else {
+          // Prefer snapshot provenance when multiple compatible assignments share (normId, loadMode, trackingMode)
+          if (accum.metricSource === 'definition' && eligibility.source === 'snapshot') {
+            accum.metricSource = 'snapshot';
+          }
+          // Only OR capabilities across completed segments (or update if no completed sets yet)
+          if (doneSets.length > 0 || accum.doneSets.length === 0) {
+            accum.supportsExternalTonnage ||= eligibility.supportsExternalTonnage;
+            accum.supportsWeightPR ||= eligibility.supportsWeightPR;
+            accum.supportsE1RM ||= eligibility.supportsE1RM;
+            accum.supportsRepBandPR ||= eligibility.supportsRepBandPR;
+            accum.supportsRepTracking ||= eligibility.supportsRepTracking;
+            accum.supportsAddedLoad ||= eligibility.supportsAddedLoad;
+            accum.supportsAssistance ||= eligibility.supportsAssistance;
+          }
         }
 
+        accum.segments.push(segment);
         accum.loggedSets.push(...loggedSets);
         if (doneSets.length === 0) {
           return;
@@ -1170,26 +1253,82 @@ export function buildFitnessIndex(
         });
       });
 
-      // Finalize per (log, normId, compatKey); count exercise frequency and muscle frequency once per (log, normId)
+      // Finalize exactly one ExerciseSessionHistoryEntry per (log, normId)
       const recordedMuscleFreqForLog = new Set<MuscleCategory>();
-      const countedExerciseSessionForLog = new Set<string>();
+      const setLatestLoggedSessionDeterministically = (normId: string, candidate: ExerciseSessionHistoryEntry) => {
+        const existing = latestLoggedSessionByExercise.get(normId);
+        if (!existing) {
+          latestLoggedSessionByExercise.set(normId, candidate);
+          return;
+        }
+        if (candidate.date > existing.date || (candidate.date === existing.date && candidate.logId.localeCompare(existing.logId) >= 0)) {
+          latestLoggedSessionByExercise.set(normId, candidate);
+        }
+      };
+
       perExMap.forEach((accum) => {
         const {
           normId,
           exMeta,
           displayExName,
           category,
-          loadMode,
-          trackingMode,
-          hasValidMetadata,
-          metricSource,
-          eligibility: accumEligibility,
           doneSets,
-          loggedSets
+          loggedSets,
+          segments
         } = accum;
-        const hasConflict = (compatKeysByNormId.get(normId)?.size ?? 0) > 1;
+        const doneSegments = segments.filter(seg => seg.doneSetsCount > 0);
+        const activeSegments = doneSegments.length > 0 ? doneSegments : segments;
+        const activeCompatKeys = new Set(
+          activeSegments.map(seg => `${seg.hasValidMetadata ? 1 : 0}:${seg.loadMode ?? 'null'}:${seg.trackingMode ?? 'null'}`)
+        );
+        const hasConflict = activeCompatKeys.size > 1 || (compatKeysByNormId.get(normId)?.size ?? 0) > 1;
+        const firstActiveSeg = activeSegments[0];
+
+        const supportsExternalTonnage = doneSegments.some(seg => seg.metricEligibility.supportsExternalTonnage);
+        const supportsWeightPR = doneSegments.some(seg => seg.metricEligibility.supportsWeightPR);
+        const supportsE1RM = doneSegments.some(seg => seg.metricEligibility.supportsE1RM);
+        const supportsRepBandPR = doneSegments.some(seg => seg.metricEligibility.supportsRepBandPR);
+        const supportsRepTracking = doneSegments.some(seg => seg.metricEligibility.supportsRepTracking);
+        const supportsAddedLoad = doneSegments.some(seg => seg.metricEligibility.supportsAddedLoad);
+        const supportsAssistance = doneSegments.some(seg => seg.metricEligibility.supportsAssistance);
+        const hasAnyValidActive = activeSegments.some(seg => seg.hasValidMetadata);
+
+        const resolvedLoadMode: ExerciseLoadMode | null = hasConflict
+          ? null
+          : (firstActiveSeg?.loadMode ?? accum.loadMode);
+        const resolvedTrackingMode: ExerciseTrackingMode | null = hasConflict
+          ? null
+          : (firstActiveSeg?.trackingMode ?? accum.trackingMode);
+        const resolvedHasValidMetadata = hasConflict
+          ? hasAnyValidActive
+          : (firstActiveSeg?.hasValidMetadata ?? accum.hasValidMetadata);
+        const resolvedMetricSource: 'snapshot' | 'definition' | 'unknown' = !resolvedHasValidMetadata
+          ? 'unknown'
+          : activeSegments.some(seg => seg.metricSource === 'snapshot')
+            ? 'snapshot'
+            : activeSegments.some(seg => seg.metricSource === 'definition')
+              ? 'definition'
+              : 'unknown';
+
+        const aggregateEligibility: ExerciseMetricEligibility = hasConflict
+          ? {
+              isKnown: resolvedHasValidMetadata,
+              hasValidMetadata: resolvedHasValidMetadata,
+              loadMode: null,
+              trackingMode: null,
+              source: resolvedMetricSource,
+              supportsExternalTonnage,
+              supportsWeightPR,
+              supportsE1RM,
+              supportsRepBandPR,
+              supportsRepTracking,
+              supportsAddedLoad,
+              supportsAssistance
+            }
+          : (firstActiveSeg?.metricEligibility ?? accum.eligibility);
+
         if (doneSets.length === 0) {
-          latestLoggedSessionByExercise.set(normId, {
+          setLatestLoggedSessionDeterministically(normId, {
             date: log.date,
             sets: [],
             loggedSets,
@@ -1200,11 +1339,12 @@ export function buildFitnessIndex(
             doneSetsCount: 0,
             category,
             exerciseName: displayExName,
-            loadMode,
-            trackingMode,
-            hasValidMetadata,
-            metricSource,
-            metricEligibility: accumEligibility,
+            loadMode: resolvedLoadMode,
+            trackingMode: resolvedTrackingMode,
+            hasValidMetadata: resolvedHasValidMetadata,
+            metricSource: resolvedMetricSource,
+            metricEligibility: aggregateEligibility,
+            assignmentSegments: segments,
             ...(hasConflict ? { hasConflictingAssignmentEligibility: true } : {})
           });
           return;
@@ -1230,10 +1370,7 @@ export function buildFitnessIndex(
           exerciseCountsMap.set(normId, { count: 0, volume: 0, name: exMeta.name, category, resolvedMeta: exMeta });
         }
         const freqEntry = exerciseCountsMap.get(normId)!;
-        if (!countedExerciseSessionForLog.has(normId)) {
-          countedExerciseSessionForLog.add(normId);
-          freqEntry.count += 1;
-        }
+        freqEntry.count += 1;
         freqEntry.volume += exSessionVol;
 
         const sessionHistoryItem: ExerciseSessionHistoryEntry = {
@@ -1241,21 +1378,22 @@ export function buildFitnessIndex(
           sets: doneSets,
           loggedSets,
           logId: log.id,
-          maxW: accum.supportsWeightPR ? accum.maxW : 0,
-          maxE1RM: accum.supportsE1RM ? accum.maxEpley : 0,
-          volume: accum.supportsExternalTonnage ? exSessionVol : 0,
+          maxW: supportsWeightPR ? accum.maxW : 0,
+          maxE1RM: supportsE1RM ? accum.maxEpley : 0,
+          volume: supportsExternalTonnage ? exSessionVol : 0,
           doneSetsCount: doneSets.length,
           category,
           exerciseName: displayExName,
-          loadMode,
-          trackingMode,
-          hasValidMetadata,
-          metricSource,
-          metricEligibility: accumEligibility,
+          loadMode: resolvedLoadMode,
+          trackingMode: resolvedTrackingMode,
+          hasValidMetadata: resolvedHasValidMetadata,
+          metricSource: resolvedMetricSource,
+          metricEligibility: aggregateEligibility,
+          assignmentSegments: segments,
           ...(hasConflict ? { hasConflictingAssignmentEligibility: true } : {})
         };
 
-        latestLoggedSessionByExercise.set(normId, sessionHistoryItem);
+        setLatestLoggedSessionDeterministically(normId, sessionHistoryItem);
 
         if (!historyByExercise.has(normId)) {
           historyByExercise.set(normId, []);
@@ -1267,7 +1405,7 @@ export function buildFitnessIndex(
         }
         sessionsByExercise[normId].push(sessionHistoryItem);
 
-        if (accum.supportsE1RM && accum.maxEpley > 0) {
+        if (supportsE1RM && accum.maxEpley > 0) {
           if (!e1rmHistoryByExercise.has(normId)) {
             e1rmHistoryByExercise.set(normId, []);
           }
@@ -1278,38 +1416,48 @@ export function buildFitnessIndex(
             setDetail: accum.maxSetDetail
           });
         } else if (
-          loadMode !== null &&
-          loadMode !== 'external' &&
-          accum.supportsRepTracking &&
+          supportsRepTracking &&
+          !supportsE1RM &&
           (accum.bestSetReps > 0 || accum.bestAddedLoad !== null || accum.minAssistanceWeight !== null)
         ) {
-          if (!nonExternalProgressionByExercise.has(normId)) {
-            nonExternalProgressionByExercise.set(normId, []);
+          const repLoadSeg = doneSegments.find(
+            seg => seg.hasValidMetadata && seg.metricEligibility.supportsRepTracking && seg.loadMode && seg.loadMode !== 'external'
+          );
+          const repLoadMode =
+            repLoadSeg?.loadMode === 'bodyweight' ||
+            repLoadSeg?.loadMode === 'added_load' ||
+            repLoadSeg?.loadMode === 'assistance'
+              ? repLoadSeg.loadMode
+              : null;
+          if (repLoadMode) {
+            if (!nonExternalProgressionByExercise.has(normId)) {
+              nonExternalProgressionByExercise.set(normId, []);
+            }
+            let detail = `${accum.bestSetReps} reps best · ${accum.totalReps} total`;
+            if (supportsAddedLoad && accum.bestAddedLoad !== null) {
+              detail = accum.repsAtBestAddedLoad > 0
+                ? `+${accum.bestAddedLoad}kg × ${accum.repsAtBestAddedLoad} reps`
+                : `+${accum.bestAddedLoad}kg`;
+            } else if (supportsAssistance && accum.minAssistanceWeight !== null) {
+              detail = accum.repsAtMinAssistance > 0
+                ? `${accum.minAssistanceWeight}kg assist × ${accum.repsAtMinAssistance} reps`
+                : `${accum.minAssistanceWeight}kg assist`;
+            }
+            nonExternalProgressionByExercise.get(normId)!.push({
+              date: log.date,
+              displayDate: completedDisplayDate,
+              logId: log.id,
+              loadMode: repLoadMode,
+              completedSetsCount: accum.workingDoneSets.length > 0 ? accum.workingDoneSets.length : doneSets.length,
+              bestSetReps: accum.bestSetReps,
+              totalReps: accum.totalReps,
+              bestAddedLoad: accum.bestAddedLoad,
+              repsAtBestAddedLoad: accum.repsAtBestAddedLoad,
+              minAssistanceWeight: accum.minAssistanceWeight,
+              repsAtMinAssistance: accum.repsAtMinAssistance,
+              detail
+            });
           }
-          let detail = `${accum.bestSetReps} reps best · ${accum.totalReps} total`;
-          if (accum.supportsAddedLoad && accum.bestAddedLoad !== null) {
-            detail = accum.repsAtBestAddedLoad > 0
-              ? `+${accum.bestAddedLoad}kg × ${accum.repsAtBestAddedLoad} reps`
-              : `+${accum.bestAddedLoad}kg`;
-          } else if (accum.supportsAssistance && accum.minAssistanceWeight !== null) {
-            detail = accum.repsAtMinAssistance > 0
-              ? `${accum.minAssistanceWeight}kg assist × ${accum.repsAtMinAssistance} reps`
-              : `${accum.minAssistanceWeight}kg assist`;
-          }
-          nonExternalProgressionByExercise.get(normId)!.push({
-            date: log.date,
-            displayDate: completedDisplayDate,
-            logId: log.id,
-            loadMode,
-            completedSetsCount: accum.workingDoneSets.length > 0 ? accum.workingDoneSets.length : doneSets.length,
-            bestSetReps: accum.bestSetReps,
-            totalReps: accum.totalReps,
-            bestAddedLoad: accum.bestAddedLoad,
-            repsAtBestAddedLoad: accum.repsAtBestAddedLoad,
-            minAssistanceWeight: accum.minAssistanceWeight,
-            repsAtMinAssistance: accum.repsAtMinAssistance,
-            detail
-          });
         }
       });
     }

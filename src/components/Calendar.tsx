@@ -571,15 +571,17 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                   </div>
                 )}
 
-                {/* 1. PRIMARY SECTION: Exercise & Set Breakdown (Logged Session) */}
+                {/* 1. PRIMARY SECTION: Exercise & Set Breakdown (Logged or Future Planned) */}
                 {selectedLog && (
-                  <div className="space-y-3">
+                  <div className="space-y-3" data-testid="calendar-exercise-breakdown">
                     <div className="flex items-center justify-between">
                       <span className={TYPOGRAPHY.label}>
-                        Exercise Breakdown
+                        {selectedLogIsFuture ? 'Planned Exercise Breakdown' : 'Exercise Breakdown'}
                       </span>
                       <span className={TYPOGRAPHY.metadata}>
-                        {Object.keys(selectedLog.sets || {}).length} exercises
+                        {selectedLogIsFuture
+                          ? `${Object.keys(selectedLog.sets || {}).length} exercises · planned only`
+                          : `${Object.keys(selectedLog.sets || {}).length} exercises`}
                       </span>
                     </div>
 
@@ -596,7 +598,7 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                           ? resolveExerciseMeta(snap.plannedExerciseDefinitionId)
                           : null;
                         const setsList = (sets as SetLog[]) || [];
-                        const doneSets = setsList.filter(s => s && s.done);
+                        const doneSets = selectedLogIsFuture ? [] : setsList.filter(s => s && s.done);
                         const trackingMode = snap?.trackingMode ?? meta?.trackingMode;
 
                         if (setsList.length === 0) return null;
@@ -621,11 +623,19 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                                   </span>
                                 ) : null}
                               </div>
-                              <Badge
-                                label={`${doneSets.length} / ${setsList.length} sets`}
-                                color={doneSets.length === setsList.length ? 'emerald' : 'zinc'}
-                                variant="subtle"
-                              />
+                              {selectedLogIsFuture ? (
+                                <Badge
+                                  label={`${setsList.length} planned`}
+                                  color="zinc"
+                                  variant="subtle"
+                                />
+                              ) : (
+                                <Badge
+                                  label={`${doneSets.length} / ${setsList.length} sets`}
+                                  color={doneSets.length === setsList.length ? 'emerald' : 'zinc'}
+                                  variant="subtle"
+                                />
+                              )}
                             </div>
 
                             {/* Set Pills */}
@@ -645,13 +655,16 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                                 return (
                                   <div
                                     key={`set-${exKey}-${idx}`}
+                                    data-testid={selectedLogIsFuture ? 'calendar-future-planned-set' : undefined}
                                     className={cn(
                                       "border px-2 py-1 flex items-center gap-1.5",
                                       RADIUS.badge,
                                       TYPOGRAPHY.metadata,
-                                      s.done
-                                        ? cn(SURFACE.default, BORDER.strong, "text-white")
-                                        : cn(SURFACE.recessed, BORDER.subtle, "text-zinc-600 line-through")
+                                      selectedLogIsFuture
+                                        ? cn(SURFACE.recessed, BORDER.subtle, "text-zinc-300")
+                                        : s.done
+                                          ? cn(SURFACE.default, BORDER.strong, "text-white")
+                                          : cn(SURFACE.recessed, BORDER.subtle, "text-zinc-600 line-through")
                                     )}
                                   >
                                     {s.setType && s.setType !== 'working' && (
@@ -659,7 +672,7 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                                         {s.setType === 'warmup' ? 'W' : s.setType === 'drop' ? 'D' : s.setType === 'failure' ? 'F' : 'A'}
                                       </span>
                                     )}
-                                    <span className="font-bold text-white/90">{primaryText}</span>
+                                    <span className={selectedLogIsFuture ? "font-semibold text-zinc-200" : "font-bold text-white/90"}>{primaryText}</span>
                                     {showReps && (
                                       <>
                                         <span className={cn(TYPOGRAPHY.micro, "text-zinc-500")}>×</span>

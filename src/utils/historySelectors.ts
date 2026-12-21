@@ -33,6 +33,7 @@ import {
 import { ExerciseLoadMode, ExerciseTrackingMode } from '../types/fitness';
 import {
   E1RMPRRecord,
+  ExerciseAssignmentSegment,
   ExerciseIndexEntry,
   ExerciseSessionHistoryEntry,
   FitnessIndex,
@@ -175,7 +176,12 @@ export interface ExerciseDetailHistoryRow {
   trackingMode?: ExerciseTrackingMode | null;
   hasValidMetadata?: boolean;
   metricSource?: 'snapshot' | 'definition' | 'unknown';
+  /** True when the session carries explicit metadata (distinguishes unknown snapshots from genuinely absent legacy rows) */
+  hasSessionMetadata?: boolean;
   isWeightedEligible?: boolean;
+  /** True when assignments sharing this definition ID in the same log had conflicting load/tracking metadata */
+  hasConflictingAssignmentEligibility?: boolean;
+  assignmentSegments?: ExerciseAssignmentSegment[];
   bestSetReps: number;
   totalReps: number;
   bestAddedLoad: number;
@@ -616,6 +622,15 @@ function formatLatestPerformanceSummary(
   const workingSets = latestSession.sets.filter((s) => s.done && s.setType !== 'warmup');
   const candidateSets = workingSets.length > 0 ? workingSets : latestSession.sets.filter((s) => s.done);
 
+  if (
+    latestSession.hasValidMetadata === false ||
+    latestSession.metricSource === 'unknown' ||
+    classification.capability === 'unknown' ||
+    classification.isUnknown === true
+  ) {
+    return `${latestSession.doneSetsCount} sets`;
+  }
+
   if (trackingMode === 'duration' || classification.capability === 'duration') {
     let bestSec = 0;
     for (const s of candidateSets) {
@@ -639,10 +654,6 @@ function formatLatestPerformanceSummary(
     if (bestDist > 0) {
       return formatDistance(bestDist, distanceUnit);
     }
-    return `${latestSession.doneSetsCount} sets`;
-  }
-
-  if (classification.capability === 'unknown' || classification.isUnknown === true) {
     return `${latestSession.doneSetsCount} sets`;
   }
 
@@ -756,9 +767,61 @@ export function selectHistoryExerciseListModel({
       lastCompletedDisplayDate: formatDisplayDateShort(latestCompleted.date),
       completedSessionCount: eligibleSessions.length,
       sessions90dCount: recent90LogIds.size,
-      latestPerformanceLabel: formatLatestPerformanceSummary(
-        latestCompleted,
-        latestCompleted.metricEligibility
+      latestPerformanceLabel: (() => {
+        const hasSessionMeta =
+          latestCompleted.hasValidMetadata !== undefined ||
+          latestCompleted.metricSource !== undefined ||
+          latestCompleted.metricEligibility !== undefined;
+        const isExplicitlyUnknown =
+          latestCompleted.hasValidMetadata === false || latestCompleted.metricSource === 'unknown';
+        if (isExplicitlyUnknown) {
+          return `${latestCompleted.doneSetsCount} sets`;
+        }
+        // For mixed-metadata logs, pick the highest-priority valid completed segment for the summary label
+        const doneSegments = (latestCompleted.assignmentSegments || []).filter((seg) => seg.doneSetsCount > 0);
+        if (latestCompleted.hasConflictingAssignmentEligibility && doneSegments.length > 0) {
+          const preferredSeg =
+            doneSegments.find((seg) => seg.metricEligibility.supportsE1RM) ||
+            doneSegments.find((seg) => seg.metricEligibility.supportsAddedLoad) ||
+            doneSegments.find((seg) => seg.metricEligibility.supportsRepTracking) ||
+            doneSegments.find((seg) => seg.hasValidMetadata) ||
+            doneSegments[0];
+          const segPseudoSession: ExerciseSessionHistoryEntry = {
+            ...latestCompleted,
+            sets: preferredSeg.sets,
+            doneSetsCount: preferredSeg.doneSetsCount,
+            loadMode: preferredSeg.loadMode,
+            trackingMode: preferredSeg.trackingMode,
+            hasValidMetadata: preferredSeg.hasValidMetadata,
+            metricSource: preferredSeg.metricSource,
+            metricEligibility: preferredSeg.metricEligibility,
+          };
+          const segCls: ExerciseLoadClassification = {
+            ...classification,
+            loadMode: preferredSeg.loadMode,
+            trackingMode: preferredSeg.trackingMode ?? undefined,
+            isUnknown: !preferredSeg.hasValidMetadata,
+            isAssisted: preferredSeg.loadMode === 'assistance',
+            hasMeaningfulAddedLoad: preferredSeg.metricEligibility.supportsAddedLoad,
+            capability: preferredSeg.metricEligibility.supportsE1RM
+              ? 'weighted'
+              : preferredSeg.trackingMode === 'duration'
+              ? 'duration'
+              : preferredSeg.trackingMode === 'distance'
+              ? 'distance'
+              : preferredSeg.metricEligibility.supportsRepTracking
+              ? 'bodyweight_assisted'
+              : 'unknown',
+          };
+          return formatLatestPerformanceSummary(
+            segPseudoSession,
+            segCls,
+            preferredSeg.trackingMode ?? undefined,
+            unitSystem,
+            distanceUnit
+          );
+        }
+        const effectiveClassification: ExerciseLoadClassification = latestCompleted.metricEligibility
           ? {
               ...classification,
               loadMode: latestCompleted.loadMode ?? null,
@@ -766,7 +829,7 @@ export function selectHistoryExerciseListModel({
               isUnknown: !latestCompleted.hasValidMetadata,
               isAssisted: latestCompleted.loadMode === 'assistance',
               hasMeaningfulAddedLoad: latestCompleted.metricEligibility.supportsAddedLoad,
-              capability: latestCompleted.metricEligibility.supportsE1RM
+              capability: (latestCompleted.metricEligibility.supportsE1RM
                 ? 'weighted'
                 : latestCompleted.trackingMode === 'duration'
                 ? 'duration'
@@ -774,13 +837,20 @@ export function selectHistoryExerciseListModel({
                 ? 'distance'
                 : latestCompleted.metricEligibility.supportsRepTracking
                 ? 'bodyweight_assisted'
-                : 'unknown',
+                : 'unknown') as ExerciseLoadCapability,
             }
-          : classification,
-        latestCompleted.trackingMode ?? entry.resolvedExercise.trackingMode,
-        unitSystem,
-        distanceUnit
-      ),
+          : classification;
+        const effectiveTrackingMode = hasSessionMeta
+          ? (latestCompleted.trackingMode ?? undefined)
+          : entry.resolvedExercise.trackingMode;
+        return formatLatestPerformanceSummary(
+          latestCompleted,
+          effectiveClassification,
+          effectiveTrackingMode,
+          unitSystem,
+          distanceUnit
+        );
+      })(),
       historicalWorkoutTypes: Array.from(exWorkoutTypes),
       archivedAt: entry.resolvedExercise.archivedAt ?? null,
     });
@@ -863,31 +933,60 @@ export function selectHistoryExerciseListModel({
   };
 }
 
+interface EffectiveSegmentSlice {
+  sets: SetLog[];
+  volume: number;
+  eligibility: ExerciseMetricEligibility;
+}
+
+function getEffectiveSessionSegments(
+  session: ExerciseSessionHistoryEntry,
+  fallbackEligibility: ExerciseMetricEligibility
+): EffectiveSegmentSlice[] {
+  if (session.assignmentSegments && session.assignmentSegments.length > 0) {
+    return session.assignmentSegments
+      .filter((seg) => seg.doneSetsCount > 0)
+      .map((seg) => ({
+        sets: seg.sets,
+        volume: seg.volume,
+        eligibility: seg.metricEligibility,
+      }));
+  }
+  return [
+    {
+      sets: session.sets,
+      volume: session.volume,
+      eligibility: session.metricEligibility ?? fallbackEligibility,
+    },
+  ];
+}
+
 function computeSessionMetricValue(
   session: ExerciseSessionHistoryEntry,
   metric: HistoryExerciseMetric,
   sessionEligibility: ExerciseMetricEligibility,
   unitSystem: UnitSystem = 'metric'
 ): { value: number | null; setDetail: string } {
-  const doneSets = session.sets.filter((s) => s.done && s.setType !== 'warmup');
-  if (doneSets.length === 0 || !sessionEligibility.hasValidMetadata) {
+  const segments = getEffectiveSessionSegments(session, sessionEligibility);
+  if (segments.length === 0) {
     return { value: null, setDetail: '' };
   }
 
   if (metric === 'e1rm') {
-    if (!sessionEligibility.supportsE1RM) {
-      return { value: null, setDetail: '' };
-    }
     let bestE1RM = 0;
     let bestDetail = '';
-    for (const s of doneSets) {
-      const w = parseStrictWeight(s.weight, 0.0001, 5000);
-      const r = parseStrictReps(s.reps, 1, 1000);
-      if (w !== null && r !== null) {
-        const e1rm = calculateE1RM(w, r);
-        if (e1rm > bestE1RM) {
-          bestE1RM = e1rm;
-          bestDetail = `${formatWeight(w, unitSystem)} × ${r} reps`;
+    for (const seg of segments) {
+      if (!seg.eligibility.hasValidMetadata || !seg.eligibility.supportsE1RM) continue;
+      for (const s of seg.sets) {
+        if (!s.done || s.setType === 'warmup') continue;
+        const w = parseStrictWeight(s.weight, 0.0001, 5000);
+        const r = parseStrictReps(s.reps, 1, 1000);
+        if (w !== null && r !== null) {
+          const e1rm = calculateE1RM(w, r);
+          if (e1rm > bestE1RM) {
+            bestE1RM = e1rm;
+            bestDetail = `${formatWeight(w, unitSystem)} × ${r} reps`;
+          }
         }
       }
     }
@@ -898,18 +997,19 @@ function computeSessionMetricValue(
   }
 
   if (metric === 'maxWeight') {
-    if (!sessionEligibility.supportsWeightPR) {
-      return { value: null, setDetail: '' };
-    }
     let bestW = 0;
     let bestR = 0;
-    for (const s of doneSets) {
-      const w = parseStrictWeight(s.weight, 0.0001, 5000);
-      if (w !== null) {
-        const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
-        if (w > bestW || (w === bestW && r > bestR)) {
-          bestW = w;
-          bestR = r;
+    for (const seg of segments) {
+      if (!seg.eligibility.hasValidMetadata || !seg.eligibility.supportsWeightPR) continue;
+      for (const s of seg.sets) {
+        if (!s.done || s.setType === 'warmup') continue;
+        const w = parseStrictWeight(s.weight, 0.0001, 5000);
+        if (w !== null) {
+          const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
+          if (w > bestW || (w === bestW && r > bestR)) {
+            bestW = w;
+            bestR = r;
+          }
         }
       }
     }
@@ -924,31 +1024,35 @@ function computeSessionMetricValue(
   }
 
   if (metric === 'sessionVolume') {
-    if (!sessionEligibility.supportsExternalTonnage) {
-      return { value: null, setDetail: '' };
+    let vol = 0;
+    let eligibleSetCount = 0;
+    for (const seg of segments) {
+      if (!seg.eligibility.hasValidMetadata || !seg.eligibility.supportsExternalTonnage) continue;
+      vol += seg.volume;
+      eligibleSetCount += seg.sets.filter((s) => s.done && s.setType !== 'warmup').length;
     }
-    const vol = session.volume;
     const displayVol = convertWeightForDisplay(vol, unitSystem);
     const unitLabel = getWeightUnitLabel(unitSystem);
     return vol > 0
       ? {
           value: Math.round(displayVol * 10) / 10,
-          setDetail: `${doneSets.length} sets · ${Math.round(displayVol)}${unitLabel}`,
+          setDetail: `${eligibleSetCount} sets · ${Math.round(displayVol)}${unitLabel}`,
         }
       : { value: null, setDetail: '' };
   }
 
-  // Non-external rep / added-load metrics require rep tracking eligibility on this specific session
-  if (!sessionEligibility.supportsRepTracking) {
-    return { value: null, setDetail: '' };
-  }
-  const { bestSetReps, totalReps, bestAddedLoad, bestRepsSetDetail, bestAddedLoadDetail } =
-    summarizeSessionRepsAndLoad(doneSets, unitSystem);
-
+  // Non-external rep / added-load metrics: aggregate strictly across segments eligible for each metric
   if (metric === 'maxAddedLoad') {
-    if (!sessionEligibility.supportsAddedLoad || bestAddedLoad <= 0) {
-      return { value: null, setDetail: '' };
+    const addedSets: SetLog[] = [];
+    for (const seg of segments) {
+      if (!seg.eligibility.hasValidMetadata || !seg.eligibility.supportsAddedLoad) continue;
+      for (const s of seg.sets) {
+        if (s.done && s.setType !== 'warmup') addedSets.push(s);
+      }
     }
+    if (addedSets.length === 0) return { value: null, setDetail: '' };
+    const { bestAddedLoad, bestAddedLoadDetail } = summarizeSessionRepsAndLoad(addedSets, unitSystem);
+    if (bestAddedLoad <= 0) return { value: null, setDetail: '' };
     const displayAdded = convertWeightForDisplay(bestAddedLoad, unitSystem);
     return {
       value: unitSystem === 'metric' ? bestAddedLoad : Math.round(displayAdded * 10) / 10,
@@ -956,9 +1060,21 @@ function computeSessionMetricValue(
     };
   }
 
+  const repSets: SetLog[] = [];
+  for (const seg of segments) {
+    if (!seg.eligibility.hasValidMetadata || !seg.eligibility.supportsRepTracking) continue;
+    for (const s of seg.sets) {
+      if (s.done && s.setType !== 'warmup') repSets.push(s);
+    }
+  }
+  if (repSets.length === 0) {
+    return { value: null, setDetail: '' };
+  }
+  const { bestSetReps, totalReps, bestRepsSetDetail } = summarizeSessionRepsAndLoad(repSets, unitSystem);
+
   if (metric === 'totalReps') {
     return totalReps > 0
-      ? { value: totalReps, setDetail: `${doneSets.length} sets · ${totalReps} total reps` }
+      ? { value: totalReps, setDetail: `${repSets.length} sets · ${totalReps} total reps` }
       : { value: null, setDetail: '' };
   }
 
@@ -1006,7 +1122,7 @@ export function selectExerciseDetailModel({
   const getSessionEligibility = (s: ExerciseSessionHistoryEntry): ExerciseMetricEligibility =>
     s.metricEligibility ?? fallbackEligibility;
 
-  // Derive available metrics strictly from valid historical session-level eligibility (no exercise-wide weighted fallback)
+  // Derive available metrics strictly from valid historical segment-level eligibility
   let hasExternalTonnage = false;
   let hasWeightPR = false;
   let hasE1RM = false;
@@ -1014,25 +1130,28 @@ export function selectExerciseDetailModel({
   let hasAddedLoad = false;
   let hasPositiveAddedLoad = false;
   for (const s of eligibleNewestFirst) {
-    const el = getSessionEligibility(s);
-    if (!el.hasValidMetadata) continue;
-    if (el.supportsExternalTonnage) hasExternalTonnage = true;
-    if (el.supportsWeightPR) hasWeightPR = true;
-    if (el.supportsE1RM) hasE1RM = true;
-    if (el.supportsAddedLoad) {
-      hasAddedLoad = true;
-      if (
-        s.sets.some(
-          (row) =>
-            row.done &&
-            row.setType !== 'warmup' &&
-            (parseStrictWeight(row.weight, 0.0001, 5000) ?? 0) > 0
-        )
-      ) {
-        hasPositiveAddedLoad = true;
+    const segs = getEffectiveSessionSegments(s, getSessionEligibility(s));
+    for (const seg of segs) {
+      const el = seg.eligibility;
+      if (!el.hasValidMetadata) continue;
+      if (el.supportsExternalTonnage) hasExternalTonnage = true;
+      if (el.supportsWeightPR) hasWeightPR = true;
+      if (el.supportsE1RM) hasE1RM = true;
+      if (el.supportsAddedLoad) {
+        hasAddedLoad = true;
+        if (
+          seg.sets.some(
+            (row) =>
+              row.done &&
+              row.setType !== 'warmup' &&
+              (parseStrictWeight(row.weight, 0.0001, 5000) ?? 0) > 0
+          )
+        ) {
+          hasPositiveAddedLoad = true;
+        }
       }
+      if (el.supportsRepTracking && !el.supportsE1RM && !el.supportsWeightPR) hasNonExternalReps = true;
     }
-    if (el.supportsRepTracking && !el.supportsE1RM && !el.supportsWeightPR) hasNonExternalReps = true;
   }
 
   const metricConfigs = getHistoryMetricConfigs(unitSystem);
@@ -1098,9 +1217,42 @@ export function selectExerciseDetailModel({
       routineMap
     );
 
+    const segSlices = getEffectiveSessionSegments(session, sessionElig);
+    const repEligibleSets: SetLog[] = [];
+    const addedEligibleSets: SetLog[] = [];
+    let sessionSupportsWeightPR = false;
+    let sessionSupportsE1RM = false;
+    let sessionSupportsExternalTonnage = false;
+    let sessionSupportsAddedLoad = false;
+
+    for (const seg of segSlices) {
+      const el = seg.eligibility;
+      if (!el.hasValidMetadata) continue;
+      if (el.supportsWeightPR) sessionSupportsWeightPR = true;
+      if (el.supportsE1RM) sessionSupportsE1RM = true;
+      if (el.supportsExternalTonnage) sessionSupportsExternalTonnage = true;
+      if (el.supportsAddedLoad) {
+        sessionSupportsAddedLoad = true;
+        addedEligibleSets.push(...seg.sets);
+      }
+      if (el.supportsRepTracking) {
+        repEligibleSets.push(...seg.sets);
+      }
+    }
+
     const repSummary =
-      sessionElig.hasValidMetadata && sessionElig.supportsRepTracking
-        ? summarizeSessionRepsAndLoad(session.sets, unitSystem)
+      repEligibleSets.length > 0
+        ? summarizeSessionRepsAndLoad(repEligibleSets, unitSystem)
+        : {
+            bestSetReps: 0,
+            totalReps: 0,
+            bestAddedLoad: 0,
+            bestRepsSetDetail: '',
+            bestAddedLoadDetail: '',
+          };
+    const addedSummary =
+      addedEligibleSets.length > 0
+        ? summarizeSessionRepsAndLoad(addedEligibleSets, unitSystem)
         : {
             bestSetReps: 0,
             totalReps: 0,
@@ -1114,8 +1266,6 @@ export function selectExerciseDetailModel({
         : { value: null, setDetail: '' };
 
     if (
-      sessionElig.hasValidMetadata &&
-      sessionElig.supportsRepTracking &&
       repSummary.bestSetReps > 0 &&
       (!bestRepPerformance || repSummary.bestSetReps > bestRepPerformance.reps)
     ) {
@@ -1127,15 +1277,17 @@ export function selectExerciseDetailModel({
       };
     }
 
-    if (sessionElig.supportsWeightPR || sessionElig.supportsE1RM) {
-      for (const s of session.sets) {
+    for (const seg of segSlices) {
+      const el = seg.eligibility;
+      if (!el.hasValidMetadata || (!el.supportsWeightPR && !el.supportsE1RM)) continue;
+      for (const s of seg.sets) {
         if (!s.done || s.setType === 'warmup') continue;
         const w = parseStrictWeight(s.weight, 0.0001, 5000);
         if (w === null) continue;
         const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
 
         if (
-          sessionElig.supportsWeightPR &&
+          el.supportsWeightPR &&
           (!weightPR || w > weightPR.weight || (w === weightPR.weight && r > weightPR.reps))
         ) {
           weightPR = {
@@ -1149,7 +1301,7 @@ export function selectExerciseDetailModel({
           };
         }
 
-        if (sessionElig.supportsE1RM && r > 0) {
+        if (el.supportsE1RM && r > 0) {
           const epley = calculateE1RM(w, r);
           if (!e1RMPR || epley > e1RMPR.maxEpley) {
             e1RMPR = {
@@ -1168,25 +1320,25 @@ export function selectExerciseDetailModel({
       }
     }
 
-    if (sessionElig.supportsAddedLoad && repSummary.bestAddedLoad > 0) {
+    if (sessionSupportsAddedLoad && addedSummary.bestAddedLoad > 0) {
       let repsAtBest = 0;
-      for (const s of session.sets) {
+      for (const s of addedEligibleSets) {
         if (!s.done || s.setType === 'warmup') continue;
         const w = parseStrictWeight(s.weight, 0.0001, 5000) ?? 0;
         const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
-        if (w === repSummary.bestAddedLoad && r > repsAtBest) {
+        if (w === addedSummary.bestAddedLoad && r > repsAtBest) {
           repsAtBest = r;
         }
       }
       if (
         !bestAddedLoadPerformance ||
-        repSummary.bestAddedLoad > bestAddedLoadPerformance.weight ||
-        (repSummary.bestAddedLoad === bestAddedLoadPerformance.weight &&
+        addedSummary.bestAddedLoad > bestAddedLoadPerformance.weight ||
+        (addedSummary.bestAddedLoad === bestAddedLoadPerformance.weight &&
           repsAtBest > bestAddedLoadPerformance.reps)
       ) {
-        const wLabel = formatWeight(repSummary.bestAddedLoad, unitSystem);
+        const wLabel = formatWeight(addedSummary.bestAddedLoad, unitSystem);
         bestAddedLoadPerformance = {
-          weight: repSummary.bestAddedLoad,
+          weight: addedSummary.bestAddedLoad,
           reps: repsAtBest,
           date: session.date,
           logId: session.logId,
@@ -1198,7 +1350,7 @@ export function selectExerciseDetailModel({
       }
     }
 
-    const sessionSupportsPR = sessionElig.supportsWeightPR || sessionElig.supportsE1RM;
+    const sessionSupportsPR = sessionSupportsWeightPR || sessionSupportsE1RM;
     const matchedPRs = sessionSupportsPR
       ? getSessionPREvents(
           partitionedExercisePRs,
@@ -1208,8 +1360,8 @@ export function selectExerciseDetailModel({
 
     let prBadgeLabel: string | null = null;
     if (sessionSupportsPR && matchedPRs.length > 0) {
-      const hasWeight = sessionElig.supportsWeightPR && matchedPRs.some((p) => p.isWeightPR);
-      const hasE1RM = sessionElig.supportsE1RM && matchedPRs.some((p) => p.isE1RMPR);
+      const hasWeight = sessionSupportsWeightPR && matchedPRs.some((p) => p.isWeightPR);
+      const hasE1RM = sessionSupportsE1RM && matchedPRs.some((p) => p.isE1RMPR);
       if (hasWeight && hasE1RM) prBadgeLabel = 'PR PEAK';
       else if (hasWeight) prBadgeLabel = 'WEIGHT PR';
       else if (hasE1RM) prBadgeLabel = 'e1RM PR';
@@ -1218,6 +1370,11 @@ export function selectExerciseDetailModel({
     const displayDate = formatDisplayDateShort(session.date);
     const bestSetDetail =
       metricDetail || repSummary.bestRepsSetDetail || `${session.doneSetsCount} sets`;
+
+    const hasSessionMetadata =
+      session.hasValidMetadata !== undefined ||
+      session.metricSource !== undefined ||
+      session.metricEligibility !== undefined;
 
     const row: ExerciseDetailHistoryRow = {
       logId: session.logId,
@@ -1228,17 +1385,20 @@ export function selectExerciseDetailModel({
       workoutType,
       sets: session.sets,
       doneSetsCount: session.doneSetsCount,
-      maxW: sessionElig.supportsWeightPR ? session.maxW : 0,
-      maxE1RM: sessionElig.supportsE1RM ? session.maxE1RM : 0,
-      volume: sessionElig.supportsExternalTonnage ? session.volume : 0,
-      loadMode: session.loadMode ?? sessionElig.loadMode,
-      trackingMode: session.trackingMode ?? sessionElig.trackingMode,
+      maxW: sessionSupportsWeightPR ? session.maxW : 0,
+      maxE1RM: sessionSupportsE1RM ? session.maxE1RM : 0,
+      volume: sessionSupportsExternalTonnage ? session.volume : 0,
+      loadMode: session.loadMode ?? (hasSessionMetadata ? null : sessionElig.loadMode),
+      trackingMode: session.trackingMode ?? (hasSessionMetadata ? null : sessionElig.trackingMode),
       hasValidMetadata: session.hasValidMetadata ?? sessionElig.hasValidMetadata,
       metricSource: session.metricSource ?? sessionElig.source,
-      isWeightedEligible: sessionElig.supportsE1RM && sessionElig.supportsWeightPR,
+      hasSessionMetadata,
+      isWeightedEligible: sessionSupportsE1RM && sessionSupportsWeightPR,
+      ...(session.hasConflictingAssignmentEligibility ? { hasConflictingAssignmentEligibility: true } : {}),
+      ...(session.assignmentSegments ? { assignmentSegments: session.assignmentSegments } : {}),
       bestSetReps: repSummary.bestSetReps,
       totalReps: repSummary.totalReps,
-      bestAddedLoad: sessionElig.supportsAddedLoad ? repSummary.bestAddedLoad : 0,
+      bestAddedLoad: sessionSupportsAddedLoad ? addedSummary.bestAddedLoad : 0,
       bestSetDetail,
       metricValue,
       hasPR: Boolean(prBadgeLabel),

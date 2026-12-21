@@ -18,13 +18,16 @@ import {
 } from '../utils/fitnessDerivedSelectors';
 import {
   calculatePREvents,
+  calculatePerformanceScore,
   calculateTrainingStreak,
+  selectExerciseProgressionComparisons,
 } from '../utils/trainingIntelligence';
 import {
   compileMonthlySummaries,
   getAvailableMetricsForExercise,
   getDefaultMetricForExercise,
   selectExerciseDetailModel,
+  selectHistoryExerciseListModel,
 } from '../utils/historySelectors';
 import { computeSessionVolumeByLoadMode } from '../utils/sessionSelectors';
 import { countSessionSetRows } from '../utils/fitnessCalculations';
@@ -630,7 +633,67 @@ describe('Canonical Metric Eligibility Matrix & Cross-Surface Parity', () => {
       expect(repDetail!.chartPoints).toHaveLength(2);
     });
 
-    it('keeps conflicting assignments sharing one definition ID separate inside a single log', () => {
+    it('merges same-mode snapshot and definition assignments into one canonical session without flagging conflict', () => {
+      const defId = 'prov-def';
+      const liveDef = makeTestExercise({
+        id: defId,
+        name: 'Back Squat',
+        loadMode: 'external',
+        trackingMode: 'weight_reps',
+        equipment: ['barbell'],
+        target: 'Legs',
+      });
+      const log = makeTestSessionLog({
+        id: 'log-prov',
+        routineId: 'r1',
+        date: '2026-06-10',
+        complete: true,
+        sets: {
+          'assign-snap': [{ id: 's1', weight: '100', reps: '5', done: true }],
+          [defId]: [{ id: 's2', weight: '120', reps: '3', done: true }],
+        },
+        exerciseSnapshots: {
+          'assign-snap': {
+            routineExerciseId: 'assign-snap',
+            exerciseDefinitionId: defId,
+            name: 'Back Squat',
+            target: 'Legs',
+            primaryMuscles: ['quads'],
+            secondaryMuscles: [],
+            equipment: ['barbell'],
+            loadMode: 'external',
+            trackingMode: 'weight_reps',
+          },
+        },
+      });
+
+      const index = buildFitnessIndex([log], createExerciseDefinitionMap([liveDef]), TODAY);
+      const prEvents = calculatePREvents(index, TODAY);
+      const entry = index.exerciseIndex.get(defId)!;
+
+      expect(entry.sessions).toHaveLength(1);
+      expect(entry.sessions[0].hasConflictingAssignmentEligibility).toBeUndefined();
+      expect(entry.sessions[0].assignmentSegments).toHaveLength(2);
+      expect(entry.sessions[0].assignmentSegments!.map((s) => s.metricSource).sort()).toEqual(['definition', 'snapshot']);
+      expect(index.frequencyByExercise.find((f) => f.exerciseDefinitionId === defId)?.count).toBe(1);
+      expect(index.lifetimeStats.totalVolume).toBe(100 * 5 + 120 * 3);
+      expect(index.weightPRsMap.get(defId)?.weight).toBe(120);
+
+      const detail = selectExerciseDetailModel({
+        index,
+        exerciseDefinitionId: defId,
+        range: 'all',
+        routineMap: new Map<string, Routine>(),
+        prEvents,
+        todayStr: TODAY,
+      });
+      expect(detail!.allTimeHistoryRows).toHaveLength(1);
+      expect(detail!.chartPoints).toHaveLength(1);
+      expect(detail!.chartPoints[0].pointKey).toBe('log-prov');
+      expect(detail!.allTimeHistoryRows[0].hasConflictingAssignmentEligibility).toBeUndefined();
+    });
+
+    it('aggregates conflicting external and duration assignments into one canonical session using only eligible segments', () => {
       const defId = 'shared-def';
       const liveDef = makeTestExercise({
         id: defId,
@@ -679,8 +742,9 @@ describe('Canonical Metric Eligibility Matrix & Cross-Surface Parity', () => {
       const prEvents = calculatePREvents(index, TODAY);
       const entry = index.exerciseIndex.get(defId)!;
 
-      expect(entry.sessions).toHaveLength(2);
-      expect(entry.sessions.every((s) => s.hasConflictingAssignmentEligibility)).toBe(true);
+      expect(entry.sessions).toHaveLength(1);
+      expect(entry.sessions[0].hasConflictingAssignmentEligibility).toBe(true);
+      expect(entry.sessions[0].assignmentSegments).toHaveLength(2);
       expect(index.frequencyByExercise.find((f) => f.exerciseDefinitionId === defId)?.count).toBe(1);
       expect(index.lifetimeStats.totalVolume).toBe(500);
       expect(index.weightPRsMap.get(defId)?.weight).toBe(100);
@@ -694,13 +758,281 @@ describe('Canonical Metric Eligibility Matrix & Cross-Surface Parity', () => {
         prEvents,
         todayStr: TODAY,
       });
-      expect(detail!.allTimeHistoryRows).toHaveLength(2);
+      expect(detail!.allTimeHistoryRows).toHaveLength(1);
       expect(detail!.chartPoints).toHaveLength(1);
-      const durationRow = detail!.allTimeHistoryRows.find((r) => r.trackingMode === 'duration')!;
-      expect(durationRow.volume).toBe(0);
-      expect(durationRow.maxW).toBe(0);
-      expect(durationRow.maxE1RM).toBe(0);
-      expect(durationRow.hasPR).toBe(false);
+      const row = detail!.allTimeHistoryRows[0];
+      expect(row.hasConflictingAssignmentEligibility).toBe(true);
+      expect(row.volume).toBe(500);
+      expect(row.maxW).toBe(100);
+      const durationSeg = row.assignmentSegments!.find((seg) => seg.trackingMode === 'duration')!;
+      expect(durationSeg.volume).toBe(0);
+      expect(durationSeg.maxW).toBe(0);
+      expect(durationSeg.maxE1RM).toBe(0);
+    });
+
+    it('isolates external and added_load/bodyweight assignments inside a single log across every metric', () => {
+      const defId = 'mixed-one-log';
+      const liveDef = makeTestExercise({
+        id: defId,
+        name: 'Mixed Dip',
+        loadMode: 'external',
+        trackingMode: 'weight_reps',
+        equipment: ['barbell'],
+        target: 'Chest',
+      });
+      const log = makeTestSessionLog({
+        id: 'log-mixed-modes',
+        routineId: 'r1',
+        date: '2026-06-10',
+        complete: true,
+        sets: {
+          'assign-ext': [{ id: 's1', weight: '100', reps: '5', done: true }],
+          'assign-added': [{ id: 's2', weight: '25', reps: '12', done: true }],
+        },
+        exerciseSnapshots: {
+          'assign-ext': {
+            routineExerciseId: 'assign-ext',
+            exerciseDefinitionId: defId,
+            name: 'Mixed Dip',
+            target: 'Chest',
+            primaryMuscles: ['chest'],
+            secondaryMuscles: ['triceps'],
+            equipment: ['barbell'],
+            loadMode: 'external',
+            trackingMode: 'weight_reps',
+          },
+          'assign-added': {
+            routineExerciseId: 'assign-added',
+            exerciseDefinitionId: defId,
+            name: 'Mixed Dip',
+            target: 'Chest',
+            primaryMuscles: ['chest'],
+            secondaryMuscles: ['triceps'],
+            equipment: ['bodyweight'],
+            loadMode: 'added_load',
+            trackingMode: 'weight_reps',
+          },
+        },
+      });
+
+      const index = buildFitnessIndex([log], createExerciseDefinitionMap([liveDef]), TODAY);
+      const prEvents = calculatePREvents(index, TODAY);
+      const entry = index.exerciseIndex.get(defId)!;
+
+      expect(entry.sessions).toHaveLength(1);
+      expect(entry.sessions[0].hasConflictingAssignmentEligibility).toBe(true);
+      expect(index.lifetimeStats.totalVolume).toBe(500);
+      expect(index.weightPRsMap.get(defId)?.weight).toBe(100);
+
+      const volDetail = selectExerciseDetailModel({
+        index,
+        exerciseDefinitionId: defId,
+        range: 'all',
+        requestedMetric: 'sessionVolume',
+        routineMap: new Map<string, Routine>(),
+        prEvents,
+        todayStr: TODAY,
+      });
+      expect(volDetail!.allTimeHistoryRows).toHaveLength(1);
+      expect(volDetail!.chartPoints).toHaveLength(1);
+      expect(volDetail!.chartPoints[0].value).toBe(500);
+      expect(volDetail!.weightPR?.weight).toBe(100);
+      expect(volDetail!.e1RMPR?.weight).toBe(100);
+
+      const addedDetail = selectExerciseDetailModel({
+        index,
+        exerciseDefinitionId: defId,
+        range: 'all',
+        requestedMetric: 'maxAddedLoad',
+        routineMap: new Map<string, Routine>(),
+        prEvents,
+        todayStr: TODAY,
+      });
+      expect(addedDetail!.chartPoints).toHaveLength(1);
+      expect(addedDetail!.chartPoints[0].value).toBe(25);
+      expect(addedDetail!.bestAddedLoadPerformance?.weight).toBe(25);
+      expect(addedDetail!.bestAddedLoadPerformance?.reps).toBe(12);
+
+      const repDetail = selectExerciseDetailModel({
+        index,
+        exerciseDefinitionId: defId,
+        range: 'all',
+        requestedMetric: 'bestSetReps',
+        routineMap: new Map<string, Routine>(),
+        prEvents,
+        todayStr: TODAY,
+      });
+      expect(repDetail!.chartPoints).toHaveLength(1);
+      expect(repDetail!.chartPoints[0].value).toBe(12);
+    });
+
+    it('never counts two eligible assignments in one log as two sessions in Performance Score or progression comparisons', () => {
+      const defId = 'bench-dup';
+      const liveDef = makeTestExercise({
+        id: defId,
+        name: 'Barbell Bench Press',
+        loadMode: 'external',
+        trackingMode: 'weight_reps',
+        equipment: ['barbell'],
+        target: 'Chest',
+      });
+      const priorLog = makeTestSessionLog({
+        id: 'log-prior',
+        routineId: 'r1',
+        date: '2026-05-10',
+        complete: true,
+        sets: {
+          'assign-1': [{ id: 'p1', weight: '90', reps: '5', done: true }],
+        },
+        exerciseSnapshots: {
+          'assign-1': {
+            routineExerciseId: 'assign-1',
+            exerciseDefinitionId: defId,
+            name: 'Barbell Bench Press',
+            target: 'Chest',
+            primaryMuscles: ['chest'],
+            secondaryMuscles: ['triceps'],
+            equipment: ['barbell'],
+            loadMode: 'external',
+            trackingMode: 'weight_reps',
+          },
+        },
+      });
+      const currentLog = makeTestSessionLog({
+        id: 'log-current-dup',
+        routineId: 'r1',
+        date: '2026-06-10',
+        complete: true,
+        sets: {
+          'assign-1': [{ id: 'c1', weight: '100', reps: '5', done: true }],
+          'assign-2': [{ id: 'c2', weight: '105', reps: '5', done: true }],
+        },
+        exerciseSnapshots: {
+          'assign-1': {
+            routineExerciseId: 'assign-1',
+            exerciseDefinitionId: defId,
+            name: 'Barbell Bench Press',
+            target: 'Chest',
+            primaryMuscles: ['chest'],
+            secondaryMuscles: ['triceps'],
+            equipment: ['barbell'],
+            loadMode: 'external',
+            trackingMode: 'weight_reps',
+          },
+          'assign-2': {
+            routineExerciseId: 'assign-2',
+            exerciseDefinitionId: defId,
+            name: 'Barbell Bench Press',
+            target: 'Chest',
+            primaryMuscles: ['chest'],
+            secondaryMuscles: ['triceps'],
+            equipment: ['barbell'],
+            loadMode: 'external',
+            trackingMode: 'weight_reps',
+          },
+        },
+      });
+
+      const index = buildFitnessIndex([priorLog, currentLog], createExerciseDefinitionMap([liveDef]), TODAY);
+      const comparisons = selectExerciseProgressionComparisons(
+        index,
+        { start: '2026-06-01', end: '2026-06-15' },
+        { start: '2026-05-01', end: '2026-05-15' }
+      );
+      expect(comparisons).toHaveLength(1);
+      expect(comparisons[0].currentSamples).toBe(1);
+      expect(comparisons[0].previousSamples).toBe(1);
+
+      // Single current log with two eligible assignments must NOT form a self-comparison pair in Performance Score
+      const singleIndex = buildFitnessIndex([currentLog], createExerciseDefinitionMap([liveDef]), TODAY);
+      const score = calculatePerformanceScore({
+        adherence: {
+          rate: 0,
+          percent: 0,
+          completedScheduled: 0,
+          scheduledCoreWorkouts: 0,
+          evaluatedScheduledWorkouts: 0,
+          pendingScheduledWorkouts: 0,
+          missedPastCoreDays: 0,
+          scheduledRestDays: 0,
+          bonusCompletedSessions: 1,
+          isTodayPending: false,
+        },
+        index: singleIndex,
+        now: TODAY,
+        evaluationWindow: {
+          currentRange: { start: '2026-06-01', end: '2026-06-15' },
+          previousRange: { start: '2026-05-17', end: '2026-05-31' },
+        },
+      });
+      expect(score.components.performanceVsPrevious.sampleCount).toBe(0);
+    });
+
+    it.each([
+      { label: 'duration', loadMode: 'bodyweight' as const, trackingMode: 'duration' as const, set: { weight: '', reps: '', durationSeconds: 90, done: true as const } },
+      { label: 'assistance', loadMode: 'assistance' as const, trackingMode: 'weight_reps' as const, set: { weight: '30', reps: '8', done: true as const } },
+    ])('never infers $label configuration from a changed live definition for explicitly unknown historical snapshots', ({ loadMode, trackingMode, set }) => {
+      const defId = 'unknown-then-changed';
+      const liveDef = makeTestExercise({
+        id: defId,
+        name: 'Changed Move',
+        loadMode,
+        trackingMode,
+        equipment: ['bodyweight'],
+        target: 'Back',
+      });
+      const legacyLog = makeTestSessionLog({
+        id: 'log-unknown-snap',
+        routineId: 'r1',
+        date: '2026-06-08',
+        complete: true,
+        sets: { [defId]: [{ id: 's1', ...set }] },
+        exerciseSnapshots: {
+          [defId]: {
+            routineExerciseId: defId,
+            exerciseDefinitionId: defId,
+            name: 'Legacy Unknown Move',
+            primaryMuscles: [],
+            secondaryMuscles: [],
+            equipment: [],
+            loadMode: 'external',
+            trackingMode: 'weight_reps',
+            metadataIncomplete: true,
+          },
+        },
+      });
+
+      const index = buildFitnessIndex([legacyLog], createExerciseDefinitionMap([liveDef]), TODAY);
+      const prEvents = calculatePREvents(index, TODAY);
+
+      const listModel = selectHistoryExerciseListModel({
+        index,
+        routineMap: new Map<string, Routine>(),
+        filters: { search: '', muscle: 'all', workoutType: 'all', frequency: 'all', sort: 'recent' },
+        todayStr: TODAY,
+      });
+      expect(listModel.items).toHaveLength(1);
+      expect(listModel.items[0].latestPerformanceLabel).toBe('1 sets');
+
+      const detail = selectExerciseDetailModel({
+        index,
+        exerciseDefinitionId: defId,
+        range: 'all',
+        routineMap: new Map<string, Routine>(),
+        prEvents,
+        todayStr: TODAY,
+      });
+      expect(detail).not.toBeNull();
+      expect(detail!.availableMetrics).toEqual([]);
+      expect(detail!.chartPoints).toEqual([]);
+      const row = detail!.allTimeHistoryRows[0];
+      expect(row.hasValidMetadata).toBe(false);
+      expect(row.metricSource).toBe('unknown');
+      expect(row.hasSessionMetadata).toBe(true);
+      expect(row.trackingMode).toBeNull();
+      expect(row.loadMode).toBeNull();
+      expect(row.isWeightedEligible).toBe(false);
+      expect(row.volume).toBe(0);
     });
   });
 });

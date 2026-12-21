@@ -579,41 +579,109 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
                       {row.prBadgeLabel && (
                         <Badge label={row.prBadgeLabel} color="orange" size="sm" dot={false} />
                       )}
+                      {row.hasConflictingAssignmentEligibility && (
+                        <Badge label="Mixed metadata" color="zinc" size="sm" dot={false} />
+                      )}
                     </div>
 
                     <div className="flex flex-wrap gap-1.5">
-                      {row.sets.map((s, sIdx) => {
-                        const weightNum = parseStrictWeight(s.weight, 0.0001, 5000) ?? 0;
-                        const trackingMode = row.trackingMode ?? entry.resolvedExercise.trackingMode;
-                        const isWeightedRow = row.isWeightedEligible ?? classification.capability === 'weighted';
-                        const isAssistedRow = row.loadMode ? row.loadMode === 'assistance' : classification.isAssisted;
-                        const label =
-                          trackingMode === 'duration' && typeof s.durationSeconds === 'number'
+                      {(() => {
+                        const renderSetChip = (
+                          s: typeof row.sets[number],
+                          key: string,
+                          opts: {
+                            isExplicitlyUnknown: boolean;
+                            hasLegacyNoMetadata: boolean;
+                            trackingMode?: string | null;
+                            loadMode?: string | null;
+                            isWeighted: boolean;
+                          }
+                        ) => {
+                          const weightNum = parseStrictWeight(s.weight, 0.0001, 5000) ?? 0;
+                          const trackingMode = opts.isExplicitlyUnknown
+                            ? null
+                            : opts.hasLegacyNoMetadata
+                            ? (opts.trackingMode ?? entry.resolvedExercise.trackingMode)
+                            : opts.trackingMode;
+                          const isAssistedRow = opts.isExplicitlyUnknown
+                            ? false
+                            : opts.hasLegacyNoMetadata
+                            ? (opts.loadMode ? opts.loadMode === 'assistance' : classification.isAssisted)
+                            : opts.loadMode === 'assistance';
+                          const label = opts.isExplicitlyUnknown
+                            ? weightNum > 0
+                              ? `${formatWeight(weightNum, unitSystem)}×${s.reps || '0'}`
+                              : `${s.reps || '0'}r`
+                            : trackingMode === 'duration' && typeof s.durationSeconds === 'number'
                             ? formatDurationSeconds(s.durationSeconds)
                             : trackingMode === 'distance' && typeof s.distanceMeters === 'number'
                             ? formatDistance(s.distanceMeters, distanceUnit)
-                            : isWeightedRow
+                            : opts.isWeighted
                             ? weightNum > 0
                               ? `${formatWeight(weightNum, unitSystem)}×${s.reps || '0'}`
                               : `${s.reps || '0'}r`
                             : weightNum > 0 && !isAssistedRow
                             ? `+${formatWeight(weightNum, unitSystem)}×${s.reps || '0'}`
                             : `${s.reps || '0'}r`;
-                        return (
-                          <span
-                            key={s.id || sIdx}
-                            className={cn(
-                              "px-2 py-0.5 border text-zinc-300 tabular-nums",
-                              SURFACE.recessed,
-                              BORDER.standard,
-                              RADIUS.badge,
-                              TYPOGRAPHY.micro
-                            )}
-                          >
-                            {label}
-                          </span>
+                          return (
+                            <span
+                              key={key}
+                              className={cn(
+                                "px-2 py-0.5 border text-zinc-300 tabular-nums",
+                                SURFACE.recessed,
+                                BORDER.standard,
+                                RADIUS.badge,
+                                TYPOGRAPHY.micro
+                              )}
+                            >
+                              {label}
+                            </span>
+                          );
+                        };
+
+                        if (
+                          row.hasConflictingAssignmentEligibility &&
+                          row.assignmentSegments &&
+                          row.assignmentSegments.length > 0
+                        ) {
+                          return row.assignmentSegments
+                            .filter((seg) => seg.doneSetsCount > 0)
+                            .flatMap((seg, segIdx) => {
+                              const segUnknown =
+                                seg.hasValidMetadata === false || seg.metricSource === 'unknown';
+                              return seg.sets.map((s, sIdx) =>
+                                renderSetChip(s, `${seg.assignmentId || segIdx}-${s.id || sIdx}`, {
+                                  isExplicitlyUnknown: segUnknown,
+                                  hasLegacyNoMetadata: false,
+                                  trackingMode: seg.trackingMode,
+                                  loadMode: seg.loadMode,
+                                  isWeighted:
+                                    seg.metricEligibility.supportsE1RM &&
+                                    seg.metricEligibility.supportsWeightPR,
+                                })
+                              );
+                            });
+                        }
+
+                        const isRowExplicitlyUnknown =
+                          row.hasValidMetadata === false || row.metricSource === 'unknown';
+                        const hasLegacyNoMetadata = row.hasSessionMetadata === false;
+                        const isWeightedRow = isRowExplicitlyUnknown
+                          ? false
+                          : hasLegacyNoMetadata
+                          ? (row.isWeightedEligible ?? classification.capability === 'weighted')
+                          : Boolean(row.isWeightedEligible);
+
+                        return row.sets.map((s, sIdx) =>
+                          renderSetChip(s, s.id || String(sIdx), {
+                            isExplicitlyUnknown: isRowExplicitlyUnknown,
+                            hasLegacyNoMetadata,
+                            trackingMode: row.trackingMode,
+                            loadMode: row.loadMode,
+                            isWeighted: isWeightedRow,
+                          })
                         );
-                      })}
+                      })()}
                     </div>
                   </div>
 
@@ -622,11 +690,15 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
                       <div className={cn("font-mono text-sm font-bold", row.hasPR ? "text-orange-400" : "text-white")}>
                         {metricDisplay}
                       </div>
-                      {(row.isWeightedEligible ?? classification.capability === 'weighted') && row.volume > 0 && (
-                        <div className={cn(TYPOGRAPHY.micro, "text-zinc-400")}>
-                          Vol: {formatCompactTonnage(row.volume, unitSystem, true)}
-                        </div>
-                      )}
+                      {!(row.hasValidMetadata === false || row.metricSource === 'unknown') &&
+                        (row.hasSessionMetadata === false
+                          ? (row.isWeightedEligible ?? classification.capability === 'weighted')
+                          : Boolean(row.isWeightedEligible)) &&
+                        row.volume > 0 && (
+                          <div className={cn(TYPOGRAPHY.micro, "text-zinc-400")}>
+                            Vol: {formatCompactTonnage(row.volume, unitSystem, true)}
+                          </div>
+                        )}
                     </div>
                     <ChevronRight size={16} aria-hidden="true" className="text-zinc-400 shrink-0" />
                   </div>
