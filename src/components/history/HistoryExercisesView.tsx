@@ -584,17 +584,19 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
                     <div className="flex flex-wrap gap-1.5">
                       {row.sets.map((s, sIdx) => {
                         const weightNum = parseStrictWeight(s.weight, 0.0001, 5000) ?? 0;
-                        const trackingMode = entry.resolvedExercise.trackingMode;
+                        const trackingMode = row.trackingMode ?? entry.resolvedExercise.trackingMode;
+                        const isWeightedRow = row.isWeightedEligible ?? classification.capability === 'weighted';
+                        const isAssistedRow = row.loadMode ? row.loadMode === 'assistance' : classification.isAssisted;
                         const label =
                           trackingMode === 'duration' && typeof s.durationSeconds === 'number'
                             ? formatDurationSeconds(s.durationSeconds)
                             : trackingMode === 'distance' && typeof s.distanceMeters === 'number'
                             ? formatDistance(s.distanceMeters, distanceUnit)
-                            : classification.capability === 'weighted'
+                            : isWeightedRow
                             ? weightNum > 0
                               ? `${formatWeight(weightNum, unitSystem)}×${s.reps || '0'}`
                               : `${s.reps || '0'}r`
-                            : weightNum > 0 && !classification.isAssisted
+                            : weightNum > 0 && !isAssistedRow
                             ? `+${formatWeight(weightNum, unitSystem)}×${s.reps || '0'}`
                             : `${s.reps || '0'}r`;
                         return (
@@ -620,7 +622,7 @@ export const HistoryExercisesView: React.FC<HistoryExercisesViewProps> = ({
                       <div className={cn("font-mono text-sm font-bold", row.hasPR ? "text-orange-400" : "text-white")}>
                         {metricDisplay}
                       </div>
-                      {classification.capability === 'weighted' && row.volume > 0 && (
+                      {(row.isWeightedEligible ?? classification.capability === 'weighted') && row.volume > 0 && (
                         <div className={cn(TYPOGRAPHY.micro, "text-zinc-400")}>
                           Vol: {formatCompactTonnage(row.volume, unitSystem, true)}
                         </div>

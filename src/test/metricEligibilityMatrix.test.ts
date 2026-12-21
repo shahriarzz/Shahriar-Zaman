@@ -267,48 +267,61 @@ describe('Canonical Metric Eligibility Matrix & Cross-Surface Parity', () => {
         expect(selection.selectableExercises).toEqual([]);
       }
 
-      // 6. History metric availability & detail model (skip archived-valid-snap where live def changed)
+      // 6. History metric availability & detail model (including archived-valid-snap where live def changed)
+      const entry = index.exerciseIndex.get(tc.id)!;
+      const cls = classifyExerciseCapability(entry.resolvedExercise, entry, TODAY);
+      const liveMetrics = getAvailableMetricsForExercise(cls, 'metric');
+      const liveDefaultMetric = getDefaultMetricForExercise(cls);
+      const detail = selectExerciseDetailModel({
+        index,
+        exerciseDefinitionId: tc.id,
+        range: 'all',
+        routineMap,
+        prEvents,
+        todayStr: TODAY,
+      });
+
+      expect(detail).not.toBeNull();
+      expect(detail!.allTimeHistoryRows.length).toBe(1);
+
       if (tc.id !== 'archived-valid-snap') {
-        const entry = index.exerciseIndex.get(tc.id)!;
-        const cls = classifyExerciseCapability(entry.resolvedExercise, entry, TODAY);
-        const metrics = getAvailableMetricsForExercise(cls, 'metric');
-        const defaultMetric = getDefaultMetricForExercise(cls);
-        const detail = selectExerciseDetailModel({
-          index,
-          exerciseDefinitionId: tc.id,
-          range: 'all',
-          routineMap,
-          prEvents,
-          todayStr: TODAY,
-        });
-
-        expect(detail).not.toBeNull();
-        expect(detail!.allTimeHistoryRows.length).toBe(1);
-
         if (tc.expectHistoryMetrics === 'external') {
-          expect(metrics.map((m) => m.value)).toEqual(['e1rm', 'maxWeight', 'sessionVolume']);
-          expect(defaultMetric).toBe('e1rm');
-          expect(detail!.weightPR).not.toBeNull();
-          expect(detail!.e1RMPR).not.toBeNull();
+          expect(liveMetrics.map((m) => m.value)).toEqual(['e1rm', 'maxWeight', 'sessionVolume']);
+          expect(liveDefaultMetric).toBe('e1rm');
         } else if (tc.expectHistoryMetrics === 'added_load') {
-          expect(metrics.map((m) => m.value)).toEqual(['bestSetReps', 'totalReps', 'maxAddedLoad']);
-          expect(defaultMetric).toBe('bestSetReps');
-          expect(detail!.weightPR).toBeNull();
-          expect(detail!.e1RMPR).toBeNull();
+          expect(liveMetrics.map((m) => m.value)).toEqual(['bestSetReps', 'totalReps', 'maxAddedLoad']);
+          expect(liveDefaultMetric).toBe('bestSetReps');
         } else if (tc.expectHistoryMetrics === 'bodyweight') {
-          expect(metrics.map((m) => m.value)).toEqual(['bestSetReps', 'totalReps']);
-          expect(defaultMetric).toBe('bestSetReps');
-          expect(detail!.weightPR).toBeNull();
-          expect(detail!.e1RMPR).toBeNull();
+          expect(liveMetrics.map((m) => m.value)).toEqual(['bestSetReps', 'totalReps']);
+          expect(liveDefaultMetric).toBe('bestSetReps');
         } else {
-          expect(metrics).toEqual([]);
-          expect(defaultMetric).toBeNull();
-          expect(detail!.activeMetric).toBeNull();
-          expect(detail!.activeMetricConfig).toBeNull();
-          expect(detail!.chartPoints).toEqual([]);
-          expect(detail!.weightPR).toBeNull();
-          expect(detail!.e1RMPR).toBeNull();
+          expect(liveMetrics).toEqual([]);
+          expect(liveDefaultMetric).toBeNull();
         }
+      }
+
+      if (tc.expectHistoryMetrics === 'external') {
+        expect(detail!.availableMetrics.map((m) => m.value)).toEqual(['e1rm', 'maxWeight', 'sessionVolume']);
+        expect(detail!.activeMetric).toBe('e1rm');
+        expect(detail!.weightPR).not.toBeNull();
+        expect(detail!.e1RMPR).not.toBeNull();
+      } else if (tc.expectHistoryMetrics === 'added_load') {
+        expect(detail!.availableMetrics.map((m) => m.value)).toEqual(['bestSetReps', 'totalReps', 'maxAddedLoad']);
+        expect(detail!.activeMetric).toBe('bestSetReps');
+        expect(detail!.weightPR).toBeNull();
+        expect(detail!.e1RMPR).toBeNull();
+      } else if (tc.expectHistoryMetrics === 'bodyweight') {
+        expect(detail!.availableMetrics.map((m) => m.value)).toEqual(['bestSetReps', 'totalReps']);
+        expect(detail!.activeMetric).toBe('bestSetReps');
+        expect(detail!.weightPR).toBeNull();
+        expect(detail!.e1RMPR).toBeNull();
+      } else {
+        expect(detail!.availableMetrics).toEqual([]);
+        expect(detail!.activeMetric).toBeNull();
+        expect(detail!.activeMetricConfig).toBeNull();
+        expect(detail!.chartPoints).toEqual([]);
+        expect(detail!.weightPR).toBeNull();
+        expect(detail!.e1RMPR).toBeNull();
       }
     }
   );
@@ -440,5 +453,254 @@ describe('Canonical Metric Eligibility Matrix & Cross-Surface Parity', () => {
     expect(streak.isUnavailable).toBe(true);
     expect(streak.currentStreak).toBe(0);
     expect(streak.longestStreak).toBe(0);
+  });
+
+  describe('Mixed historical eligibility & same-log assignment isolation', () => {
+    it.each([
+      { label: 'duration', trackingMode: 'duration' as const, set: { weight: '999', reps: '10', durationSeconds: 90, done: true as const } },
+      { label: 'distance', trackingMode: 'distance' as const, set: { weight: '999', reps: '10', distanceMeters: 400, done: true as const } },
+    ])('isolates older valid external+weight_reps snapshot from newer $label snapshot', ({ trackingMode, set }) => {
+      const exId = 'mixed-cardio';
+      const liveDef = makeTestExercise({
+        id: exId,
+        name: 'Converted Carry',
+        loadMode: 'bodyweight',
+        trackingMode,
+        equipment: ['bodyweight'],
+        target: 'Core',
+      });
+      const olderLog = makeTestSessionLog({
+        id: 'log-old',
+        routineId: 'r1',
+        date: '2026-06-05',
+        complete: true,
+        sets: { [exId]: [{ id: 's1', weight: '100', reps: '5', done: true }] },
+        exerciseSnapshots: {
+          [exId]: {
+            routineExerciseId: exId,
+            exerciseDefinitionId: exId,
+            name: 'Converted Carry',
+            target: 'Core',
+            primaryMuscles: ['core'],
+            secondaryMuscles: [],
+            equipment: ['barbell'],
+            loadMode: 'external',
+            trackingMode: 'weight_reps',
+          },
+        },
+      });
+      const newerLog = makeTestSessionLog({
+        id: 'log-new',
+        routineId: 'r1',
+        date: '2026-06-12',
+        complete: true,
+        sets: { [exId]: [{ id: 's2', ...set }] },
+        exerciseSnapshots: {
+          [exId]: {
+            routineExerciseId: exId,
+            exerciseDefinitionId: exId,
+            name: 'Converted Carry',
+            target: 'Core',
+            primaryMuscles: ['core'],
+            secondaryMuscles: [],
+            equipment: ['bodyweight'],
+            loadMode: 'bodyweight',
+            trackingMode,
+          },
+        },
+      });
+
+      const index = buildFitnessIndex([olderLog, newerLog], createExerciseDefinitionMap([liveDef]), TODAY);
+      const prEvents = calculatePREvents(index, TODAY);
+      const detail = selectExerciseDetailModel({
+        index,
+        exerciseDefinitionId: exId,
+        range: 'all',
+        routineMap: new Map<string, Routine>(),
+        prEvents,
+        todayStr: TODAY,
+      });
+
+      expect(index.lifetimeStats.totalVolume).toBe(500);
+      expect(index.volumeByDate['2026-06-05']).toBe(500);
+      expect(index.volumeByDate['2026-06-12'] ?? 0).toBe(0);
+      expect(detail).not.toBeNull();
+      expect(detail!.allTimeHistoryRows).toHaveLength(2);
+      expect(detail!.chartPoints).toHaveLength(1);
+      expect(detail!.chartPoints[0].date).toBe('2026-06-05');
+      expect(detail!.weightPR?.weight).toBe(100);
+      expect(detail!.e1RMPR?.date).toBe('2026-06-05');
+
+      const newerRow = detail!.allTimeHistoryRows.find((r) => r.date === '2026-06-12')!;
+      expect(newerRow.volume).toBe(0);
+      expect(newerRow.maxW).toBe(0);
+      expect(newerRow.maxE1RM).toBe(0);
+      expect(newerRow.hasPR).toBe(false);
+    });
+
+    it.each([
+      { label: 'added_load', loadMode: 'added_load' as const, trackingMode: 'weight_reps' as const, expectedMetrics: ['bestSetReps', 'totalReps', 'maxAddedLoad'] },
+      { label: 'bodyweight', loadMode: 'bodyweight' as const, trackingMode: 'reps_only' as const, expectedMetrics: ['bestSetReps', 'totalReps'] },
+    ])('preserves older external+weight_reps e1RM while isolating newer $label rep metrics', ({ loadMode, trackingMode, expectedMetrics }) => {
+      const exId = 'mixed-bw';
+      const liveDef = makeTestExercise({
+        id: exId,
+        name: 'Converted Dip',
+        loadMode,
+        trackingMode,
+        equipment: ['bodyweight'],
+        target: 'Chest',
+      });
+      const olderLog = makeTestSessionLog({
+        id: 'log-old',
+        routineId: 'r1',
+        date: '2026-06-05',
+        complete: true,
+        sets: { [exId]: [{ id: 's1', weight: '80', reps: '5', done: true }] },
+        exerciseSnapshots: {
+          [exId]: {
+            routineExerciseId: exId,
+            exerciseDefinitionId: exId,
+            name: 'Converted Dip',
+            target: 'Chest',
+            primaryMuscles: ['chest'],
+            secondaryMuscles: ['triceps'],
+            equipment: ['barbell'],
+            loadMode: 'external',
+            trackingMode: 'weight_reps',
+          },
+        },
+      });
+      const newerLog = makeTestSessionLog({
+        id: 'log-new',
+        routineId: 'r1',
+        date: '2026-06-12',
+        complete: true,
+        sets: { [exId]: [{ id: 's2', weight: loadMode === 'added_load' ? '20' : '', reps: '12', done: true }] },
+        exerciseSnapshots: {
+          [exId]: {
+            routineExerciseId: exId,
+            exerciseDefinitionId: exId,
+            name: 'Converted Dip',
+            target: 'Chest',
+            primaryMuscles: ['chest'],
+            secondaryMuscles: ['triceps'],
+            equipment: ['bodyweight'],
+            loadMode,
+            trackingMode,
+          },
+        },
+      });
+
+      const index = buildFitnessIndex([olderLog, newerLog], createExerciseDefinitionMap([liveDef]), TODAY);
+      const prEvents = calculatePREvents(index, TODAY);
+      const detail = selectExerciseDetailModel({
+        index,
+        exerciseDefinitionId: exId,
+        range: 'all',
+        routineMap: new Map<string, Routine>(),
+        prEvents,
+        todayStr: TODAY,
+        requestedMetric: 'e1rm',
+      });
+
+      expect(detail).not.toBeNull();
+      expect(detail!.availableMetrics.map((m) => m.value)).toEqual(
+        expect.arrayContaining(['e1rm', 'maxWeight', 'sessionVolume', ...expectedMetrics])
+      );
+      expect(detail!.activeMetric).toBe('e1rm');
+      expect(detail!.chartPoints).toHaveLength(1);
+      expect(detail!.chartPoints[0].date).toBe('2026-06-05');
+
+      const repDetail = selectExerciseDetailModel({
+        index,
+        exerciseDefinitionId: exId,
+        range: 'all',
+        routineMap: new Map<string, Routine>(),
+        prEvents,
+        todayStr: TODAY,
+        requestedMetric: 'bestSetReps',
+      });
+      expect(repDetail!.chartPoints).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ date: '2026-06-05', value: 5 }),
+          expect.objectContaining({ date: '2026-06-12', value: 12 }),
+        ])
+      );
+      expect(repDetail!.chartPoints).toHaveLength(2);
+    });
+
+    it('keeps conflicting assignments sharing one definition ID separate inside a single log', () => {
+      const defId = 'shared-def';
+      const liveDef = makeTestExercise({
+        id: defId,
+        name: 'Shared Move',
+        loadMode: 'external',
+        trackingMode: 'weight_reps',
+        equipment: ['barbell'],
+        target: 'Legs',
+      });
+      const log = makeTestSessionLog({
+        id: 'log-conflict',
+        routineId: 'r1',
+        date: '2026-06-10',
+        complete: true,
+        sets: {
+          'assign-a': [{ id: 's1', weight: '100', reps: '5', done: true }],
+          'assign-b': [{ id: 's2', weight: '500', reps: '10', durationSeconds: 60, done: true }],
+        },
+        exerciseSnapshots: {
+          'assign-a': {
+            routineExerciseId: 'assign-a',
+            exerciseDefinitionId: defId,
+            name: 'Shared Move',
+            target: 'Legs',
+            primaryMuscles: ['quads'],
+            secondaryMuscles: [],
+            equipment: ['barbell'],
+            loadMode: 'external',
+            trackingMode: 'weight_reps',
+          },
+          'assign-b': {
+            routineExerciseId: 'assign-b',
+            exerciseDefinitionId: defId,
+            name: 'Shared Move',
+            target: 'Legs',
+            primaryMuscles: ['quads'],
+            secondaryMuscles: [],
+            equipment: ['bodyweight'],
+            loadMode: 'bodyweight',
+            trackingMode: 'duration',
+          },
+        },
+      });
+
+      const index = buildFitnessIndex([log], createExerciseDefinitionMap([liveDef]), TODAY);
+      const prEvents = calculatePREvents(index, TODAY);
+      const entry = index.exerciseIndex.get(defId)!;
+
+      expect(entry.sessions).toHaveLength(2);
+      expect(entry.sessions.every((s) => s.hasConflictingAssignmentEligibility)).toBe(true);
+      expect(index.frequencyByExercise.find((f) => f.exerciseDefinitionId === defId)?.count).toBe(1);
+      expect(index.lifetimeStats.totalVolume).toBe(500);
+      expect(index.weightPRsMap.get(defId)?.weight).toBe(100);
+      expect(prEvents.filter((p) => p.isWeightPR)).toHaveLength(1);
+
+      const detail = selectExerciseDetailModel({
+        index,
+        exerciseDefinitionId: defId,
+        range: 'all',
+        routineMap: new Map<string, Routine>(),
+        prEvents,
+        todayStr: TODAY,
+      });
+      expect(detail!.allTimeHistoryRows).toHaveLength(2);
+      expect(detail!.chartPoints).toHaveLength(1);
+      const durationRow = detail!.allTimeHistoryRows.find((r) => r.trackingMode === 'duration')!;
+      expect(durationRow.volume).toBe(0);
+      expect(durationRow.maxW).toBe(0);
+      expect(durationRow.maxE1RM).toBe(0);
+      expect(durationRow.hasPR).toBe(false);
+    });
   });
 });

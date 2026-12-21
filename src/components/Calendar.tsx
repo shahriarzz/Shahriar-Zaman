@@ -167,6 +167,7 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
   const isSelectedDatePast = selectedDate && !isSelectedDateToday && !isSelectedDateFuture;
 
   // Per-session counts and external volume derived strictly from the currently selected SessionLog
+  const selectedLogIsFuture = Boolean(selectedLog && isSelectedDateFuture);
   const selectedLogIsCompleted = selectedLog
     ? !isSelectedDateFuture && isCompletedSession(selectedLog)
     : false;
@@ -449,11 +450,13 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                     <>
                       <Badge
                         label={
-                          selectedLogIsCompleted
-                            ? 'COMPLETED SESSION'
-                            : `PARTIAL (${selectedLogCounts.completedSetRows}/${selectedLogCounts.eligibleSetRows || selectedLogCounts.completedSetRows} SETS)`
+                          selectedLogIsFuture
+                            ? 'FUTURE / EXCLUDED'
+                            : selectedLogIsCompleted
+                              ? 'COMPLETED SESSION'
+                              : `PARTIAL (${selectedLogCounts.completedSetRows}/${selectedLogCounts.eligibleSetRows || selectedLogCounts.completedSetRows} SETS)`
                         }
-                        color={selectedLogIsCompleted ? 'emerald' : 'amber'}
+                        color={selectedLogIsFuture ? 'zinc' : selectedLogIsCompleted ? 'emerald' : 'amber'}
                         variant="subtle"
                         size="md"
                       />
@@ -518,9 +521,12 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                         const snapName = logItem.routineSnapshot?.name?.trim();
                         const hasRealSnap = Boolean(snapName) && snapName !== 'Archived / Removed Routine';
                         const itemName = hasRealSnap ? snapName! : (wo?.name || `Session ${idx + 1}`);
-                        const itemCompleted = !isSelectedDateFuture && isCompletedSession(logItem);
+                        const itemIsFuture = isSelectedDateFuture;
+                        const itemCompleted = !itemIsFuture && isCompletedSession(logItem);
                         const itemCounts = countSessionSetRows(logItem);
-                        const itemVol = selectSessionExternalVolume(logItem, index.exerciseMetaById);
+                        const itemVol = itemIsFuture
+                          ? 0
+                          : selectSessionExternalVolume(logItem, index.exerciseMetaById);
                         const isActive = selectedLog?.id === logItem.id;
                         return (
                           <button
@@ -544,15 +550,17 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                             <div className="min-w-0">
                               <span className="text-xs font-semibold block truncate">{itemName}</span>
                               <span className={cn(TYPOGRAPHY.caption, "tabular-nums block")}>
-                                {itemCompleted
-                                  ? `${itemCounts.completedSetRows} sets (${itemCounts.completedWorkingSets} working)`
-                                  : `${itemCounts.completedSetRows}/${itemCounts.eligibleSetRows || itemCounts.completedSetRows} sets · Partial`}
-                                {itemVol > 0 ? ` · ${formatCompactTonnage(itemVol, unitSystem)} ${unitLabel}` : ''}
+                                {itemIsFuture
+                                  ? 'Future-dated · excluded'
+                                  : itemCompleted
+                                    ? `${itemCounts.completedSetRows} sets (${itemCounts.completedWorkingSets} working)`
+                                    : `${itemCounts.completedSetRows}/${itemCounts.eligibleSetRows || itemCounts.completedSetRows} sets · Partial`}
+                                {!itemIsFuture && itemVol > 0 ? ` · ${formatCompactTonnage(itemVol, unitSystem)} ${unitLabel}` : ''}
                               </span>
                             </div>
                             <Badge
-                              label={itemCompleted ? 'COMPLETE' : 'PARTIAL'}
-                              color={itemCompleted ? 'emerald' : 'amber'}
+                              label={itemIsFuture ? 'FUTURE / EXCLUDED' : itemCompleted ? 'COMPLETE' : 'PARTIAL'}
+                              color={itemIsFuture ? 'zinc' : itemCompleted ? 'emerald' : 'amber'}
                               variant="subtle"
                               size="sm"
                             />
@@ -832,78 +840,95 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
                   <div className={cn("space-y-3 pt-3 border-t", BORDER.standard)}>
                     <div className="flex items-center justify-between gap-2">
                       <span className={cn(TYPOGRAPHY.label, "block")}>
-                        {selectedLogIsCompleted ? 'Session Summary' : 'Partial Session Summary'}
+                        {selectedLogIsFuture
+                          ? 'Future-Dated Log'
+                          : selectedLogIsCompleted
+                            ? 'Session Summary'
+                            : 'Partial Session Summary'}
                       </span>
-                      {!selectedLogIsCompleted && (
+                      {selectedLogIsFuture ? (
+                        <span className={cn(TYPOGRAPHY.caption, "text-zinc-400")}>
+                          Excluded from completed totals &amp; analytics
+                        </span>
+                      ) : !selectedLogIsCompleted ? (
                         <span className={cn(TYPOGRAPHY.caption, "text-amber-400")}>
                           Excluded from lifetime analytics
                         </span>
-                      )}
+                      ) : null}
                     </div>
-                    <Grid cols={1} colsSm={3} gap="sm" data-testid="calendar-session-summary">
-                      <StatCard
-                        label={selectedLogIsCompleted ? 'Session Volume' : 'Recorded Vol.'}
-                        value={selectedLogVolume}
-                        formatValue={(v) => formatCompactTonnage(v, unitSystem)}
-                        unit={unitLabel}
-                        accent={selectedLogIsCompleted ? 'zinc' : 'amber'}
-                        icon={TrendingUp}
-                        size="standard"
-                        sublabel="External working sets"
-                      />
-                      <StatCard
-                        label="Duration"
-                        value={selectedLog.durationMinutes ?? 0}
-                        unit="min"
-                        accent="zinc"
-                        icon={Clock}
-                        size="standard"
-                      />
-                      <StatCard
-                        label="Sets Done"
-                        value={
-                          selectedLogIsCompleted
-                            ? `${selectedLogCounts.completedSetRows}/${selectedLogCounts.eligibleSetRows || selectedLogCounts.completedSetRows}`
-                            : `${selectedLogCounts.completedSetRows}/${selectedLogCounts.eligibleSetRows || selectedLogCounts.completedSetRows}`
-                        }
-                        accent="zinc"
-                        icon={CheckCircle2}
-                        size="standard"
-                        sublabel={`${selectedLogCounts.completedWorkingSets} working · incl. warm-ups`}
-                      />
-                    </Grid>
-
-                    {/* Combined Day Total — shown separately only when multiple sessions exist on this date */}
-                    {selectedDateLogs.length > 1 && (
+                    {selectedLogIsFuture ? (
                       <div
-                        className={cn("p-3 border space-y-2", SURFACE.recessed, BORDER.subtle, RADIUS.button)}
-                        data-testid="calendar-day-total"
+                        className={cn("p-3 border", SURFACE.recessed, BORDER.subtle, RADIUS.button)}
+                        data-testid="calendar-future-excluded-notice"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className={cn(TYPOGRAPHY.eyebrow, "text-zinc-300")}>Day Total</span>
-                          <span className={cn(TYPOGRAPHY.caption, "tabular-nums text-zinc-400")}>
-                            {dayCompletedCount} completed
-                            {dayIncompleteCount > 0 ? ` · ${dayIncompleteCount} partial` : ''}
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
-                          <div>
-                            <span className={cn(TYPOGRAPHY.caption, "block")}>Completed Volume</span>
-                            <span className="font-mono font-bold text-white">
-                              {formatCompactTonnage(dayTotalCompletedVolume, unitSystem)} {unitLabel}
-                            </span>
-                          </div>
-                          <div>
-                            <span className={cn(TYPOGRAPHY.caption, "block")}>Completed Sets</span>
-                            <span className="font-mono font-bold text-white">
-                              {dayTotalCompletedSets} ({dayTotalCompletedWorkingSets} working)
-                            </span>
-                          </div>
-                        </div>
-                        <p className={cn(TYPOGRAPHY.helperText)}>
-                          Includes completed sessions only; warm-ups are included in Completed Sets.
+                        <p className={cn(TYPOGRAPHY.helperText, "text-zinc-300")}>
+                          Future-dated sessions are excluded from completed Day Totals, volume, executed-set summaries, and lifetime analytics.
                         </p>
                       </div>
+                    ) : (
+                      <>
+                        <Grid cols={1} colsSm={3} gap="sm" data-testid="calendar-session-summary">
+                          <StatCard
+                            label={selectedLogIsCompleted ? 'Session Volume' : 'Recorded Vol.'}
+                            value={selectedLogVolume}
+                            formatValue={(v) => formatCompactTonnage(v, unitSystem)}
+                            unit={unitLabel}
+                            accent={selectedLogIsCompleted ? 'zinc' : 'amber'}
+                            icon={TrendingUp}
+                            size="standard"
+                            sublabel="External working sets"
+                          />
+                          <StatCard
+                            label="Duration"
+                            value={selectedLog.durationMinutes ?? 0}
+                            unit="min"
+                            accent="zinc"
+                            icon={Clock}
+                            size="standard"
+                          />
+                          <StatCard
+                            label="Sets Done"
+                            value={`${selectedLogCounts.completedSetRows}/${selectedLogCounts.eligibleSetRows || selectedLogCounts.completedSetRows}`}
+                            accent="zinc"
+                            icon={CheckCircle2}
+                            size="standard"
+                            sublabel={`Incl. warm-ups · ${selectedLogCounts.completedWorkingSets} working`}
+                          />
+                        </Grid>
+
+                        {/* Combined Day Total — shown separately only when multiple sessions exist on this date */}
+                        {selectedDateLogs.length > 1 && (
+                          <div
+                            className={cn("p-3 border space-y-2", SURFACE.recessed, BORDER.subtle, RADIUS.button)}
+                            data-testid="calendar-day-total"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className={cn(TYPOGRAPHY.eyebrow, "text-zinc-300")}>Day Total</span>
+                              <span className={cn(TYPOGRAPHY.caption, "tabular-nums text-zinc-400")}>
+                                {dayCompletedCount} completed
+                                {dayIncompleteCount > 0 ? ` · ${dayIncompleteCount} partial` : ''}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+                              <div>
+                                <span className={cn(TYPOGRAPHY.caption, "block")}>Completed Volume</span>
+                                <span className="font-mono font-bold text-white">
+                                  {formatCompactTonnage(dayTotalCompletedVolume, unitSystem)} {unitLabel}
+                                </span>
+                              </div>
+                              <div>
+                                <span className={cn(TYPOGRAPHY.caption, "block")}>Completed Sets</span>
+                                <span className="font-mono font-bold text-white">
+                                  {dayTotalCompletedSets} ({dayTotalCompletedWorkingSets} working)
+                                </span>
+                              </div>
+                            </div>
+                            <p className={cn(TYPOGRAPHY.helperText)}>
+                              Includes completed sessions only; warm-ups are included in Completed Sets.
+                            </p>
+                          </div>
+                        )}
+                      </>
                     )}
 
                     {/* View Full Log Button inside detail panel */}

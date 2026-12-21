@@ -47,6 +47,17 @@ export function resolveCalendarDayStatus({
   const isFuture = isAfter(startOfDay(date), startOfDay(today));
 
   if (log) {
+    if (isFuture) {
+      return {
+        color: SEMANTIC_COLORS.zinc,
+        label: 'future / excluded',
+        isFuture: true,
+        isComplete: false,
+        isPartial: false,
+        log
+      };
+    }
+
     const doneSets = dayDetail?.doneSets ?? 0;
     const totalSets = dayDetail?.totalSets ?? 0;
 

@@ -238,4 +238,99 @@ describe('Calendar Per-Session Accounting Regression', () => {
     expect(dayTotal).toContain('1k');
     expect(dayTotal).toContain('1 (1 working)');
   });
+
+  it('(d) renders a future-dated log with complete: true as FUTURE / EXCLUDED with no volume or executed-set summary', async () => {
+    const push = makeRoutine('push', 'Future Push', 'push');
+    const futureComplete = makeTestSessionLog({
+      id: 'future-complete',
+      routineId: 'push',
+      date: '2026-06-20',
+      complete: true,
+      durationMinutes: 60,
+      routineSnapshot: { name: 'Future Push', type: 'push' },
+      sets: {
+        bench: [
+          { id: 's1', weight: '100', reps: '5', setType: 'working', done: true },
+        ],
+      },
+    });
+    setupCalendar([futureComplete], [push]);
+    await renderAndClickDay(20);
+
+    const text = container.textContent || '';
+    expect(text).toContain('FUTURE / EXCLUDED');
+    expect(text).not.toContain('COMPLETED SESSION');
+    expect(text).not.toContain('PARTIAL');
+    expect(container.querySelector('[data-testid="calendar-future-excluded-notice"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="calendar-session-summary"]')).toBeNull();
+    expect(container.querySelector('[data-testid="calendar-day-total"]')).toBeNull();
+  });
+
+  it('(e) renders a future-dated incomplete log with completed set rows as FUTURE / EXCLUDED', async () => {
+    const push = makeRoutine('push', 'Future Draft', 'push');
+    const futureDraft = makeTestSessionLog({
+      id: 'future-draft',
+      routineId: 'push',
+      date: '2026-06-21',
+      complete: false,
+      durationMinutes: 25,
+      routineSnapshot: { name: 'Future Draft', type: 'push' },
+      sets: {
+        bench: [
+          { id: 's1', weight: '80', reps: '8', setType: 'working', done: true },
+          { id: 's2', weight: '80', reps: '8', setType: 'working', done: false },
+        ],
+      },
+    });
+    setupCalendar([futureDraft], [push]);
+    await renderAndClickDay(21);
+
+    const text = container.textContent || '';
+    expect(text).toContain('FUTURE / EXCLUDED');
+    expect(text).not.toContain('COMPLETED SESSION');
+    expect(text).not.toContain('PARTIAL');
+    expect(container.querySelector('[data-testid="calendar-future-excluded-notice"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="calendar-session-summary"]')).toBeNull();
+    expect(container.querySelector('[data-testid="calendar-day-total"]')).toBeNull();
+  });
+
+  it('(f) labels all multiple logs on a future date as FUTURE / EXCLUDED without Day Total or volume', async () => {
+    const am = makeRoutine('am', 'Future AM', 'push');
+    const pm = makeRoutine('pm', 'Future PM', 'upper');
+    const log1 = makeTestSessionLog({
+      id: 'future-am',
+      routineId: 'am',
+      date: '2026-06-22',
+      complete: true,
+      durationMinutes: 40,
+      routineSnapshot: { name: 'Future AM', type: 'push' },
+      sets: {
+        bench: [{ id: 's1', weight: '100', reps: '5', setType: 'working', done: true }],
+      },
+    });
+    const log2 = makeTestSessionLog({
+      id: 'future-pm',
+      routineId: 'pm',
+      date: '2026-06-22',
+      complete: false,
+      durationMinutes: 30,
+      routineSnapshot: { name: 'Future PM', type: 'upper' },
+      sets: {
+        bench: [{ id: 's2', weight: '80', reps: '10', setType: 'working', done: true }],
+      },
+    });
+    setupCalendar([log1, log2], [am, pm]);
+    await renderAndClickDay(22);
+
+    const pickerText = container.querySelector('[data-testid="calendar-session-picker"]')?.textContent || '';
+    expect(pickerText).toContain('Future-dated · excluded');
+    expect(pickerText).toContain('FUTURE / EXCLUDED');
+    expect(pickerText).not.toContain('COMPLETE');
+    expect(pickerText).not.toContain('PARTIAL');
+    expect(pickerText).not.toContain('500');
+    expect(pickerText).not.toContain('800');
+    expect(container.querySelector('[data-testid="calendar-future-excluded-notice"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="calendar-session-summary"]')).toBeNull();
+    expect(container.querySelector('[data-testid="calendar-day-total"]')).toBeNull();
+  });
 });

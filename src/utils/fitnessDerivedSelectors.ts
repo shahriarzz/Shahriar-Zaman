@@ -20,6 +20,7 @@ import {
   LegacyWorkout,
   ExerciseDefinition,
   ExerciseLoadMode,
+  ExerciseTrackingMode,
   ExerciseSnapshot,
   WorkoutType
 } from '../types/fitness';
@@ -75,6 +76,7 @@ import {
   isValidExerciseLoadMode,
   isValidMovementPattern,
   isValidTrackingMode,
+  ExerciseMetricEligibility,
   resolveExerciseMetricEligibility
 } from './exerciseResolver';
 import { calculateAdherence, calculateTrainingStreak } from './trainingIntelligence';
@@ -202,6 +204,14 @@ export interface ExerciseSessionHistoryEntry {
   doneSetsCount: number;
   category: MuscleCategory;
   exerciseName: string;
+  /** Immutable per-session metric eligibility resolved from this session's snapshot (or current definition when absent) */
+  loadMode?: ExerciseLoadMode | null;
+  trackingMode?: ExerciseTrackingMode | null;
+  hasValidMetadata?: boolean;
+  metricSource?: 'snapshot' | 'definition' | 'unknown';
+  metricEligibility?: ExerciseMetricEligibility;
+  /** True when another assignment sharing this definition ID in the same log had conflicting load/tracking metadata */
+  hasConflictingAssignmentEligibility?: boolean;
 }
 
 export interface E1RMProgressionPoint {
@@ -235,8 +245,6 @@ export interface ExerciseIndexEntry {
   weightPR: WeightPRRecord | null;
   e1RMPR: E1RMPRRecord | null;
   progression: E1RMProgressionPoint[];
-  /** True when at least one completed session had valid snapshot/meta eligibility for e1RM */
-  hasSnapshotEligibleE1RM?: boolean;
 }
 
 export type AnalyticsTimeRange = '7d' | '30d' | '90d' | 'all';
@@ -479,10 +487,6 @@ export interface FitnessIndex {
   e1RMPRsMap: Map<string, E1RMPRRecord>;
   e1RMPRs: E1RMPRRecord[];
   repBandPRsMap: Map<string, Partial<Record<RepBandKey, RepBandPRRecord>>>;
-  /** Exercise IDs with at least one completed session authorized for e1RM via valid snapshot or definition */
-  snapshotEligibleE1RMIds?: Set<string>;
-  /** Exercise IDs with at least one completed session authorized for rep-band PRs via valid snapshot or definition */
-  snapshotEligibleRepBandIds?: Set<string>;
   e1rmHistoryByExercise: Map<string, E1RMProgressionPoint[]>;
   nonExternalProgressionByExercise: Map<string, NonExternalProgressionPoint[]>;
   lifetimeStats: LifetimeStats;
@@ -707,8 +711,6 @@ export function buildFitnessIndex(
   const setsByRoutine: Record<string, number> = {};
   const muscleFrequencyByDate: Record<string, Record<MuscleCategory, number>> = {};
   const maxWeightByExercise = new Map<string, number>();
-  const snapshotEligibleE1RMIds = new Set<string>();
-  const snapshotEligibleRepBandIds = new Set<string>();
 
   // Initialize muscle aggregations with all categories including Uncategorized
   const volumeByMuscle = createEmptyMuscleCategoryRecord();
@@ -815,8 +817,13 @@ export function buildFitnessIndex(
       type PerExAccum = {
         normId: string;
         exMeta: ResolvedExerciseMeta;
+        displayExName: string;
         category: MuscleCategory;
         loadMode: ExerciseLoadMode | null;
+        trackingMode: ExerciseTrackingMode | null;
+        hasValidMetadata: boolean;
+        metricSource: 'snapshot' | 'definition' | 'unknown';
+        eligibility: ExerciseMetricEligibility;
         supportsExternalTonnage: boolean;
         supportsWeightPR: boolean;
         supportsE1RM: boolean;
@@ -840,6 +847,7 @@ export function buildFitnessIndex(
         repsAtMinAssistance: number;
       };
       const perExMap = new Map<string, PerExAccum>();
+      const compatKeysByNormId = new Map<string, Set<string>>();
 
       Object.entries(log.sets).forEach(([assignmentKey, setList]) => {
         if (!Array.isArray(setList)) return;
@@ -919,16 +927,37 @@ export function buildFitnessIndex(
           volume: assignVol,
           doneSetsCount: doneSets.length,
           category,
-          exerciseName: displayExName
+          exerciseName: displayExName,
+          loadMode: eligibility.loadMode,
+          trackingMode: eligibility.trackingMode,
+          hasValidMetadata: eligibility.hasValidMetadata,
+          metricSource: eligibility.source,
+          metricEligibility: eligibility
         });
 
-        let accum = perExMap.get(normId);
+        // Key by (normId + load/tracking eligibility signature) so assignments sharing a definition ID
+        // with conflicting metadata inside the same log never merge or authorize one another's metrics.
+        const compatKey = `${eligibility.hasValidMetadata ? 1 : 0}:${eligibility.loadMode ?? 'null'}:${eligibility.trackingMode ?? 'null'}:${eligibility.source}`;
+        let seenCompatKeys = compatKeysByNormId.get(normId);
+        if (!seenCompatKeys) {
+          seenCompatKeys = new Set<string>();
+          compatKeysByNormId.set(normId, seenCompatKeys);
+        }
+        seenCompatKeys.add(compatKey);
+        const accumKey = `${normId}::${compatKey}`;
+
+        let accum = perExMap.get(accumKey);
         if (!accum) {
           accum = {
             normId,
             exMeta,
+            displayExName,
             category,
             loadMode,
+            trackingMode: eligibility.trackingMode,
+            hasValidMetadata: eligibility.hasValidMetadata,
+            metricSource: eligibility.source,
+            eligibility,
             supportsExternalTonnage: eligibility.supportsExternalTonnage,
             supportsWeightPR: eligibility.supportsWeightPR,
             supportsE1RM: eligibility.supportsE1RM,
@@ -951,7 +980,7 @@ export function buildFitnessIndex(
             minAssistanceWeight: null,
             repsAtMinAssistance: 0
           };
-          perExMap.set(normId, accum);
+          perExMap.set(accumKey, accum);
         }
 
         accum.loggedSets.push(...loggedSets);
@@ -1080,7 +1109,6 @@ export function buildFitnessIndex(
 
               // Rep-band personal records (1-5, 6-10, 11-15, 16-20; reps > 20 excluded)
               if (eligibility.supportsRepBandPR) {
-                snapshotEligibleRepBandIds.add(normId);
                 const band = getRepBandKey(r);
                 if (band) {
                   let exBands = repBandPRsMap.get(normId);
@@ -1142,10 +1170,24 @@ export function buildFitnessIndex(
         });
       });
 
-      // Finalize once per (log, normId) so duplicate assignments of the same definition count as 1 session
+      // Finalize per (log, normId, compatKey); count exercise frequency and muscle frequency once per (log, normId)
       const recordedMuscleFreqForLog = new Set<MuscleCategory>();
+      const countedExerciseSessionForLog = new Set<string>();
       perExMap.forEach((accum) => {
-        const { normId, exMeta, category, loadMode, doneSets, loggedSets } = accum;
+        const {
+          normId,
+          exMeta,
+          displayExName,
+          category,
+          loadMode,
+          trackingMode,
+          hasValidMetadata,
+          metricSource,
+          eligibility: accumEligibility,
+          doneSets,
+          loggedSets
+        } = accum;
+        const hasConflict = (compatKeysByNormId.get(normId)?.size ?? 0) > 1;
         if (doneSets.length === 0) {
           latestLoggedSessionByExercise.set(normId, {
             date: log.date,
@@ -1157,7 +1199,13 @@ export function buildFitnessIndex(
             volume: 0,
             doneSetsCount: 0,
             category,
-            exerciseName: exMeta.name
+            exerciseName: displayExName,
+            loadMode,
+            trackingMode,
+            hasValidMetadata,
+            metricSource,
+            metricEligibility: accumEligibility,
+            ...(hasConflict ? { hasConflictingAssignmentEligibility: true } : {})
           });
           return;
         }
@@ -1182,7 +1230,10 @@ export function buildFitnessIndex(
           exerciseCountsMap.set(normId, { count: 0, volume: 0, name: exMeta.name, category, resolvedMeta: exMeta });
         }
         const freqEntry = exerciseCountsMap.get(normId)!;
-        freqEntry.count += 1;
+        if (!countedExerciseSessionForLog.has(normId)) {
+          countedExerciseSessionForLog.add(normId);
+          freqEntry.count += 1;
+        }
         freqEntry.volume += exSessionVol;
 
         const sessionHistoryItem: ExerciseSessionHistoryEntry = {
@@ -1190,12 +1241,18 @@ export function buildFitnessIndex(
           sets: doneSets,
           loggedSets,
           logId: log.id,
-          maxW: accum.maxW,
-          maxE1RM: accum.maxEpley,
-          volume: exSessionVol,
+          maxW: accum.supportsWeightPR ? accum.maxW : 0,
+          maxE1RM: accum.supportsE1RM ? accum.maxEpley : 0,
+          volume: accum.supportsExternalTonnage ? exSessionVol : 0,
           doneSetsCount: doneSets.length,
           category,
-          exerciseName: exMeta.name
+          exerciseName: displayExName,
+          loadMode,
+          trackingMode,
+          hasValidMetadata,
+          metricSource,
+          metricEligibility: accumEligibility,
+          ...(hasConflict ? { hasConflictingAssignmentEligibility: true } : {})
         };
 
         latestLoggedSessionByExercise.set(normId, sessionHistoryItem);
@@ -1211,7 +1268,6 @@ export function buildFitnessIndex(
         sessionsByExercise[normId].push(sessionHistoryItem);
 
         if (accum.supportsE1RM && accum.maxEpley > 0) {
-          snapshotEligibleE1RMIds.add(normId);
           if (!e1rmHistoryByExercise.has(normId)) {
             e1rmHistoryByExercise.set(normId, []);
           }
@@ -1332,8 +1388,7 @@ export function buildFitnessIndex(
       maxWeight,
       weightPR,
       e1RMPR,
-      progression,
-      hasSnapshotEligibleE1RM: snapshotEligibleE1RMIds.has(exId)
+      progression
     });
   });
 
@@ -1395,8 +1450,6 @@ export function buildFitnessIndex(
     e1RMPRsMap,
     e1RMPRs,
     repBandPRsMap,
-    snapshotEligibleE1RMIds,
-    snapshotEligibleRepBandIds,
     e1rmHistoryByExercise,
     nonExternalProgressionByExercise,
     lifetimeStats,
@@ -1771,9 +1824,12 @@ export function selectDefault1RMExerciseId(
     const validPoints = points.filter(p => isValidCalendarDate(p.date) && p.date <= validToday && p.epley1RM > 0);
     if (validPoints.length === 0) return;
     const meta = index.exerciseMetaById.get(exId);
+    const entry = index.exerciseIndex.get(exId);
+    const hasEligibleSession = entry?.sessions.some(
+      s => s.metricEligibility?.supportsE1RM && s.maxE1RM > 0
+    );
     const eligibility = resolveExerciseMetricEligibility({ meta });
-    const isEligible = eligibility.supportsE1RM || Boolean(index.snapshotEligibleE1RMIds?.has(exId));
-    if (!meta || !isEligible) return;
+    if (!meta || !(hasEligibleSession || eligibility.supportsE1RM)) return;
 
     const latestDate = validPoints[validPoints.length - 1].date;
     validExercisesMap.set(exId, {
@@ -2657,9 +2713,12 @@ export function selectRepBandPRs(index: FitnessIndex): ExerciseRepBandPRSummary[
 
   index.repBandPRsMap.forEach((bands, exId) => {
     const meta = index.exerciseMetaById.get(exId);
+    const entry = index.exerciseIndex.get(exId);
+    const hasEligibleSession = entry?.sessions.some(
+      s => s.metricEligibility?.supportsRepBandPR
+    );
     const eligibility = resolveExerciseMetricEligibility({ meta });
-    const isEligible = eligibility.supportsRepBandPR || Boolean(index.snapshotEligibleRepBandIds?.has(exId));
-    if (!meta || !isEligible) return;
+    if (!meta || !(hasEligibleSession || eligibility.supportsRepBandPR)) return;
     const records = Object.values(bands).filter((r): r is RepBandPRRecord => Boolean(r));
     if (records.length === 0) return;
     let latestDate = '';

@@ -661,18 +661,17 @@ function calculateExerciseStrengthTrend(
   currentRange: DateRange,
   comparisonRange: DateRange
 ): ExerciseStrengthTrendBreakdown | null {
-  // Strength e1RM comparisons apply strictly to known external-load weight_reps exercises (or valid archived snapshots)
-  const eligibility = resolveExerciseMetricEligibility({ meta: exerciseEntry.resolvedExercise });
-  if (!exerciseEntry.hasSnapshotEligibleE1RM && !eligibility.supportsE1RM) {
-    return null;
-  }
+  // Strength e1RM comparisons apply strictly to sessions with valid external-load weight_reps eligibility
+  const fallbackEligibility = resolveExerciseMetricEligibility({ meta: exerciseEntry.resolvedExercise });
+  const isSessionEligible = (s: ExerciseIndexEntry['sessions'][number]) =>
+    s.metricEligibility ? s.metricEligibility.supportsE1RM : fallbackEligibility.supportsE1RM;
 
   // entry.sessions only contains completed sessions with completed sets
   const currentSessions = exerciseEntry.sessions.filter(
-    s => isValidCalendarDate(s.date) && s.date >= currentRange.start && s.date <= currentRange.end && s.maxE1RM > 0
+    s => isSessionEligible(s) && isValidCalendarDate(s.date) && s.date >= currentRange.start && s.date <= currentRange.end && s.maxE1RM > 0
   );
   const previousSessions = exerciseEntry.sessions.filter(
-    s => isValidCalendarDate(s.date) && s.date >= comparisonRange.start && s.date <= comparisonRange.end && s.maxE1RM > 0
+    s => isSessionEligible(s) && isValidCalendarDate(s.date) && s.date >= comparisonRange.start && s.date <= comparisonRange.end && s.maxE1RM > 0
   );
 
   if (currentSessions.length === 0 || previousSessions.length === 0) {
@@ -915,13 +914,13 @@ export function calculatePerformanceScore({
   const maxPrecedingAgeDaysStr = format(subDays(resolveLocalCalendarDate(evalWindow.currentRange.end), 90), 'yyyy-MM-dd');
 
   index.exerciseIndex.forEach(entry => {
-    const eligibility = resolveExerciseMetricEligibility({ meta: entry.resolvedExercise });
-    if (!entry.hasSnapshotEligibleE1RM && !eligibility.supportsE1RM) {
-      return;
-    }
-    if (entry.sessions.length >= 2) {
-      const s0 = entry.sessions[0];
-      const s1 = entry.sessions[1];
+    const fallbackEligibility = resolveExerciseMetricEligibility({ meta: entry.resolvedExercise });
+    const eligibleSessions = entry.sessions.filter(s =>
+      s.metricEligibility ? s.metricEligibility.supportsE1RM : fallbackEligibility.supportsE1RM
+    );
+    if (eligibleSessions.length >= 2) {
+      const s0 = eligibleSessions[0];
+      const s1 = eligibleSessions[1];
       if (!isValidCalendarDate(s0.date) || !isValidCalendarDate(s1.date)) return;
       if (s0.date < windowStartStr || s0.date > windowEndStr) return;
       if (s1.date < maxPrecedingAgeDaysStr) return;
@@ -1260,16 +1259,15 @@ export function selectExerciseProgressionComparisons(
   const results: ExerciseProgressionComparisonItem[] = [];
 
   index.exerciseIndex.forEach(entry => {
-    const eligibility = resolveExerciseMetricEligibility({ meta: entry.resolvedExercise });
-    if (!entry.hasSnapshotEligibleE1RM && !eligibility.supportsE1RM) {
-      return;
-    }
+    const fallbackEligibility = resolveExerciseMetricEligibility({ meta: entry.resolvedExercise });
+    const isSessionEligible = (s: ExerciseIndexEntry['sessions'][number]) =>
+      s.metricEligibility ? s.metricEligibility.supportsE1RM : fallbackEligibility.supportsE1RM;
 
     const currentSessions = entry.sessions.filter(
-      s => isValidCalendarDate(s.date) && s.date >= currentRange.start && s.date <= currentRange.end && s.maxE1RM > 0
+      s => isSessionEligible(s) && isValidCalendarDate(s.date) && s.date >= currentRange.start && s.date <= currentRange.end && s.maxE1RM > 0
     );
     const previousSessions = entry.sessions.filter(
-      s => isValidCalendarDate(s.date) && s.date >= comparisonRange.start && s.date <= comparisonRange.end && s.maxE1RM > 0
+      s => isSessionEligible(s) && isValidCalendarDate(s.date) && s.date >= comparisonRange.start && s.date <= comparisonRange.end && s.maxE1RM > 0
     );
 
     if (currentSessions.length === 0 || previousSessions.length === 0) {
