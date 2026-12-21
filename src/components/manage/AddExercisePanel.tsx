@@ -127,6 +127,7 @@ export const AddExercisePanel: React.FC<AddExercisePanelProps> = ({
       <Button
         variant="ghost"
         size="sm"
+        disabled={isCreatingExercise}
         onClick={onClose}
         className={cn(CONTROL_HEIGHT.touchTarget, 'sm:min-h-[32px] sm:min-w-0')}
       >
@@ -214,6 +215,7 @@ export const AddExercisePanel: React.FC<AddExercisePanelProps> = ({
               ariaLabel="New exercise primary muscle"
               value={newExMuscle}
               options={MUSCLE_OPTIONS}
+              disabled={isCreatingExercise}
               onChange={onNewExMuscleChange}
             />
           </div>
@@ -223,6 +225,7 @@ export const AddExercisePanel: React.FC<AddExercisePanelProps> = ({
               ariaLabel="New exercise equipment"
               value={newExEquipment}
               options={EQUIPMENT_OPTIONS}
+              disabled={isCreatingExercise}
               onChange={onNewExEquipmentChange}
             />
           </div>
@@ -232,6 +235,7 @@ export const AddExercisePanel: React.FC<AddExercisePanelProps> = ({
               ariaLabel="New exercise load mode"
               value={newExLoadMode}
               options={LOAD_MODE_OPTIONS}
+              disabled={isCreatingExercise}
               onChange={onNewExLoadModeChange}
             />
           </div>
@@ -241,6 +245,7 @@ export const AddExercisePanel: React.FC<AddExercisePanelProps> = ({
               ariaLabel="New exercise tracking mode"
               value={newExTrackingMode}
               options={TRACKING_OPTIONS}
+              disabled={isCreatingExercise}
               onChange={onNewExTrackingModeChange}
             />
           </div>

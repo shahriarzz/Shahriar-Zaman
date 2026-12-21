@@ -40,3 +40,26 @@ export function buildSupersetGroupLabels(
 
   return groupLabels;
 }
+
+/**
+ * Removes supersetGroupId from any assignment whose group contains fewer than 2 members.
+ * Preserves element order and leaves valid multi-member groups untouched.
+ */
+export function stripOrphanSupersetGroupIds<
+  T extends Pick<RoutineExercise, 'supersetGroupId'>
+>(assignments: readonly T[]): T[] {
+  const counts = new Map<string, number>();
+  for (const a of assignments) {
+    if (a.supersetGroupId) {
+      counts.set(a.supersetGroupId, (counts.get(a.supersetGroupId) ?? 0) + 1);
+    }
+  }
+  return assignments.map((a) => {
+    if (!a.supersetGroupId || (counts.get(a.supersetGroupId) ?? 0) >= 2) {
+      return a;
+    }
+    const { supersetGroupId: _drop, ...rest } = a;
+    return rest as T;
+  });
+}
+

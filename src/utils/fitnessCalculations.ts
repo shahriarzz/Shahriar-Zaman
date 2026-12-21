@@ -33,6 +33,7 @@ import {
   parseDurationToSeconds,
   sanitizeUserPreferences,
 } from './unitConversion';
+import { stripOrphanSupersetGroupIds } from './supersetLabels';
 
 export const CYCLE_LENGTH = 8;
 
@@ -834,19 +835,10 @@ export function sanitizeRoutine(raw: any, fallbackId: string = ''): Routine {
   });
 
   // Clean up supersetGroupIds that only have 1 member or keep valid groupings
-  const validGroupCounts = new Map<string, number>();
-  exerciseAssignments.forEach((a) => {
-    if (a.supersetGroupId) {
-      validGroupCounts.set(a.supersetGroupId, (validGroupCounts.get(a.supersetGroupId) ?? 0) + 1);
-    }
-  });
-  const normalizedAssignments = exerciseAssignments.map((a, idx) => {
-    if (a.supersetGroupId && (validGroupCounts.get(a.supersetGroupId) ?? 0) < 2) {
-      const { supersetGroupId: _removed, ...rest } = a;
-      return { ...rest, order: idx };
-    }
-    return { ...a, order: idx };
-  });
+  const normalizedAssignments = stripOrphanSupersetGroupIds(exerciseAssignments).map((a, idx) => ({
+    ...a,
+    order: idx,
+  }));
 
   let cardio: CardioFinisher | null = null;
   if (raw?.cardio && typeof raw.cardio === 'object') {

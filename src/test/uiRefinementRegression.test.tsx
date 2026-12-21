@@ -3,7 +3,7 @@
 import React, { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import fs from 'fs';
 import path from 'path';
 import { Dumbbell } from 'lucide-react';
@@ -192,6 +192,11 @@ describe('Targeted UI Refinement Regression Suite', () => {
     });
     container.remove();
     vi.restoreAllMocks();
+  });
+
+  afterAll(async () => {
+    // Allow Recharts/Redux Toolkit's 100ms createRafWithFallbackTimer to settle while jsdom cancelAnimationFrame is still defined.
+    await new Promise((resolve) => setTimeout(resolve, 120));
   });
 
   describe('1. Shared Primitive Defaults, Spacing, Typography & Semantic States', () => {

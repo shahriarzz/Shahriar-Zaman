@@ -80,7 +80,7 @@ export function resolveActiveRoutineView(params: {
         id: key,
         exerciseDefinitionId: snap?.plannedExerciseDefinitionId || snap?.exerciseDefinitionId || key,
         order: idx,
-        prescribedSets: Math.max(1, setsList.length || 3),
+        prescribedSets: Math.max(1, setsList.length || DEFAULT_ASSIGNMENT_SETS),
         prescribedReps: '10–12',
       };
     });

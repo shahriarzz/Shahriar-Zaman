@@ -3,6 +3,7 @@ import React, { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { WorkoutEditor } from '../components/manage/WorkoutEditor';
+import { ExerciseEditor } from '../components/manage/ExerciseEditor';
 import {
   clampAssignmentSetCount,
   getSupersetLabels,
@@ -10,6 +11,7 @@ import {
   validateNewAssignmentSetCount,
   validateRoutineDraft,
 } from '../components/manage/workoutEditorHelpers';
+import { stripOrphanSupersetGroupIds } from '../utils/supersetLabels';
 import { ConfirmProvider } from '../context/ConfirmContext';
 import { FitnessContext } from '../context/FitnessContext';
 import { createExerciseDefinitionMap } from '../utils/exerciseResolver';
@@ -707,3 +709,110 @@ describe('WorkoutEditor submission safety & save error handling', () => {
     expect(showToastMock).not.toHaveBeenCalled();
   });
 });
+
+describe('stripOrphanSupersetGroupIds & ExerciseEditor canonical set bounds', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    showToastMock.mockClear();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it('strips only single-member supersetGroupIds without altering multi-member groups or element order', () => {
+    const cleaned = stripOrphanSupersetGroupIds([
+      { id: '1', supersetGroupId: 'solo' },
+      { id: '2', supersetGroupId: 'pair' },
+      { id: '3', supersetGroupId: 'pair' },
+      { id: '4' },
+    ]);
+    expect(cleaned.map((x) => x.id)).toEqual(['1', '2', '3', '4']);
+    expect('supersetGroupId' in cleaned[0]).toBe(false);
+    expect(cleaned[1].supersetGroupId).toBe('pair');
+    expect(cleaned[2].supersetGroupId).toBe('pair');
+    expect('supersetGroupId' in cleaned[3]).toBe(false);
+  });
+
+  it('clamps ExerciseEditor sets to 1–30, resizes custom setPrescriptions on save, and displays save failure errors', async () => {
+    const def = INITIAL_EXERCISE_DEFINITIONS[0];
+    const assignment = makeTestRoutineExercise({
+      id: 'assign-ex-editor',
+      exerciseDefinitionId: def.id,
+      prescribedSets: 35,
+      prescribedReps: '8',
+      restSeconds: 90,
+      setPrescriptions: Array.from({ length: 35 }, (_, i) => ({
+        id: `sp-${i}`,
+        order: i * 2,
+        type: 'working' as const,
+        targetReps: '8',
+      })),
+    });
+    const routine = makeTestRoutine({
+      id: 'r-ex-editor',
+      name: 'Strength A',
+      exerciseAssignments: [assignment],
+    });
+    const onSaveAssignment = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Disk quota full'))
+      .mockResolvedValueOnce(undefined);
+
+    act(() => {
+      root.render(
+        <ConfirmProvider>
+          <ExerciseEditor
+            definition={def}
+            assignment={assignment}
+            routine={routine}
+            allDefinitions={INITIAL_EXERCISE_DEFINITIONS}
+            routines={[routine]}
+            onSaveAssignment={onSaveAssignment}
+            onCancel={vi.fn()}
+          />
+        </ConfirmProvider>
+      );
+    });
+
+    const incBtn = container.querySelector('button[aria-label="Increase sets"]') as HTMLButtonElement;
+    const decBtn = container.querySelector('button[aria-label="Decrease sets"]') as HTMLButtonElement;
+    expect(incBtn.disabled).toBe(true);
+    expect(decBtn.disabled).toBe(false);
+
+    // Decrease 30 -> 29 and attempt save (first save fails)
+    act(() => {
+      decBtn.click();
+    });
+    expect(incBtn.disabled).toBe(false);
+
+    await act(async () => {
+      findButton(container, 'Save Changes')?.click();
+    });
+    expect(onSaveAssignment).toHaveBeenCalledTimes(1);
+    const firstPayload = onSaveAssignment.mock.calls[0][0];
+    expect(firstPayload.prescribedSets).toBe(29);
+    expect(firstPayload.setPrescriptions).toHaveLength(29);
+    expect(firstPayload.setPrescriptions.map((p: { order: number }) => p.order)).toEqual(
+      Array.from({ length: 29 }, (_, i) => i)
+    );
+    expect(container.textContent).toContain('Disk quota full');
+    expect(showToastMock).not.toHaveBeenCalled();
+
+    // Retry save -> succeeds and shows success toast
+    await act(async () => {
+      findButton(container, 'Save Changes')?.click();
+    });
+    expect(onSaveAssignment).toHaveBeenCalledTimes(2);
+    expect(showToastMock).toHaveBeenCalledWith(expect.objectContaining({ tone: 'success' }));
+  });
+});
+

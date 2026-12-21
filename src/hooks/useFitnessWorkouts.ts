@@ -13,7 +13,12 @@ import {
   WorkoutType,
 } from '../types/fitness';
 import { dk, generateId } from '../utils/fitnessHelpers';
-import { sanitizeRoutine, sanitizeTrainingProgram } from '../utils/fitnessCalculations';
+import {
+  DEFAULT_ASSIGNMENT_SETS,
+  sanitizeRoutine,
+  sanitizeTrainingProgram,
+} from '../utils/fitnessCalculations';
+import { stripOrphanSupersetGroupIds } from '../utils/supersetLabels';
 import { validateProgramSchedule } from '../utils/programSchedule';
 import { DEFAULT_REST_SECONDS, sanitizeUserPreferences } from '../utils/unitConversion';
 import { createInitialProgram, DEFAULT_PROGRAM_ID, INITIAL_ROUTINES } from '../types/initialData';
@@ -74,19 +79,25 @@ export interface RoutineArchivalResolution {
 }
 
 function cleanSupersetSingles(assignments: RoutineExercise[]): RoutineExercise[] {
-  const counts = new Map<string, number>();
-  assignments.forEach((a) => {
-    if (a.supersetGroupId) {
-      counts.set(a.supersetGroupId, (counts.get(a.supersetGroupId) ?? 0) + 1);
-    }
-  });
+  return stripOrphanSupersetGroupIds(assignments).map((a, idx) => ({
+    ...a,
+    order: idx,
+  }));
+}
+
+function cloneRoutineAssignments(assignments: readonly RoutineExercise[]): RoutineExercise[] {
+  const groupIdMap = new Map<string, string>();
   return assignments.map((a, idx) => {
-    const keepGroup = a.supersetGroupId && (counts.get(a.supersetGroupId) ?? 0) >= 2;
-    const { supersetGroupId: _drop, ...rest } = a;
+    let nextGroupId: string | undefined;
+    if (a.supersetGroupId) {
+      nextGroupId = groupIdMap.get(a.supersetGroupId) ?? `sg-${generateId()}`;
+      groupIdMap.set(a.supersetGroupId, nextGroupId);
+    }
     return {
-      ...rest,
+      ...a,
+      id: `rex-${generateId()}`,
       order: idx,
-      ...(keepGroup ? { supersetGroupId: a.supersetGroupId } : {}),
+      ...(nextGroupId ? { supersetGroupId: nextGroupId } : {}),
     };
   });
 }
@@ -281,20 +292,7 @@ export function useFitnessWorkouts({
           .map((srcRoutine) => {
             const nextRoutineId = `routine-${generateId()}`;
             clonedRoutineMap.set(srcRoutine.id, nextRoutineId);
-            const groupIdMap = new Map<string, string>();
-            const nextAssignments: RoutineExercise[] = srcRoutine.exerciseAssignments.map((a, idx) => {
-              let nextGroupId: string | undefined;
-              if (a.supersetGroupId) {
-                nextGroupId = groupIdMap.get(a.supersetGroupId) ?? `sg-${generateId()}`;
-                groupIdMap.set(a.supersetGroupId, nextGroupId);
-              }
-              return {
-                ...a,
-                id: `rex-${generateId()}`,
-                order: idx,
-                ...(nextGroupId ? { supersetGroupId: nextGroupId } : {}),
-              };
-            });
+            const nextAssignments = cloneRoutineAssignments(srcRoutine.exerciseAssignments);
             return {
               ...srcRoutine,
               id: nextRoutineId,
@@ -728,20 +726,7 @@ export function useFitnessWorkouts({
       if (!source) return null;
 
       const now = Date.now();
-      const groupIdMap = new Map<string, string>();
-      const clonedAssignments: RoutineExercise[] = (source.exerciseAssignments || []).map((a, idx) => {
-        let nextGroupId: string | undefined;
-        if (a.supersetGroupId) {
-          nextGroupId = groupIdMap.get(a.supersetGroupId) ?? `sg-${generateId()}`;
-          groupIdMap.set(a.supersetGroupId, nextGroupId);
-        }
-        return {
-          ...a,
-          id: `rex-${generateId()}`,
-          order: idx,
-          ...(nextGroupId ? { supersetGroupId: nextGroupId } : {}),
-        };
-      });
+      const clonedAssignments = cloneRoutineAssignments(source.exerciseAssignments || []);
 
       const cloned: Routine = {
         ...source,
@@ -955,7 +940,7 @@ export function useFitnessWorkouts({
         id: `rex-${generateId()}`,
         exerciseDefinitionId: exerciseDefId,
         order: currentAssignments.length,
-        prescribedSets: programming?.prescribedSets ?? 3,
+        prescribedSets: programming?.prescribedSets ?? DEFAULT_ASSIGNMENT_SETS,
         prescribedReps: programming?.prescribedReps ?? '10–12',
         restSeconds: programming?.restSeconds ?? appStateRef.current.preferences?.defaultRestSeconds ?? DEFAULT_REST_SECONDS,
         note: programming?.note ?? '',

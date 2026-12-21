@@ -37,6 +37,14 @@ import {
 } from '../../utils/unitConversion';
 import { ExerciseAlternativePicker } from './ExerciseAlternativePicker';
 import {
+  DEFAULT_ASSIGNMENT_SETS,
+  MAX_ASSIGNMENT_SETS,
+  MIN_ASSIGNMENT_SETS,
+  clampAssignmentSetCount,
+  resizeSetPrescriptions,
+} from './workoutEditorHelpers';
+import { generateId } from '../../utils/generateId';
+import {
   Card,
   Button,
   Input,
@@ -125,12 +133,15 @@ export const ExerciseEditor: React.FC<ExerciseEditorProps> = ({
   const [globalTags, setGlobalTags] = useState<string[]>(definition.tags || []);
 
   // 2. RoutineExercise Assignment Draft State (isolated from global definition)
-  const [prescribedSets, setPrescribedSets] = useState<number>(assignment?.prescribedSets ?? 3);
+  const [prescribedSets, setPrescribedSets] = useState<number>(() =>
+    clampAssignmentSetCount(assignment?.prescribedSets ?? DEFAULT_ASSIGNMENT_SETS, DEFAULT_ASSIGNMENT_SETS)
+  );
   const [prescribedReps, setPrescribedReps] = useState<string>(assignment?.prescribedReps || '10–12');
   const [restInput, setRestInput] = useState<string>(
     formatDurationSeconds(assignment?.restSeconds ?? DEFAULT_REST_SECONDS)
   );
   const [restError, setRestError] = useState<string | undefined>(undefined);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [note, setNote] = useState<string>(assignment?.note || '');
   const [assignmentTags, setAssignmentTags] = useState<string[]>(assignment?.tags || []);
   const [alternativeIds, setAlternativeIds] = useState<string[]>(
@@ -248,15 +259,19 @@ export const ExerciseEditor: React.FC<ExerciseEditorProps> = ({
         return;
       }
       setRestError(undefined);
+      setSaveError(null);
       setIsSaving(true);
       try {
+        const boundedSets = clampAssignmentSetCount(prescribedSets, DEFAULT_ASSIGNMENT_SETS);
+        const nextPrescriptions = resizeSetPrescriptions(assignment, boundedSets, generateId);
         const nextAssignment: RoutineExercise = {
           ...assignment,
-          prescribedSets: Math.max(1, prescribedSets || 3),
+          prescribedSets: boundedSets,
           prescribedReps: prescribedReps.trim() || '10–12',
           restSeconds: parsedRest,
           note: note.trim(),
           tags: assignmentTags,
+          ...(nextPrescriptions ? { setPrescriptions: nextPrescriptions } : {}),
           ...(alternativeIds.length > 0
             ? { alternativeExerciseDefinitionIds: alternativeIds }
             : { alternativeExerciseDefinitionIds: undefined }),
@@ -267,6 +282,13 @@ export const ExerciseEditor: React.FC<ExerciseEditorProps> = ({
           message: `Saved ${definition.name} prescription for ${routine.name}`,
           tone: 'success',
         });
+      } catch (error: unknown) {
+        haptics.warning();
+        setSaveError(
+          error instanceof Error && error.message.trim()
+            ? error.message.trim()
+            : 'Failed to save assignment prescription. Your changes have been preserved.'
+        );
       } finally {
         setIsSaving(false);
       }
@@ -280,6 +302,7 @@ export const ExerciseEditor: React.FC<ExerciseEditorProps> = ({
       return;
     }
 
+    setSaveError(null);
     setIsSaving(true);
     try {
       const aliases = aliasesInput
@@ -313,6 +336,13 @@ export const ExerciseEditor: React.FC<ExerciseEditorProps> = ({
       await onSaveDefinition?.(nextDef);
       haptics.success();
       showToast({ message: `Saved ${nextDef.name} definition`, tone: 'success' });
+    } catch (error: unknown) {
+      haptics.warning();
+      setSaveError(
+        error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : 'Failed to save exercise definition. Your changes have been preserved.'
+      );
     } finally {
       setIsSaving(false);
     }
@@ -377,6 +407,10 @@ export const ExerciseEditor: React.FC<ExerciseEditorProps> = ({
           accent="orange"
         />
       </div>
+
+      {saveError && (
+        <Banner variant="destructive" size="compact" title={saveError} />
+      )}
 
       {/* SECTION 1: GLOBAL DEFINITION */}
       {activeTab === 'definition' && (
@@ -615,7 +649,8 @@ export const ExerciseEditor: React.FC<ExerciseEditorProps> = ({
                   size="icon"
                   icon={<Minus size={14} />}
                   aria-label="Decrease sets"
-                  onClick={() => setPrescribedSets((s) => Math.max(1, s - 1))}
+                  disabled={prescribedSets <= MIN_ASSIGNMENT_SETS}
+                  onClick={() => setPrescribedSets((s) => Math.max(MIN_ASSIGNMENT_SETS, s - 1))}
                 />
                 <div
                   className={cn(
@@ -632,7 +667,8 @@ export const ExerciseEditor: React.FC<ExerciseEditorProps> = ({
                   size="icon"
                   icon={<Plus size={14} />}
                   aria-label="Increase sets"
-                  onClick={() => setPrescribedSets((s) => s + 1)}
+                  disabled={prescribedSets >= MAX_ASSIGNMENT_SETS}
+                  onClick={() => setPrescribedSets((s) => Math.min(MAX_ASSIGNMENT_SETS, s + 1))}
                 />
               </div>
             </div>

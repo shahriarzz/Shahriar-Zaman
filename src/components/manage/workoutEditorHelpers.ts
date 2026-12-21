@@ -10,7 +10,10 @@ import {
   MIN_ASSIGNMENT_SETS,
   VALID_SET_TYPES,
 } from '../../utils/fitnessCalculations';
-import { buildSupersetGroupLabels } from '../../utils/supersetLabels';
+import {
+  buildSupersetGroupLabels,
+  stripOrphanSupersetGroupIds,
+} from '../../utils/supersetLabels';
 import {
   formatDurationSeconds,
   parseDurationToSeconds,
@@ -58,14 +61,7 @@ export function validateNewAssignmentSetCount(
  * truncates excess custom prescriptions with sequential ordering, and removes orphaned single-member superset group IDs.
  */
 export function normalizeAssignments(assignments: RoutineExercise[]): RoutineExercise[] {
-  const counts = new Map<string, number>();
-  assignments.forEach((a) => {
-    if (a.supersetGroupId) {
-      counts.set(a.supersetGroupId, (counts.get(a.supersetGroupId) ?? 0) + 1);
-    }
-  });
-  return assignments.map((a, idx) => {
-    const keepGroup = Boolean(a.supersetGroupId && (counts.get(a.supersetGroupId) ?? 0) >= 2);
+  return stripOrphanSupersetGroupIds(assignments).map((a, idx) => {
     const prescribedSets = clampAssignmentSetCount(a.prescribedSets, DEFAULT_ASSIGNMENT_SETS);
     const normalizedPrescriptions =
       Array.isArray(a.setPrescriptions) && a.setPrescriptions.length > 0
@@ -73,13 +69,12 @@ export function normalizeAssignments(assignments: RoutineExercise[]): RoutineExe
             .slice(0, prescribedSets)
             .map((sp, spIdx) => ({ ...sp, order: spIdx }))
         : undefined;
-    const { supersetGroupId: _dropGroup, setPrescriptions: _dropPrescriptions, ...rest } = a;
+    const { setPrescriptions: _dropPrescriptions, ...rest } = a;
     return {
       ...rest,
       order: idx,
       prescribedSets,
       ...(normalizedPrescriptions ? { setPrescriptions: normalizedPrescriptions } : {}),
-      ...(keepGroup ? { supersetGroupId: a.supersetGroupId } : {}),
     };
   });
 }

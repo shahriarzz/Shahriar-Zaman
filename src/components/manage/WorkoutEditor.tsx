@@ -365,7 +365,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
       id,
       exerciseDefinitionId: def.id,
       order: draftRoutine.exerciseAssignments.length,
-      prescribedSets: 3,
+      prescribedSets: DEFAULT_ASSIGNMENT_SETS,
       prescribedReps: '10–12',
       restSeconds: defaultRestSec,
       note: '',
