@@ -886,12 +886,40 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
         // 4. File Upload 2-step preview & confirm import
         const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
         const mockFile = new File(['{"version":2,"logs":{}}'], 'gainlog.json', { type: 'application/json' });
-        await act(async () => {
-          Object.defineProperty(fileInput, 'files', { value: [mockFile], configurable: true });
-          fileInput.dispatchEvent(new Event('change', { bubbles: true }));
-          await new Promise((r) => setTimeout(r, 20));
+        const origReadAsText = FileReader.prototype.readAsText;
+        let resolveRead!: () => void;
+        const readDone = new Promise<void>((resolve) => {
+          resolveRead = resolve;
         });
-        expect(container.querySelector('[data-testid="import-preview-card"]')).toBeTruthy();
+        const readSpy = vi.spyOn(FileReader.prototype, 'readAsText').mockImplementation(function (this: FileReader, blob: Blob) {
+          this.addEventListener('loadend', () => resolveRead(), { once: true });
+          return origReadAsText.call(this, blob);
+        });
+        try {
+          await act(async () => {
+            Object.defineProperty(fileInput, 'files', { value: [mockFile], configurable: true });
+            fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+            await readDone;
+          });
+        } finally {
+          readSpy.mockRestore();
+        }
+        await vi.waitFor(
+          () => {
+            const alertText = container.querySelector('[role="alert"]')?.textContent?.trim();
+            const bannerText = alertText || container.textContent?.match(/(Invalid|Error|Failed|empty)[^.]*\.?/i)?.[0] || 'none';
+            expect(
+              validateBackupImport,
+              `Expected validateBackupImport to be called. Validation/error state: ${bannerText}`
+            ).toHaveBeenCalledWith('{"version":2,"logs":{}}', { importUnitSystem: 'metric' });
+            const previewCard = container.querySelector('[data-testid="import-preview-card"]');
+            expect(
+              previewCard,
+              `Expected import-preview-card to appear. Validation/error state: ${bannerText}`
+            ).toBeTruthy();
+          },
+          { timeout: 3000, interval: 20 }
+        );
         const confirmFileImportBtn = Array.from(container.querySelectorAll('button')).find((b) =>
           b.textContent?.trim() === 'Confirm Import'
         ) as HTMLButtonElement;
@@ -955,6 +983,86 @@ describe('Manage Subsystem Regression & Defect Verification Suite', () => {
         URL.createObjectURL = originalCreateObjUrl;
         URL.revokeObjectURL = originalRevokeObjUrl;
         anchorClickSpy.mockRestore();
+      }
+    });
+
+    it('surfaces explicit errors for empty backup files and FileReader read failures instead of failing silently', async () => {
+      const validateBackupImport = vi.fn();
+      const mockFitness = createMockFitnessContext({ validateBackupImport });
+
+      act(() => {
+        root.render(
+          <FitnessContext.Provider value={mockFitness}>
+            <ConfirmProvider>
+              <DataMaintenanceSection />
+            </ConfirmProvider>
+          </FitnessContext.Provider>
+        );
+      });
+
+      const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+      const emptyFile = new File([''], 'empty.json', { type: 'application/json' });
+      const origReadAsText = FileReader.prototype.readAsText;
+      let resolveEmptyRead!: () => void;
+      const emptyReadDone = new Promise<void>((resolve) => {
+        resolveEmptyRead = resolve;
+      });
+      const emptyReadSpy = vi.spyOn(FileReader.prototype, 'readAsText').mockImplementation(function (this: FileReader, blob: Blob) {
+        this.addEventListener('loadend', () => resolveEmptyRead(), { once: true });
+        return origReadAsText.call(this, blob);
+      });
+      try {
+        await act(async () => {
+          Object.defineProperty(fileInput, 'files', { value: [emptyFile], configurable: true });
+          fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+          await emptyReadDone;
+        });
+      } finally {
+        emptyReadSpy.mockRestore();
+      }
+      await vi.waitFor(
+        () => {
+          expect(container.textContent).toContain('Selected backup file is empty.');
+        },
+        { timeout: 3000, interval: 20 }
+      );
+      expect(validateBackupImport).not.toHaveBeenCalled();
+      expect(container.querySelector('[data-testid="import-preview-card"]')).toBeNull();
+
+      const originalFileReader = globalThis.FileReader;
+      let resolveFailRead!: () => void;
+      const failReadDone = new Promise<void>((resolve) => {
+        resolveFailRead = resolve;
+      });
+      class FailingFileReader {
+        onload: ((this: FileReader, ev: ProgressEvent<FileReader>) => unknown) | null = null;
+        onerror: ((this: FileReader, ev: ProgressEvent<FileReader>) => unknown) | null = null;
+        readAsText() {
+          queueMicrotask(() => {
+            this.onerror?.call(this as unknown as FileReader, new ProgressEvent('error') as ProgressEvent<FileReader>);
+            resolveFailRead();
+          });
+        }
+      }
+      globalThis.FileReader = FailingFileReader as unknown as typeof FileReader;
+
+      try {
+        const unreadableFile = new File(['{"version":2,"logs":{}}'], 'unreadable.json', { type: 'application/json' });
+        await act(async () => {
+          Object.defineProperty(fileInput, 'files', { value: [unreadableFile], configurable: true });
+          fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+          await failReadDone;
+        });
+        await vi.waitFor(
+          () => {
+            expect(container.textContent).toContain('Error reading backup file.');
+          },
+          { timeout: 3000, interval: 20 }
+        );
+        expect(validateBackupImport).not.toHaveBeenCalled();
+        expect(container.querySelector('[data-testid="import-preview-card"]')).toBeNull();
+      } finally {
+        globalThis.FileReader = originalFileReader;
       }
     });
   });

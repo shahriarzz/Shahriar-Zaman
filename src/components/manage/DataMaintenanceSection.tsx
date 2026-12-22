@@ -214,8 +214,17 @@ export const DataMaintenanceSection: React.FC = () => {
     const reader = new FileReader();
     reader.onload = (e) => {
       try {
-        const content = e.target?.result as string;
-        if (!content) return;
+        const raw = e.target?.result;
+        const content = typeof raw === 'string' ? raw : '';
+        if (!content.trim()) {
+          haptics.warning();
+          setPendingImport(null);
+          setBannerMessage({
+            type: 'destructive',
+            text: 'Selected backup file is empty.',
+          });
+          return;
+        }
         stageImportPreview(content, file.name);
       } catch {
         haptics.warning();

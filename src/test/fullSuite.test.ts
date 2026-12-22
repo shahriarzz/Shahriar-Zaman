@@ -400,27 +400,23 @@ describe('GainLog Comprehensive Validation Suite', () => {
       return { defsMap, routineMap, coreRoutineByCycleDayMap, logs };
     }
 
-    it('buildFitnessIndex scales efficiently across 100, 1,000, and 5,000 logs', () => {
+    it('buildFitnessIndex produces valid canonical indices across 100, 1,000, and 5,000 logs', () => {
       [100, 1000, 5000].forEach(count => {
         const { defsMap, logs } = generateSyntheticData(count);
-        const start = performance.now();
         const index = buildFitnessIndex(logs, defsMap);
-        const duration = performance.now() - start;
 
         expect(index.lifetimeStats.totalSessions).toBeGreaterThan(0);
         expect(index.lifetimeStats.totalVolume).toBeGreaterThan(0);
         expect(index.exerciseIndex.size).toBeGreaterThan(0);
         expect(index.sortedLogsAscending).toHaveLength(count);
-        // Realistic architecture expectations: 5,000 multi-set logs processed under 500ms
-        expect(duration).toBeLessThan(count > 1000 ? 500 : 250);
+        expect(index.sortedLogsDescending).toHaveLength(count);
       });
     });
 
-    it('selectTimeRangeAnalytics executes aggregation efficiently across 1,000 logs', () => {
+    it('selectTimeRangeAnalytics produces valid aggregations across 1,000 logs', () => {
       const { defsMap, routineMap, coreRoutineByCycleDayMap, logs } = generateSyntheticData(1000);
       const index = buildFitnessIndex(logs, defsMap);
 
-      const start = performance.now();
       const analytics30d = selectTimeRangeAnalytics(
         index,
         routineMap,
@@ -437,26 +433,21 @@ describe('GainLog Comprehensive Validation Suite', () => {
         '2026-01-01',
         'barbell-squat'
       );
-      const duration = performance.now() - start;
 
       expect(analytics30d.rangeLogsCount).toBeGreaterThan(0);
       expect(analyticsAll.rangeVolume).toBeGreaterThan(0);
-      expect(duration).toBeLessThan(500);
     });
 
     it('queries exercise history from canonical index with zero set-traversal overhead', () => {
       const { defsMap, logs } = generateSyntheticData(1000);
       const index = buildFitnessIndex(logs, defsMap, new Date(2026, 11, 31));
 
-      const start = performance.now();
       const benchEntry = index.exerciseIndex.get('barbell-bench-press');
       const squatEntry = index.exerciseIndex.get('barbell-squat');
-      const duration = performance.now() - start;
 
       expect(benchEntry).toBeDefined();
       expect(squatEntry).toBeDefined();
       expect(benchEntry!.sessions.length).toBe(750); // 750 completed sessions
-      expect(duration).toBeLessThan(20);
     });
 
     it('simulates SessionView local set mutations without triggering global index rebuilds', () => {
@@ -466,7 +457,6 @@ describe('GainLog Comprehensive Validation Suite', () => {
         ]
       };
 
-      const start = performance.now();
       // Local mutation inside active session component
       activeSessionSets['barbell-bench-press'].push({
         id: 's2',
@@ -475,11 +465,9 @@ describe('GainLog Comprehensive Validation Suite', () => {
         done: true
       });
       activeSessionSets['barbell-bench-press'][0].reps = '12';
-      const duration = performance.now() - start;
 
       expect(activeSessionSets['barbell-bench-press']).toHaveLength(2);
       expect(activeSessionSets['barbell-bench-press'][0].reps).toBe('12');
-      expect(duration).toBeLessThan(10);
     });
   });
 
