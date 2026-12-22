@@ -11,14 +11,14 @@ on:
 jobs:
   benchmark:
     name: Native Vitest Performance Benchmarks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: 'npm'
@@ -38,7 +38,7 @@ jobs:
             echo "Timestamp UTC: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "----------------------------------------"
           } > benchmark-results.txt
-          npm run bench:performance | tee -a benchmark-results.txt
+          npm run bench:performance -- --maxWorkers=1 | tee -a benchmark-results.txt
           if [ ! -s benchmark-results.txt ]; then
             echo "benchmark-results.txt is empty" >&2
             exit 1
@@ -46,7 +46,7 @@ jobs:
 
       - name: Upload Benchmark Results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: benchmark-results
           path: benchmark-results.txt

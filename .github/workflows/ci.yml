@@ -13,7 +13,7 @@ concurrency:
 jobs:
   validate:
     name: Build & Type Validation
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
@@ -39,7 +39,7 @@ jobs:
 
   unit-tests:
     name: Unit Test Suite
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: validate
 
     steps:
@@ -81,7 +81,7 @@ jobs:
 
   android-build:
     name: Android Debug APK Build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: validate
 
     steps:
@@ -155,7 +155,7 @@ jobs:
 
   android-release-validation:
     name: Android Signed Release Validation
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: validate
     if: github.event_name == 'push' && vars.ANDROID_RELEASE_ENABLED == 'true'
     env:
@@ -253,7 +253,7 @@ jobs:
 
   integration-tests:
     name: Firebase Emulator & Browser E2E Integration
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: validate
 
     steps:
@@ -331,7 +331,7 @@ jobs:
 
   runtime-smoke-tests:
     name: Real Server Runtime Browser Smoke Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: validate
 
     steps:
