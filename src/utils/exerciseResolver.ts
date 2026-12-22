@@ -166,6 +166,30 @@ export function isValidEquipmentCategory(val: unknown): val is EquipmentCategory
   return typeof val === 'string' && VALID_EQUIPMENT_SET.has(val.trim());
 }
 
+/**
+ * Resolves tracking mode strictly for historical session display/editing:
+ * 1. Historical ExerciseSnapshot.trackingMode when present (explicitly invalid or incomplete stays 'unknown').
+ * 2. Canonical exercise metadata only for legacy sessions whose snapshot lacks tracking metadata.
+ * 3. Otherwise 'unknown' — never infers from changed live definitions.
+ */
+export function resolveHistoricalTrackingMode(
+  snapshot?: Pick<ExerciseSnapshot, 'trackingMode' | 'metadataIncomplete'> | null,
+  meta?: Pick<ResolvedExerciseMeta, 'trackingMode' | 'isUnknown' | 'metadataIncomplete'> | null
+): ExerciseTrackingMode | 'unknown' {
+  if (snapshot) {
+    if (snapshot.metadataIncomplete === true) {
+      return 'unknown';
+    }
+    if (snapshot.trackingMode !== undefined) {
+      return isValidTrackingMode(snapshot.trackingMode) ? snapshot.trackingMode : 'unknown';
+    }
+  }
+  if (meta && meta.isUnknown !== true && meta.metadataIncomplete !== true && isValidTrackingMode(meta.trackingMode)) {
+    return meta.trackingMode;
+  }
+  return 'unknown';
+}
+
 export function formatEquipmentSummary(
   equipment: readonly EquipmentCategory[] | string | undefined | null,
   customEquipment?: string

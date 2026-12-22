@@ -2,7 +2,7 @@ import React from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { AlertCircle, Check, ChevronRight, TrendingUp, Trophy } from 'lucide-react';
 import { DistanceUnit, SessionLog, SetLog, UnitSystem, WorkoutType } from '../../types/fitness';
-import { ResolvedExerciseMeta } from '../../utils/exerciseResolver';
+import { ResolvedExerciseMeta, resolveHistoricalTrackingMode } from '../../utils/exerciseResolver';
 import { ExerciseIndexEntry } from '../../utils/fitnessDerivedSelectors';
 import { PREvent } from '../../utils/trainingIntelligence';
 import { parseStrictReps, parseStrictWeight } from '../../utils/fitnessCalculations';
@@ -92,7 +92,10 @@ export const HistorySessionDetail: React.FC<HistorySessionDetailProps> = ({
           const meta = exerciseMetaById.get(performedDefId);
           const normId = meta?.id || performedDefId;
           const exerciseName = snap?.name || meta?.name || 'Deleted or Custom Exercise';
-          const trackingMode = snap?.trackingMode ?? meta?.trackingMode;
+          const plannedMeta = snap?.plannedExerciseDefinitionId
+            ? exerciseMetaById.get(snap.plannedExerciseDefinitionId)
+            : undefined;
+          const trackingMode = resolveHistoricalTrackingMode(snap, meta);
 
           const exKey = `${session.date}_${exId}`;
           const sessionExKey = `${session.id}_${exId}`;
@@ -108,11 +111,19 @@ export const HistorySessionDetail: React.FC<HistorySessionDetailProps> = ({
 
           let currentMaxWeight = 0;
           let currentMaxReps = 0;
+          let currentMaxDuration = 0;
+          let currentMaxDistance = 0;
           for (const s of doneSets) {
             const w = parseStrictWeight(s.weight, 0.0001, 5000) ?? 0;
             const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
             if (w > currentMaxWeight) currentMaxWeight = w;
             if (r > currentMaxReps) currentMaxReps = r;
+            if (typeof s.durationSeconds === 'number' && s.durationSeconds > currentMaxDuration) {
+              currentMaxDuration = s.durationSeconds;
+            }
+            if (typeof s.distanceMeters === 'number' && s.distanceMeters > currentMaxDistance) {
+              currentMaxDistance = s.distanceMeters;
+            }
           }
 
           const exColor =
@@ -152,9 +163,9 @@ export const HistorySessionDetail: React.FC<HistorySessionDetailProps> = ({
                     <h4 className="font-bold text-zinc-200 text-sm tracking-wide break-words">
                       {exerciseName}
                     </h4>
-                    {snap?.isSubstitution && snap.substitutedFromName && (
+                    {snap?.isSubstitution && plannedMeta && !plannedMeta.isUnknown && (
                       <span className={cn(TYPOGRAPHY.micro, "text-zinc-400")}>
-                        Swapped from {snap.substitutedFromName}
+                        Swapped from {plannedMeta.name}
                       </span>
                     )}
                   </div>
@@ -175,7 +186,15 @@ export const HistorySessionDetail: React.FC<HistorySessionDetailProps> = ({
                 </div>
 
                 <div className="flex items-center gap-4 self-start sm:self-auto shrink-0">
-                  {currentMaxWeight > 0 ? (
+                  {trackingMode === 'duration' && currentMaxDuration > 0 ? (
+                    <div className={cn("px-2.5 py-1 border text-zinc-300 tabular-nums", SURFACE.recessed, BORDER.standard, RADIUS.button, TYPOGRAPHY.metadata)}>
+                      Best Set: <span className="text-white font-bold">{formatDurationSeconds(currentMaxDuration)}</span>
+                    </div>
+                  ) : trackingMode === 'distance' && currentMaxDistance > 0 ? (
+                    <div className={cn("px-2.5 py-1 border text-zinc-300 tabular-nums", SURFACE.recessed, BORDER.standard, RADIUS.button, TYPOGRAPHY.metadata)}>
+                      Best Set: <span className="text-white font-bold">{formatDistance(currentMaxDistance, distanceUnit)}</span>
+                    </div>
+                  ) : currentMaxWeight > 0 ? (
                     <div className={cn("px-2.5 py-1 border text-zinc-300 tabular-nums", SURFACE.recessed, BORDER.standard, RADIUS.button, TYPOGRAPHY.metadata)}>
                       Peak Today: <span className="text-white font-bold">{formatWeight(currentMaxWeight, unitSystem)}</span>
                     </div>

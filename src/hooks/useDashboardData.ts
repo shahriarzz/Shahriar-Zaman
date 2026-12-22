@@ -3,6 +3,7 @@ import { addDays, format } from 'date-fns';
 import { useFitness } from '../context/FitnessContext';
 import { useActiveSessionMeta } from '../context/ActiveSessionContext';
 import { useFitnessDerivedData } from './useFitnessDerivedData';
+import { useWeightSummary } from '../context/FitnessDerivedContext';
 import {
   dk,
   getRollingDateRange,
@@ -162,12 +163,12 @@ export function useDashboardData(): DashboardData {
 
   const { activeSession, clearActiveSession } = useActiveSessionMeta();
 
+  const derivedWeightSummary = useWeightSummary();
   const {
     currentDate,
     todayStr,
     index,
     lifetimeStats,
-    weightSummary: derivedWeightSummary,
     todayDayState,
     todayRoutine,
     nextScheduledSession,

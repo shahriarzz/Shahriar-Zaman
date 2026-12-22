@@ -320,4 +320,212 @@ describe('ARCHITECTURE Contract & Dependency Invariants', () => {
       expect(cycles).toEqual([]);
     });
   });
+
+  describe('4. UI & Feature-Level Boundary Invariants (src/components/**)', () => {
+    const FEATURE_DIRS = ['dashboard', 'calendar', 'history', 'session', 'analytics'] as const;
+    type FeatureName = typeof FEATURE_DIRS[number];
+    const SCREEN_TO_FEATURE = new Map<string, FeatureName>([
+      ['components/DashboardView.tsx', 'dashboard'],
+      ['components/CalendarView.tsx', 'calendar'],
+      ['components/HistoryView.tsx', 'history'],
+      ['components/SessionView.tsx', 'session'],
+      ['components/AnalyticsView.tsx', 'analytics'],
+    ]);
+    const SCREEN_FILES = new Set(SCREEN_TO_FEATURE.keys());
+
+    // Explicitly documented UI exceptions (format: "src/components/... -> targetRelToSrc")
+    const DOCUMENTED_UI_EXCEPTIONS = new Map<string, string>([
+      // Example rationale required for any entry added here.
+    ]);
+
+    function getFeatureOfRelSrc(relSrcPath: string): FeatureName | null {
+      for (const feat of FEATURE_DIRS) {
+        if (relSrcPath.startsWith(`components/${feat}/`)) {
+          return feat;
+        }
+      }
+      return null;
+    }
+
+    function findCycles(files: string[], edgeResolver: (file: string) => string[]): string[] {
+      const graph = new Map<string, string[]>();
+      for (const file of files) {
+        graph.set(file, [...new Set(edgeResolver(file))]);
+      }
+      const color = new Map<string, number>();
+      const stack: string[] = [];
+      const cycles: string[] = [];
+
+      const dfs = (node: string) => {
+        color.set(node, 1);
+        stack.push(node);
+        for (const next of graph.get(node) ?? []) {
+          const state = color.get(next) ?? 0;
+          if (state === 1) {
+            const start = stack.indexOf(next);
+            cycles.push(
+              stack
+                .slice(start)
+                .concat(next)
+                .map((p) => path.relative(rootDir, p).replace(/\\/g, '/'))
+                .join(' -> ')
+            );
+          } else if (state === 0) {
+            dfs(next);
+          }
+        }
+        stack.pop();
+        color.set(node, 2);
+      };
+
+      for (const file of files) {
+        if ((color.get(file) ?? 0) === 0) dfs(file);
+      }
+      return cycles;
+    }
+
+    function auditComponentViolations(
+      entries: Array<{ filePath: string; sourceText: string; checkExists?: boolean }>
+    ): {
+      crossFeature: string[];
+      leafToScreen: string[];
+      unresolvedRelative: string[];
+    } {
+      const crossFeature: string[] = [];
+      const leafToScreen: string[] = [];
+      const unresolvedRelative: string[] = [];
+
+      for (const { filePath, sourceText, checkExists = true } of entries) {
+        const relFile = path.relative(rootDir, filePath).replace(/\\/g, '/');
+        const relSrc = path.relative(srcRoot, filePath).replace(/\\/g, '/');
+        const fromFeature = getFeatureOfRelSrc(relSrc) ?? SCREEN_TO_FEATURE.get(relSrc) ?? null;
+        const isLeaf = getFeatureOfRelSrc(relSrc) !== null;
+        const deps = extractAstDependencies(filePath, sourceText);
+
+        for (const dep of deps) {
+          if (!dep.specifier.startsWith('.') || !dep.resolvedPath) continue;
+          const relTarget = path.relative(srcRoot, dep.resolvedPath).replace(/\\/g, '/');
+
+          if (checkExists && (!fs.existsSync(dep.resolvedPath) || !fs.statSync(dep.resolvedPath).isFile())) {
+            unresolvedRelative.push(`${relFile}:${dep.line} -> "${dep.specifier}"`);
+            continue;
+          }
+
+          const exceptionKey = `${relFile} -> ${relTarget}`;
+          if (DOCUMENTED_UI_EXCEPTIONS.has(exceptionKey)) {
+            continue;
+          }
+
+          const targetFeature = getFeatureOfRelSrc(relTarget);
+          if (fromFeature && targetFeature && fromFeature !== targetFeature) {
+            crossFeature.push(
+              `${relFile}:${dep.line} (${fromFeature} -> ${targetFeature}) -> "${dep.specifier}"`
+            );
+          }
+
+          if (isLeaf && (SCREEN_FILES.has(relTarget) || relTarget === 'App.tsx')) {
+            leafToScreen.push(
+              `${relFile}:${dep.line} (leaf -> screen ${relTarget}) -> "${dep.specifier}"`
+            );
+          }
+        }
+      }
+
+      return { crossFeature, leafToScreen, unresolvedRelative };
+    }
+
+    const componentFiles = collectSourceFiles(path.join(srcRoot, 'components'));
+
+    it('resolves all relative imports across src/components/** to existing files (.ts, .tsx, index.ts, index.tsx)', () => {
+      const entries = componentFiles.map((filePath) => ({
+        filePath,
+        sourceText: fs.readFileSync(filePath, 'utf8'),
+        checkExists: true,
+      }));
+      const { unresolvedRelative } = auditComponentViolations(entries);
+      expect(
+        unresolvedRelative,
+        `Unresolved relative imports in src/components/**\n${unresolvedRelative.join('\n')}`
+      ).toEqual([]);
+    });
+
+    it('enforces feature isolation (no cross-feature or leaf-to-screen imports across dashboard, calendar, history, session, analytics)', () => {
+      const entries = componentFiles.map((filePath) => ({
+        filePath,
+        sourceText: fs.readFileSync(filePath, 'utf8'),
+        checkExists: false,
+      }));
+      const { crossFeature, leafToScreen } = auditComponentViolations(entries);
+
+      expect(
+        crossFeature,
+        `Forbidden cross-feature imports detected:\n${crossFeature.join('\n')}`
+      ).toEqual([]);
+      expect(
+        leafToScreen,
+        `Forbidden leaf-to-screen imports detected:\n${leafToScreen.join('\n')}`
+      ).toEqual([]);
+    });
+
+    it('enforces zero runtime or type-only circular dependencies across src/components/**', () => {
+      const fileSet = new Set(componentFiles);
+      const cycles = findCycles(componentFiles, (file) => {
+        const deps = extractAstDependencies(file, fs.readFileSync(file, 'utf8'));
+        return deps
+          .map((d) => d.resolvedPath)
+          .filter((p): p is string => Boolean(p && fileSet.has(p)));
+      });
+
+      expect(
+        cycles,
+        `Circular dependencies detected in src/components/**:\n${cycles.join('\n')}`
+      ).toEqual([]);
+    });
+
+    it('detects synthetic cross-feature, leaf-to-screen, unresolved-relative, and circular dependencies', () => {
+      const synthHistoryLeaf = path.join(srcRoot, 'components/history/__syntheticLeaf__.tsx');
+      const synthSessionScreen = path.join(srcRoot, 'components/SessionView.tsx');
+      const synthMissing = path.join(srcRoot, 'components/dashboard/__syntheticMissing__.tsx');
+
+      const result = auditComponentViolations([
+        {
+          filePath: synthHistoryLeaf,
+          sourceText: [
+            "import { SessionExerciseCard } from '../session/SessionExerciseCard';",
+            "import { HistoryView } from '../HistoryView';",
+          ].join('\n'),
+          checkExists: false,
+        },
+        {
+          filePath: synthSessionScreen,
+          sourceText: "import type { HistoryTabState } from './history/HistorySessionsSection';",
+          checkExists: false,
+        },
+        {
+          filePath: synthMissing,
+          sourceText: "import { MissingWidget } from './DoesNotExist';",
+          checkExists: true,
+        },
+      ]);
+
+      expect(result.crossFeature).toHaveLength(2);
+      expect(result.crossFeature[0]).toContain('history -> session');
+      expect(result.crossFeature[1]).toContain('session -> history');
+      expect(result.leafToScreen).toHaveLength(1);
+      expect(result.leafToScreen[0]).toContain('leaf -> screen components/HistoryView.tsx');
+      expect(result.unresolvedRelative).toHaveLength(1);
+      expect(result.unresolvedRelative[0]).toContain('DoesNotExist');
+
+      // Synthetic cycle detection (including type-only edge)
+      const nodeA = path.join(srcRoot, 'components/history/__cycA__.ts');
+      const nodeB = path.join(srcRoot, 'components/history/__cycB__.ts');
+      const synthEdges = new Map<string, string[]>([
+        [nodeA, [nodeB]],
+        [nodeB, [nodeA]],
+      ]);
+      const synthCycles = findCycles([nodeA, nodeB], (f) => synthEdges.get(f) ?? []);
+      expect(synthCycles).toHaveLength(1);
+      expect(synthCycles[0]).toContain('__cycA__.ts -> src/components/history/__cycB__.ts -> src/components/history/__cycA__.ts');
+    });
+  });
 });

@@ -1,8 +1,8 @@
 # GAINLOG System Architecture & Architectural Contract
 
 > **Document Status**: Active Architectural Contract  
-> **Last Verified Date**: 2026-12-10  
-> **Test Verification Evidence**: Verified locally after edits via TypeScript checks, static design lint, Vitest, Vite production build, and Playwright Chromium suites  
+> **Last Verified Date**: 2026-12-22  
+> **Test Verification Evidence**: Verified locally after edits via TypeScript checks (`npm run lint`, `npm run typecheck:unused`), static design lint, Vitest (`npm test`), and Vite production build; Playwright Chromium visual E2E, Firebase emulator integration, and Android Gradle builds are `NOT PERFORMED` in this sandbox.  
 > **Maintenance Rule**: Any authorized architectural change MUST update this document in the same commit.
 
 ---

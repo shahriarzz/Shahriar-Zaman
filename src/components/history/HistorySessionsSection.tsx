@@ -32,6 +32,7 @@ import {
 } from '../ui';
 import { HistorySessionDetail } from './HistorySessionDetail';
 import { HistorySessionEditForm } from './HistorySessionEditForm';
+import { HistoryEditableSetField } from './useHistorySessionEditor';
 
 export interface HistorySessionsSectionProps {
   sortedLogs: SessionLog[];
@@ -51,8 +52,12 @@ export interface HistorySessionsSectionProps {
   editingLogId: string | null;
   editSessionState: SessionLog | null;
   editWeightInputs: Record<string, string>;
+  editDurationInputs: Record<string, string>;
+  editDistanceInputs: Record<string, string>;
   editVerified: boolean;
   editVerifyCheckboxId: string;
+  editSaveError: string | null;
+  isSavingEdit: boolean;
   unitSystem: UnitSystem;
   distanceUnit: DistanceUnit;
   unitLabel: string;
@@ -64,9 +69,16 @@ export interface HistorySessionsSectionProps {
   onDeleteSession: (sessionId: string) => void;
   onSelectExKey: (exKey: string | null) => void;
   onOpenExerciseFromSession: (normId: string) => void;
-  setEditSessionState: React.Dispatch<React.SetStateAction<SessionLog | null>>;
-  setEditWeightInputs: React.Dispatch<React.SetStateAction<Record<string, string>>>;
-  setEditVerified: React.Dispatch<React.SetStateAction<boolean>>;
+  onEditDurationChange: (rawVal: string) => void;
+  onEditFieldChange: (
+    exId: string,
+    setIndex: number,
+    field: HistoryEditableSetField,
+    rawVal: string
+  ) => void;
+  onEditAddSet: (exId: string) => void;
+  onEditRemoveSet: (exId: string, setIndex: number) => void;
+  onEditVerificationChange: (verified: boolean) => void;
   onSaveEdit: () => void;
   onDiscardEdit: () => void;
 }
@@ -89,8 +101,12 @@ export const HistorySessionsSection: React.FC<HistorySessionsSectionProps> = ({
   editingLogId,
   editSessionState,
   editWeightInputs,
+  editDurationInputs,
+  editDistanceInputs,
   editVerified,
   editVerifyCheckboxId,
+  editSaveError,
+  isSavingEdit,
   unitSystem,
   distanceUnit,
   unitLabel,
@@ -102,9 +118,11 @@ export const HistorySessionsSection: React.FC<HistorySessionsSectionProps> = ({
   onDeleteSession,
   onSelectExKey,
   onOpenExerciseFromSession,
-  setEditSessionState,
-  setEditWeightInputs,
-  setEditVerified,
+  onEditDurationChange,
+  onEditFieldChange,
+  onEditAddSet,
+  onEditRemoveSet,
+  onEditVerificationChange,
   onSaveEdit,
   onDiscardEdit,
 }) => {
@@ -349,14 +367,21 @@ export const HistorySessionsSection: React.FC<HistorySessionsSectionProps> = ({
                         <HistorySessionEditForm
                           editSessionState={editSessionState}
                           editWeightInputs={editWeightInputs}
+                          editDurationInputs={editDurationInputs}
+                          editDistanceInputs={editDistanceInputs}
                           editVerified={editVerified}
                           editVerifyCheckboxId={editVerifyCheckboxId}
+                          saveError={editSaveError}
+                          isSaving={isSavingEdit}
                           exerciseMetaById={exerciseMetaById}
                           unitSystem={unitSystem}
+                          distanceUnit={distanceUnit}
                           unitLabel={unitLabel}
-                          setEditSessionState={setEditSessionState}
-                          setEditWeightInputs={setEditWeightInputs}
-                          setEditVerified={setEditVerified}
+                          onDurationChange={onEditDurationChange}
+                          onFieldChange={onEditFieldChange}
+                          onAddSet={onEditAddSet}
+                          onRemoveSet={onEditRemoveSet}
+                          onVerificationChange={onEditVerificationChange}
                           onSaveEdit={onSaveEdit}
                           onDiscard={onDiscardEdit}
                         />

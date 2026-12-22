@@ -1,4 +1,4 @@
-import React, { createContext, useMemo, useCallback } from 'react';
+import React, { createContext, useContext, useMemo, useCallback } from 'react';
 import { format, subDays } from 'date-fns';
 import { useFitness } from './FitnessContext';
 import {
@@ -79,7 +79,8 @@ export interface FitnessDerivedData {
   muscleDistribution: MuscleDistributionStats;
   exerciseFrequency: ExerciseFrequencyStat[];
   lifetimeStats: LifetimeStats;
-  weightSummary: WeightSummaryData;
+  /** @deprecated Read from useWeightSummary() — omitted from FitnessDerivedProvider value to isolate bodyweight rerenders. */
+  weightSummary?: WeightSummaryData;
   resolveExerciseMeta: (exerciseDefinitionId: string) => ResolvedExerciseMeta;
   getHistoryForExercise: (exerciseDefinitionId: string) => ExerciseSessionHistoryEntry[];
   getLatestForExercise: (exerciseDefinitionId: string) => ExerciseSessionHistoryEntry | null;
@@ -93,6 +94,19 @@ export interface FitnessDerivedData {
 }
 
 export const FitnessDerivedContext = createContext<FitnessDerivedData | null>(null);
+export const WeightSummaryContext = createContext<WeightSummaryData | null>(null);
+
+/**
+ * Narrowly scoped consumer hook for body-weight biometric summaries.
+ * Prevents bodyweight-only updates from rerendering unrelated FitnessDerivedContext consumers.
+ */
+export function useWeightSummary(): WeightSummaryData {
+  const weightCtx = useContext(WeightSummaryContext);
+  const derivedCtx = useContext(FitnessDerivedContext);
+  if (weightCtx) return weightCtx;
+  if (derivedCtx?.weightSummary) return derivedCtx.weightSummary;
+  throw new Error('useWeightSummary must be used within a FitnessDerivedProvider');
+}
 
 export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { logs, routines, activeProgram, exerciseDefinitions, appState } = useFitness();
@@ -341,7 +355,6 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
     muscleDistribution,
     exerciseFrequency: index.frequencyByExercise,
     lifetimeStats: index.lifetimeStats,
-    weightSummary,
     resolveExerciseMeta,
     getHistoryForExercise,
     getLatestForExercise,
@@ -370,7 +383,6 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
     performanceScore,
     prEvents,
     muscleDistribution,
-    weightSummary,
     resolveExerciseMeta,
     getHistoryForExercise,
     getLatestForExercise,
@@ -385,7 +397,9 @@ export const FitnessDerivedProvider: React.FC<{ children: React.ReactNode }> = (
 
   return (
     <FitnessDerivedContext.Provider value={value}>
-      {children}
+      <WeightSummaryContext.Provider value={weightSummary}>
+        {children}
+      </WeightSummaryContext.Provider>
     </FitnessDerivedContext.Provider>
   );
 };

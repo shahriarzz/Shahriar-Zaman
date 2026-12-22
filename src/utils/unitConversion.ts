@@ -190,6 +190,30 @@ export function formatDistance(meters: number, unit: DistanceUnit = 'km'): strin
   return `${rounded} ${unit}`;
 }
 
+export function formatStoredDistanceMetersForInput(
+  meters: number | undefined,
+  unit: DistanceUnit = 'km'
+): string {
+  if (meters === undefined || !Number.isFinite(meters) || meters < 0) return '';
+  const converted = convertDistanceForDisplay(meters, unit);
+  const rounded = Math.round(converted * 1000) / 1000;
+  return String(rounded);
+}
+
+export function parseDistanceInputToCanonicalMeters(
+  rawInput: string,
+  unit: DistanceUnit = 'km'
+): number | undefined {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return undefined;
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) return undefined;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num < 0) return undefined;
+  const meters = Math.round(convertDistanceInputToMeters(num, unit) * 100) / 100;
+  if (!Number.isFinite(meters) || meters < 0 || meters > 1_000_000) return undefined;
+  return meters;
+}
+
 export function formatDurationSeconds(seconds: number | undefined): string {
   if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return '90s';
   const total = Math.round(seconds);

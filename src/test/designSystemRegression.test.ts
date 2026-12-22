@@ -2212,7 +2212,12 @@ describe('Design System Consolidation & Token Contracts', () => {
         }
       });
 
-      const mockAddLog = vi.fn().mockResolvedValue(undefined);
+      const mockAddLog = vi.fn().mockResolvedValue({
+        success: true,
+        localPersisted: true,
+        cloudPersisted: false,
+        cloudAttempted: false,
+      });
       const mockDeleteLog = vi.fn().mockResolvedValue(undefined);
 
       const historyDefs = [

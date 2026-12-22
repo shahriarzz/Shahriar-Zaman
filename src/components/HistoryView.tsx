@@ -1,15 +1,11 @@
-import React, { useState, useEffect, useRef, useId } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useReducedMotion } from 'motion/react';
 import { Search, X } from 'lucide-react';
 import { useFitness } from '../context/FitnessContext';
 import { useFitnessDerivedData } from '../hooks/useFitnessDerivedData';
 import { useConfirm } from '../context/ConfirmContext';
-import {
-  formatStoredWeightStringForInput,
-  formatWeight,
-  getWeightUnitLabel,
-} from '../utils/unitConversion';
-import { SessionLog, SetLog } from '../types/fitness';
+import { getWeightUnitLabel } from '../utils/unitConversion';
+import { SessionLog } from '../types/fitness';
 import {
   compileMonthlySummaries,
   partitionSessionPREvents,
@@ -38,6 +34,7 @@ import {
 import { HistoryExercisesView } from './history/HistoryExercisesView';
 import { HistoryMonthlyReportsSection } from './history/HistoryMonthlyReportsSection';
 import { HistorySessionsSection } from './history/HistorySessionsSection';
+import { useHistorySessionEditor } from './history/useHistorySessionEditor';
 import { lazyWithRetry } from './lazyWithRetry';
 
 const { Component: HistoryProgressionChart } = lazyWithRetry(
@@ -112,12 +109,35 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     savedState?.exerciseSort ?? 'recent'
   );
 
-  // Transient inline edit state
-  const [editingLogId, setEditingLogId] = useState<string | null>(null);
-  const [editSessionState, setEditSessionState] = useState<SessionLog | null>(null);
-  const [editWeightInputs, setEditWeightInputs] = useState<Record<string, string>>({});
-  const [editVerified, setEditVerified] = useState(false);
-  const editVerifyCheckboxId = useId();
+  // Transient inline edit state & lifecycle
+  const [cloudSyncNotice, setCloudSyncNotice] = useState<string | null>(null);
+  const {
+    editingLogId,
+    editSessionState,
+    editWeightInputs,
+    editDurationInputs,
+    editDistanceInputs,
+    editVerified,
+    editVerifyCheckboxId,
+    saveError: editSaveError,
+    isSaving: isSavingEdit,
+    startEdit,
+    resetEditState,
+    handleDurationChange: handleEditDurationChange,
+    handleFieldChange: handleEditFieldChange,
+    handleAddSet: handleEditAddSet,
+    handleRemoveSet: handleEditRemoveSet,
+    handleVerificationChange: handleEditVerificationChange,
+    handleSaveEdit,
+    handleDiscardEdit: handleDiscardEditSession,
+  } = useHistorySessionEditor({
+    addLog,
+    confirm,
+    exerciseMetaById: index.exerciseMetaById,
+    unitSystem,
+    distanceUnit,
+    onCloudSyncWarning: setCloudSyncNotice,
+  });
   const shouldReduceMotion = useReducedMotion();
 
   const consumedInitialTargetRef = useRef<string | null>(null);
@@ -236,10 +256,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
     consumeTarget();
     setActiveView('sessions');
-    setEditingLogId(null);
-    setEditSessionState(null);
-    setEditWeightInputs({});
-    setEditVerified(false);
+    resetEditState();
 
     if (matched) {
       const resolvedSearch = effectiveTarget.searchQuery ?? matched.date ?? '';
@@ -459,10 +476,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     setActiveView('sessions');
     setSearch('');
     setShowAllSessions(true);
-    setEditingLogId(null);
-    setEditSessionState(null);
-    setEditWeightInputs({});
-    setEditVerified(false);
+    resetEditState();
     onClearInitialDate?.();
 
     if (matched) {
@@ -513,73 +527,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     }, monthlySummaries[0]);
   }, [monthlySummaries]);
 
-  // Finalize edited session back into canonical store
-  const handleSaveEdit = async () => {
-    if (!editSessionState || !editingLogId) return;
-
-    if (!editVerified) {
-      await confirm({
-        title: 'Verification Required',
-        message:
-          'Please click the checkbox below to verify these alterations before confirming modifications.',
-      });
-      return;
-    }
-
-    const extremeSets: string[] = [];
-    Object.entries(editSessionState.sets).forEach(([exId, sets]) => {
-      const snap = editSessionState.exerciseSnapshots?.[exId];
-      const performedDefId = snap?.exerciseDefinitionId || exId;
-      const meta = index.exerciseMetaById.get(performedDefId);
-      const exName = snap?.name || meta?.name || 'Deleted or Custom Exercise';
-      (sets as SetLog[]).forEach((s, idx) => {
-        const w = parseFloat(s.weight) || 0;
-        const r = parseInt(s.reps, 10) || 0;
-        if (w > 500 || r > 100) {
-          extremeSets.push(`${exName} Set ${idx + 1}: ${formatWeight(w, unitSystem)} × ${s.reps} reps`);
-        }
-      });
-    });
-
-    if (extremeSets.length > 0) {
-      const textLines = extremeSets.map((e) => `• ${e}`).join('\n');
-      const proceed = await confirm({
-        title: 'Abnormal Tracking Warning',
-        message: `Abnormally high parameters detected:\n${textLines}\n\nLifts exceeding ${formatWeight(500, unitSystem)} or 100 reps are unusual. Proceed only if these are genuine, intentional data edits and NOT typos.`,
-        isDanger: true,
-      });
-      if (!proceed) return;
-    }
-
-    haptics.success();
-    await addLog(editingLogId, editSessionState);
-
-    setEditingLogId(null);
-    setEditSessionState(null);
-    setEditWeightInputs({});
-    setEditVerified(false);
-  };
-
   const handleStartEditSession = (session: SessionLog) => {
-    const draft = JSON.parse(JSON.stringify(session)) as SessionLog;
-    const nextInputs: Record<string, string> = {};
-    Object.entries(draft.sets || {}).forEach(([k, rows]) => {
-      (rows as SetLog[]).forEach((row, idx) => {
-        nextInputs[`${k}_${idx}`] = formatStoredWeightStringForInput(row.weight, unitSystem);
-      });
-    });
-    setEditingLogId(session.id);
-    setEditSessionState(draft);
-    setEditWeightInputs(nextInputs);
-    setEditVerified(false);
-    setExpandedDate(session.id);
-  };
-
-  const handleDiscardEditSession = () => {
-    setEditingLogId(null);
-    setEditSessionState(null);
-    setEditWeightInputs({});
-    setEditVerified(false);
+    setCloudSyncNotice(null);
+    const id = startEdit(session);
+    setExpandedDate(id);
   };
 
   const handleDeleteSession = async (sessionId: string) => {
@@ -684,6 +635,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             }
           />
 
+          {cloudSyncNotice && (
+            <Banner
+              variant="warning"
+              title={cloudSyncNotice}
+              onDismiss={() => setCloudSyncNotice(null)}
+            />
+          )}
+
           {initialDate && search === initialDate && (
             <Banner
               variant="warning"
@@ -737,8 +696,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             editingLogId={editingLogId}
             editSessionState={editSessionState}
             editWeightInputs={editWeightInputs}
+            editDurationInputs={editDurationInputs}
+            editDistanceInputs={editDistanceInputs}
             editVerified={editVerified}
             editVerifyCheckboxId={editVerifyCheckboxId}
+            editSaveError={editSaveError}
+            isSavingEdit={isSavingEdit}
             unitSystem={unitSystem}
             distanceUnit={distanceUnit}
             unitLabel={unitLabel}
@@ -754,9 +717,11 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             }}
             onSelectExKey={setSelectedExKey}
             onOpenExerciseFromSession={handleOpenExerciseFromSession}
-            setEditSessionState={setEditSessionState}
-            setEditWeightInputs={setEditWeightInputs}
-            setEditVerified={setEditVerified}
+            onEditDurationChange={handleEditDurationChange}
+            onEditFieldChange={handleEditFieldChange}
+            onEditAddSet={handleEditAddSet}
+            onEditRemoveSet={handleEditRemoveSet}
+            onEditVerificationChange={handleEditVerificationChange}
             onSaveEdit={() => {
               void handleSaveEdit();
             }}
