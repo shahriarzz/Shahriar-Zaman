@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { format, subDays } from 'date-fns';
 import { useReducedMotion } from 'motion/react';
 import { useFitness } from '../context/FitnessContext';
 import { useActiveSessionContext } from '../context/ActiveSessionContext';
@@ -9,30 +8,20 @@ import {
   ResolvedRoutineExercise,
   SetLog,
   ExerciseDefinition,
-  SessionLog,
 } from '../types/fitness';
-import { dk, generateId, getAdjustedCycleStart } from '../utils/fitnessHelpers';
+import { generateId } from '../utils/fitnessHelpers';
 import {
   resolveRoutineExercise,
   createExerciseDefinitionMap,
 } from '../utils/exerciseResolver';
 import {
-  sanitizeSessionLog,
-  isValidCalendarDate,
-} from '../utils/fitnessCalculations';
-import {
-  SessionPR,
-  calculateSessionPRs,
   getSessionSetCounts,
   computeSessionVolumeByLoadMode,
 } from '../utils/sessionSelectors';
-import { formatWeight, getWeightUnitLabel } from '../utils/unitConversion';
+import { getWeightUnitLabel } from '../utils/unitConversion';
 import { useFitnessDerivedData } from '../hooks/useFitnessDerivedData';
-import { getProgrammedFinishStatus } from '../utils/fitnessDerivedSelectors';
 import { cn } from '../lib/utils';
 import { haptics } from '../utils/haptics';
-import { buildApiUrl } from '../utils/apiConfig';
-import { generateClientCoachingFallback } from '../utils/aiAdviceFallback';
 import {
   initialSessionLifecycleState,
   sessionLifecycleTransition,
@@ -55,19 +44,17 @@ import {
 } from './session/SessionExerciseCard';
 import { SetInputField, SetInputFocusTarget } from './session/SessionSetRow';
 import {
-  SessionFinishSummaryData,
   applySetFieldUpdate,
-  buildFinalExerciseSnapshots,
   buildInitialSessionPayload,
-  buildRoutineSnapshotSafe,
-  buildSessionFinishSummary,
   computeSupersetLabelsByAssignment,
-  detectExtremeCompletedSets,
   findFirstIncompleteAssignmentId,
   resolveActiveRoutineView,
   resolveNextFocusTarget,
   resolveSwapDialogOptions,
 } from './session/sessionOrchestration';
+import { useSessionFocusManager } from './session/useSessionFocusManager';
+import { useSessionCoaching } from './session/useSessionCoaching';
+import { useSessionCompletion } from './session/useSessionCompletion';
 
 export {
   ExerciseCard,
@@ -137,10 +124,6 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
       : EMPTY_SESSION_SETS;
 
   const [startTime, setStartTime] = useState<number | null>(null);
-  const [finishedDuration, setFinishedDuration] = useState(0);
-  const [finishedSummary, setFinishedSummary] = useState<SessionFinishSummaryData | null>(null);
-  const [sessionPRs, setSessionPRs] = useState<SessionPR[]>([]);
-  const [isIncompleteConfirmOpen, setIsIncompleteConfirmOpen] = useState(false);
   const [swapAssignmentKey, setSwapAssignmentKey] = useState<string | null>(null);
   const [swapSearchQuery, setSwapSearchQuery] = useState('');
   const [sessionLifecycle, dispatchSessionLifecycle] = React.useReducer(
@@ -149,18 +132,8 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
   );
   const isSubmitting = sessionLifecycle.phase === 'validating' || sessionLifecycle.phase === 'committing';
   const isFinishing = sessionLifecycle.phase === 'completed';
-  const [coachingMap, dispatchCoaching] = React.useReducer(coachingTransition, initialCoachingState);
   const [expandedExId, setExpandedExId] = useState<string | null>(null);
   const shouldReduceMotion = useReducedMotion();
-  const [finishAnimationCount, setFinishAnimationCount] = useState(0);
-  const [isFinishAnimating, setIsFinishAnimating] = useState(false);
-  const prevAllExercisesDoneRef = useRef<boolean | null>(null);
-  const finishAnimTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
-  const inputRegistryRef = useRef<Map<string, HTMLInputElement>>(new Map());
-  const pendingFocusRef = useRef<(SetInputFocusTarget & { token: number }) | null>(null);
-  const focusTokenRef = useRef<number>(0);
 
   const defsMap = useMemo(() => createExerciseDefinitionMap(exerciseDefinitions), [exerciseDefinitions]);
 
@@ -195,76 +168,77 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
   const sessionSetsRef = useRef(sessionSets);
   sessionSetsRef.current = sessionSets;
 
-  const expandedExIdRef = useRef(expandedExId);
-  expandedExIdRef.current = expandedExId;
-
   const initializedRoutineIdRef = useRef<string | null>(null);
   const isInitializedRef = useRef<boolean>(false);
   const autoExpandedRoutineIdRef = useRef<string | null>(null);
-  const finishInFlightRef = useRef<boolean>(false);
-  const committedLogIdRef = useRef<string | null>(null);
 
-  const cancelPendingFocus = useCallback(() => {
-    focusTokenRef.current += 1;
-    pendingFocusRef.current = null;
-  }, []);
+  const flushActiveSessionRef = useRef(flushActiveSession);
+  flushActiveSessionRef.current = flushActiveSession;
 
-  const registerInput = useCallback(
-    (assignmentKey: string, setKey: string, field: SetInputField, el: HTMLInputElement | null) => {
-      const key = `${assignmentKey}:${setKey}:${field}`;
-      if (el) {
-        inputRegistryRef.current.set(key, el);
-      } else {
-        inputRegistryRef.current.delete(key);
-      }
-    },
-    []
+  const { cancelPendingFocus, registerInput, requestFocus } = useSessionFocusManager({
+    expandedExId,
+    setExpandedExId,
+    sessionSets,
+    activeRoutineId: activeRoutine?.id,
+  });
+
+  const [coachingMap, dispatchCoaching] = React.useReducer(
+    coachingTransition,
+    initialCoachingState
   );
 
-  const requestFocus = useCallback((target: SetInputFocusTarget) => {
-    const token = ++focusTokenRef.current;
-    const key = `${target.assignmentKey}:${target.setKey}:${target.field}`;
+  const { getAiAdvice } = useSessionCoaching({
+    user,
+    getHistoryForExercise,
+    cancelPendingFocus,
+    dispatchCoaching,
+  });
 
-    if (expandedExIdRef.current === target.assignmentKey) {
-      const el = inputRegistryRef.current.get(key);
-      if (el && el.isConnected && !el.disabled) {
-        pendingFocusRef.current = null;
-        el.focus();
-        return;
-      }
-    }
-
-    pendingFocusRef.current = { token, ...target };
-    if (expandedExIdRef.current !== target.assignmentKey) {
-      setExpandedExId(target.assignmentKey);
-    }
-  }, []);
-
-  useEffect(() => {
-    const pending = pendingFocusRef.current;
-    if (!pending) return;
-
-    if (pending.token !== focusTokenRef.current) {
-      pendingFocusRef.current = null;
-      return;
-    }
-
-    if (expandedExId !== pending.assignmentKey) return;
-
-    const currentSets = sessionSets[pending.assignmentKey] || [];
-    const targetStillExists = currentSets.some((s, idx) => (s.id || String(idx)) === pending.setKey);
-    if (!targetStillExists) {
-      pendingFocusRef.current = null;
-      return;
-    }
-
-    const key = `${pending.assignmentKey}:${pending.setKey}:${pending.field}`;
-    const el = inputRegistryRef.current.get(key);
-    if (el && el.isConnected && !el.disabled) {
-      pendingFocusRef.current = null;
-      el.focus();
-    }
-  }, [expandedExId, sessionSets]);
+  const {
+    finishedDuration,
+    setFinishedDuration,
+    finishedSummary,
+    setFinishedSummary,
+    sessionPRs,
+    setSessionPRs,
+    isIncompleteConfirmOpen,
+    setIsIncompleteConfirmOpen,
+    finishAnimationCount,
+    isFinishAnimating,
+    programmedFinishStatus,
+    allExercisesDone,
+    executeFinishSession,
+    handleFinishClick,
+    handleExitAttempt,
+  } = useSessionCompletion({
+    activeRoutine,
+    activeProgram,
+    activeSessionRef,
+    sessionSets,
+    sessionSetsRef,
+    defsMap,
+    exerciseDefinitions,
+    logs,
+    appState,
+    unitSystem,
+    unitLabel,
+    startTime,
+    isSubmitting,
+    isFinishing,
+    shouldReduceMotion,
+    flushActiveSessionRef,
+    dispatchSessionLifecycle,
+    getWeightPRForExercise,
+    getE1RMPRForExercise,
+    addLog,
+    updateProgramSchedule,
+    updateCycleStart,
+    clearActiveSession,
+    recordCompletionLogId,
+    cancelPendingFocus,
+    confirm,
+    onExit,
+  });
 
   // Resolve active routine: prefer frozen routineSnapshotAtStart during an in-flight session
   // so concurrent Manage edits/reorders/archival never mutate the running workout.
@@ -278,20 +252,6 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
     setIsUsingArchivedSnapshot(resolved.isUsingArchivedSnapshot);
   }, [targetRoutineId, routines, activeSession?.routineId, activeSession?.routineSnapshotAtStart]);
 
-  useEffect(() => {
-    cancelPendingFocus();
-  }, [activeRoutine?.id, cancelPendingFocus]);
-
-  useEffect(() => {
-    return () => {
-      cancelPendingFocus();
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-      abortControllersRef.current.forEach((controller) => controller.abort());
-    };
-  }, [cancelPendingFocus]);
-
-  const flushActiveSessionRef = useRef(flushActiveSession);
-  flushActiveSessionRef.current = flushActiveSession;
   useEffect(() => {
     return () => {
       if (activeSessionRef.current) {
@@ -370,7 +330,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
       sessionStart,
     });
     startActiveSessionRef.current(payload);
-  }, [targetRoutineId, routines, defsMap, activeProgram?.id]);
+  }, [targetRoutineId, routines, defsMap, activeProgram?.id, setFinishedDuration, setFinishedSummary, setSessionPRs]);
 
   // Compute deterministic superset badges ("Superset A", "Superset B", ...) in assignment order
   const supersetLabelsByAssignment = useMemo(
@@ -523,132 +483,6 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
     [cancelPendingFocus]
   );
 
-  const userRef = useRef(user);
-  userRef.current = user;
-
-  const getHistoryForExerciseRef = useRef(getHistoryForExercise);
-  getHistoryForExerciseRef.current = getHistoryForExercise;
-
-  const getAiAdvice = useCallback(
-    async (ex: ExerciseCardInput) => {
-      cancelPendingFocus();
-      const assignmentKey = ex.routineExerciseId || ex.id;
-      const performedDefId = ex.exerciseDefinitionId || ex.id;
-
-      if (abortControllersRef.current.has(assignmentKey)) {
-        abortControllersRef.current.get(assignmentKey)?.abort();
-      }
-
-      const requestId = `advice_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const controller = new AbortController();
-      abortControllersRef.current.set(assignmentKey, controller);
-
-      dispatchCoaching({ type: 'REQUEST_STARTED', exerciseId: assignmentKey, requestId });
-      let history: any[] = [];
-      try {
-        history = getHistoryForExerciseRef.current(performedDefId).slice(0, 3);
-
-        let idToken = '';
-        const currentUser = userRef.current;
-        if (currentUser && typeof currentUser.getIdToken === 'function') {
-          try {
-            idToken = await currentUser.getIdToken();
-          } catch (tokenErr) {
-            console.warn('Could not retrieve Firebase ID token:', tokenErr);
-          }
-        }
-
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-        };
-        if (idToken) {
-          headers['Authorization'] = `Bearer ${idToken}`;
-        }
-
-        const targetApiUrl = buildApiUrl('/api/fitness/advice');
-        const repsLabel = ex.prescribedReps || ('reps' in ex ? ex.reps : undefined) || '';
-        if (!targetApiUrl) {
-          const clientAdvice = generateClientCoachingFallback(ex.name, repsLabel, history as any);
-          dispatchCoaching({ type: 'REQUEST_FALLBACK', exerciseId: assignmentKey, requestId, advice: clientAdvice });
-          return;
-        }
-
-        const response = await fetch(targetApiUrl, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            exercise: ex,
-            history,
-          }),
-          signal: controller.signal,
-        });
-
-        const contentType = response.headers.get('content-type') || '';
-        const isJson = contentType.includes('application/json');
-
-        if (!response.ok) {
-          let serverErrorMsg = `Server error (${response.status})`;
-          if (isJson) {
-            const errData = await response.json().catch(() => null);
-            if (errData && errData.error) {
-              serverErrorMsg = errData.error;
-            }
-          } else {
-            const textData = await response.text().catch(() => '');
-            if (textData) {
-              serverErrorMsg = textData.substring(0, 150);
-            }
-          }
-          throw new Error(serverErrorMsg);
-        }
-
-        if (!isJson) {
-          throw new Error('Server returned an invalid response format.');
-        }
-
-        const data = await response.json();
-        dispatchCoaching({
-          type: 'REQUEST_SUCCEEDED',
-          exerciseId: assignmentKey,
-          requestId,
-          advice: data.suggestion || 'No advice provided. Stick to the program!',
-        });
-      } catch (error: unknown) {
-        if (error instanceof Error && error.name === 'AbortError') {
-          dispatchCoaching({ type: 'REQUEST_CANCELLED', exerciseId: assignmentKey, requestId });
-          return;
-        }
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        console.error('AI Coaching advice service notice:', errorMessage);
-
-        let humanMsg = generateClientCoachingFallback(ex.name, ex.prescribedReps || ('reps' in ex ? ex.reps : undefined) || '', history as any);
-        if (error instanceof Error) {
-          const msg = error.message;
-          if (msg.includes('GEMINI_API_KEY') || msg.includes('api key') || msg.includes('API key')) {
-            humanMsg =
-              'Coaching engine requires a configured GEMINI_API_KEY environment variable. Please make sure it is added inside the project Settings.';
-          } else if (msg.includes('Too many advice requests') || msg.includes('rate-limit') || msg.includes('cooldown')) {
-            humanMsg = 'Coaching engine cooldown: ' + msg;
-          } else if (msg && !msg.toLowerCase().includes('fetch') && !msg.includes('Server error') && !msg.includes('invalid response')) {
-            humanMsg = msg;
-          }
-        }
-
-        dispatchCoaching({
-          type: 'REQUEST_FALLBACK',
-          exerciseId: assignmentKey,
-          requestId,
-          advice: humanMsg,
-        });
-      } finally {
-        if (abortControllersRef.current.get(assignmentKey) === controller) {
-          abortControllersRef.current.delete(assignmentKey);
-        }
-      }
-    },
-    [cancelPendingFocus]
-  );
-
   // Swap modal resolution
   const swapAssignment = useMemo(() => {
     if (!swapAssignmentKey || !activeRoutine) return null;
@@ -694,229 +528,10 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
     setSwapSearchQuery('');
   };
 
-  const executeFinishSession = async () => {
-    if (finishInFlightRef.current || !activeRoutine || isSubmitting || isFinishing) return;
-    finishInFlightRef.current = true;
-    cancelPendingFocus();
-    setIsIncompleteConfirmOpen(false);
-
-    try {
-      flushActiveSessionRef.current?.();
-      dispatchSessionLifecycle({
-        type: 'REQUEST_FINISH',
-        workoutId: activeRoutine.id,
-        startTime: startTime || Date.now(),
-      });
-
-      const substitutions = activeSessionRef.current?.exerciseSubstitutions;
-      const extremeSets = detectExtremeCompletedSets({
-        routine: activeRoutine,
-        sessionSets,
-        defsMap,
-        substitutions,
-        existingSnapshots: activeSessionRef.current?.exerciseSnapshots,
-      });
-
-      if (extremeSets.length > 0) {
-        const warningLines = extremeSets
-          .map((e) => `• ${e.exName}: ${formatWeight(e.weight, unitSystem)}${unitLabel} × ${e.reps} reps`)
-          .join('\n');
-        const proceed = await confirm({
-          title: 'Illogical Protocol Warning',
-          message: `Abnormally high parameters detected:\n${warningLines}\n\nMost training routines don't exceed ${unitSystem === 'imperial' ? '1100lbs' : '500kg'} or 100 reps per set. Proceed only if these are genuine, intentional values and NOT typos.`,
-          isDanger: true,
-        });
-        if (!proceed) {
-          dispatchSessionLifecycle({ type: 'VALIDATION_FAILED', reason: 'Abnormally high parameters cancelled' });
-          return;
-        }
-      }
-
-      dispatchSessionLifecycle({ type: 'VALIDATION_PASSED' });
-      const elapsedSecs = startTime ? Math.floor((Date.now() - startTime) / 1000) : 0;
-      setFinishedDuration(elapsedSecs);
-      const calculatedDurationMinutes = Math.floor(elapsedSecs / 60);
-
-      const effectiveStartTime = activeSessionRef.current?.startTime || startTime || Date.now();
-      const logId =
-        committedLogIdRef.current ||
-        activeSessionRef.current?.completionLogId ||
-        `${dk()}_${activeRoutine.id}_${effectiveStartTime}`;
-      committedLogIdRef.current = logId;
-      recordCompletionLogId?.(logId);
-
-      const existingPersistedLog = logs?.[logId];
-      const alreadyPersistedLocally = Boolean(existingPersistedLog && existingPersistedLog.complete === true);
-      let summarySetsSource: Record<string, SetLog[]> = existingPersistedLog?.sets || sessionSets;
-
-      if (!alreadyPersistedLocally) {
-        const finalExerciseSnapshots = buildFinalExerciseSnapshots({
-          routine: activeRoutine,
-          sessionSets,
-          defsMap,
-          substitutions,
-          existingSnapshots: activeSessionRef.current?.exerciseSnapshots,
-        });
-
-        const effectiveProgramId = activeSessionRef.current?.programId ?? activeProgram?.id ?? undefined;
-        const activeScheduleOccurrenceId = activeSessionRef.current?.scheduleOccurrenceId;
-        const activeScheduleSnapshot = activeSessionRef.current?.scheduleSnapshot;
-        const rawLog: SessionLog = {
-          id: logId,
-          routineId: activeRoutine.id,
-          ...(effectiveProgramId ? { programId: effectiveProgramId } : {}),
-          ...(activeScheduleOccurrenceId !== undefined ? { scheduleOccurrenceId: activeScheduleOccurrenceId } : {}),
-          ...(activeScheduleSnapshot !== undefined ? { scheduleSnapshot: activeScheduleSnapshot } : {}),
-          date: dk(),
-          sets: sessionSets,
-          complete: true,
-          durationMinutes: calculatedDurationMinutes,
-          routineSnapshot: activeSessionRef.current?.routineSnapshot ?? buildRoutineSnapshotSafe(activeRoutine),
-          exerciseSnapshots: finalExerciseSnapshots,
-        };
-
-        const sanitizedLog = sanitizeSessionLog(rawLog);
-        summarySetsSource = sanitizedLog.sets;
-
-        const detectedPRs = calculateSessionPRs({
-          routine: activeRoutine,
-          sessionSets,
-          exerciseDefinitions,
-          exerciseSubstitutions: substitutions,
-          getWeightPRForExercise,
-          getE1RMPRForExercise,
-        });
-        setSessionPRs(detectedPRs);
-
-        const persistResult = await addLog(logId, sanitizedLog);
-        if (!persistResult || persistResult.success !== true || persistResult.localPersisted !== true) {
-          throw new Error(persistResult?.error || 'Failed to persist workout locally.');
-        }
-
-        haptics.success();
-      }
-
-      if (activeProgram && activeProgram.schedule.mode === 'rotation') {
-        const matchingSlot = activeProgram.schedule.slots.find((s) => s.routineId === activeRoutine.id);
-        if (matchingSlot) {
-          if (!isValidCalendarDate(activeProgram.schedule.anchorDate)) {
-            const derivedAnchor = format(subDays(new Date(), matchingSlot.position - 1), 'yyyy-MM-dd');
-            await updateProgramSchedule(activeProgram.id, {
-              ...activeProgram.schedule,
-              anchorDate: derivedAnchor,
-            });
-          }
-          if (!isValidCalendarDate(appState?.cycleStart)) {
-            const legacyStart = getAdjustedCycleStart(matchingSlot.position);
-            await updateCycleStart(legacyStart);
-          }
-        }
-      }
-
-      setFinishedSummary(
-        buildSessionFinishSummary({
-          routine: activeRoutine,
-          summarySetsSource,
-          exerciseDefinitions,
-          substitutions,
-          exerciseSnapshots: activeSessionRef.current?.exerciseSnapshots,
-        })
-      );
-
-      committedLogIdRef.current = null;
-      clearActiveSession();
-      dispatchSessionLifecycle({ type: 'COMMIT_SUCCEEDED', logId });
-    } catch (err: any) {
-      console.error('Failed to persist session log:', err);
-      dispatchSessionLifecycle({ type: 'COMMIT_FAILED', error: err?.message || String(err) });
-    } finally {
-      finishInFlightRef.current = false;
-    }
-  };
-
-  const programmedFinishStatus = getProgrammedFinishStatus(activeRoutine, sessionSets);
-
-  const handleFinishClick = () => {
-    if (finishInFlightRef.current || !activeRoutine || isSubmitting || isFinishing) return;
-    cancelPendingFocus();
-    const latestFinishStatus = getProgrammedFinishStatus(activeRoutine, sessionSetsRef.current);
-    if (latestFinishStatus.hasIncompleteProgrammedSets) {
-      setIsIncompleteConfirmOpen(true);
-      return;
-    }
-    executeFinishSession();
-  };
-
   const { completedSets: completedLoggedSets, targetSets: totalLoggedSets } = getSessionSetCounts(
     activeRoutine,
     sessionSets
   );
-  const allExercisesDone =
-    programmedFinishStatus.totalProgrammedSets > 0 &&
-    !programmedFinishStatus.hasIncompleteProgrammedSets;
-
-  useEffect(() => {
-    prevAllExercisesDoneRef.current = null;
-    setIsFinishAnimating(false);
-    setFinishAnimationCount(0);
-    if (finishAnimTimeoutRef.current) {
-      clearTimeout(finishAnimTimeoutRef.current);
-      finishAnimTimeoutRef.current = null;
-    }
-  }, [activeRoutine?.id]);
-
-  useEffect(() => {
-    return () => {
-      if (finishAnimTimeoutRef.current) {
-        clearTimeout(finishAnimTimeoutRef.current);
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!activeRoutine) return;
-    const prev = prevAllExercisesDoneRef.current;
-
-    if (prev === null) {
-      prevAllExercisesDoneRef.current = allExercisesDone;
-      return;
-    }
-
-    if (!prev && allExercisesDone) {
-      if (!shouldReduceMotion) {
-        setFinishAnimationCount((c) => c + 1);
-        setIsFinishAnimating(true);
-        if (finishAnimTimeoutRef.current) {
-          clearTimeout(finishAnimTimeoutRef.current);
-        }
-        finishAnimTimeoutRef.current = setTimeout(() => {
-          setIsFinishAnimating(false);
-          finishAnimTimeoutRef.current = null;
-        }, 520);
-      }
-    } else if (prev && !allExercisesDone) {
-      setIsFinishAnimating(false);
-      if (finishAnimTimeoutRef.current) {
-        clearTimeout(finishAnimTimeoutRef.current);
-        finishAnimTimeoutRef.current = null;
-      }
-    }
-
-    prevAllExercisesDoneRef.current = allExercisesDone;
-  }, [allExercisesDone, activeRoutine, shouldReduceMotion]);
-
-  const handleExitAttempt = async () => {
-    cancelPendingFocus();
-    const proceed = await confirm({
-      title: 'Abandon Active Session?',
-      message: 'Your current training progress is in-flight. Exiting now will suspend or clear this active protocol. Are you sure you want to abort?',
-      isDanger: true,
-    });
-    if (proceed) {
-      clearActiveSession();
-      onExit();
-    }
-  };
 
   if (!activeRoutine) {
     return (

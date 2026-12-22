@@ -1,66 +1,30 @@
 import React, { useState, useEffect, useRef, useId } from 'react';
-import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
-import {
-  Search,
-  ChevronRight,
-  Trophy,
-  Trash2,
-  Clock,
-  Dumbbell,
-  X,
-  Edit2,
-  Plus,
-  Check,
-  AlertCircle,
-  TrendingUp,
-} from 'lucide-react';
+import { useReducedMotion } from 'motion/react';
+import { Search, X } from 'lucide-react';
 import { useFitness } from '../context/FitnessContext';
 import { useFitnessDerivedData } from '../hooks/useFitnessDerivedData';
 import { useConfirm } from '../context/ConfirmContext';
-import { generateId } from '../utils/fitnessHelpers';
 import {
-  convertWeightForDisplay,
-  formatCompactTonnage,
-  formatDistance,
-  formatDurationSeconds,
   formatStoredWeightStringForInput,
   formatWeight,
   getWeightUnitLabel,
-  parseWeightInputToCanonicalString,
 } from '../utils/unitConversion';
-import { SessionLog, SetLog, WorkoutType } from '../types/fitness';
-import { isCompletedSession, getCompletedSets, parseStrictWeight, parseStrictReps } from '../utils/fitnessCalculations';
-import { selectSessionExternalVolume } from '../utils/fitnessDerivedSelectors';
+import { SessionLog, SetLog } from '../types/fitness';
 import {
   compileMonthlySummaries,
   partitionSessionPREvents,
-  getSessionPREvents,
 } from '../utils/historySelectors';
 import { cn } from '../lib/utils';
 import { haptics } from '../utils/haptics';
 import {
-  Section,
   SectionHeader,
-  Card,
-  Badge,
   Button,
   Input,
   Banner,
   Stack,
-  EmptyState,
   SegmentedControl,
-  Checkbox,
-  SEMANTIC_COLORS,
-  SEMANTIC_PALETTE,
-  getAccentColor,
-  RADIUS,
-  SURFACE,
-  BORDER,
   TYPOGRAPHY,
-  TRANSITION,
-  MOTION_CONFIG,
   CONTROL_HEIGHT,
-  FOCUS,
 } from './ui';
 import {
   HistoryTabState,
@@ -73,6 +37,7 @@ import {
 } from '../types/tabViewState';
 import { HistoryExercisesView } from './history/HistoryExercisesView';
 import { HistoryMonthlyReportsSection } from './history/HistoryMonthlyReportsSection';
+import { HistorySessionsSection } from './history/HistorySessionsSection';
 import { lazyWithRetry } from './lazyWithRetry';
 
 const { Component: HistoryProgressionChart } = lazyWithRetry(
@@ -595,6 +560,40 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     setEditVerified(false);
   };
 
+  const handleStartEditSession = (session: SessionLog) => {
+    const draft = JSON.parse(JSON.stringify(session)) as SessionLog;
+    const nextInputs: Record<string, string> = {};
+    Object.entries(draft.sets || {}).forEach(([k, rows]) => {
+      (rows as SetLog[]).forEach((row, idx) => {
+        nextInputs[`${k}_${idx}`] = formatStoredWeightStringForInput(row.weight, unitSystem);
+      });
+    });
+    setEditingLogId(session.id);
+    setEditSessionState(draft);
+    setEditWeightInputs(nextInputs);
+    setEditVerified(false);
+    setExpandedDate(session.id);
+  };
+
+  const handleDiscardEditSession = () => {
+    setEditingLogId(null);
+    setEditSessionState(null);
+    setEditWeightInputs({});
+    setEditVerified(false);
+  };
+
+  const handleDeleteSession = async (sessionId: string) => {
+    const proceed = await confirm({
+      title: 'Delete Workout Log',
+      message: 'Permanently delete this workout log from history? This cannot be undone.',
+      isDanger: true,
+    });
+    if (proceed) {
+      haptics.warning();
+      await deleteLog(sessionId);
+    }
+  };
+
   const lifetimeStats = index.lifetimeStats || {
     totalSessions: 0,
     totalVolume: 0,
@@ -720,782 +719,49 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           )}
 
           {/* Main Training Session History — Compact archive preview + session-only drilldown */}
-          <Section
-            eyebrow="Chronological Archive"
-            eyebrowColor="zinc"
-            title="Training Sessions"
-            action={
-              !isSearchingSessions && filteredSessions.length > 2 ? (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  data-testid="history-view-all-sessions"
-                  aria-expanded={showAllSessions}
-                  onClick={() => {
-                    haptics.selection();
-                    setShowAllSessions((prev) => !prev);
-                  }}
-                  className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:h-8 sm:min-w-0 whitespace-nowrap")}
-                >
-                  {showAllSessions ? 'Show Recent (2)' : `View All (${filteredSessions.length})`}
-                </Button>
-              ) : undefined
+          <HistorySessionsSection
+            sortedLogs={sortedLogs}
+            filteredSessions={filteredSessions}
+            visibleSessions={visibleSessions}
+            isSearchingSessions={isSearchingSessions}
+            search={search}
+            showAllSessions={showAllSessions}
+            loading={Boolean(loading)}
+            lifetimeStats={lifetimeStats}
+            routineMap={routineMap}
+            exerciseMetaById={index.exerciseMetaById}
+            exerciseIndex={index.exerciseIndex}
+            partitionedPRs={partitionedPRs}
+            expandedDate={expandedDate}
+            selectedExKey={selectedExKey}
+            editingLogId={editingLogId}
+            editSessionState={editSessionState}
+            editWeightInputs={editWeightInputs}
+            editVerified={editVerified}
+            editVerifyCheckboxId={editVerifyCheckboxId}
+            unitSystem={unitSystem}
+            distanceUnit={distanceUnit}
+            unitLabel={unitLabel}
+            shouldReduceMotion={shouldReduceMotion}
+            onToggleShowAllSessions={() => setShowAllSessions((prev) => !prev)}
+            onClearFilter={clearFilter}
+            onToggleExpandSession={(sessionId, isExpanded) =>
+              setExpandedDate(isExpanded ? null : sessionId)
             }
-            padding="none"
-          >
-            {/* Canonical Lifetime Summary Strip */}
-            {sortedLogs.length > 0 && (
-              <div
-                data-testid="history-lifetime-summary"
-                className={cn(
-                  "border p-3.5 sm:p-4 mb-4 grid grid-cols-3 gap-3 sm:gap-6 tabular-nums",
-                  SURFACE.recessed,
-                  BORDER.standard,
-                  RADIUS.card
-                )}
-              >
-                <div>
-                  <span className={cn(TYPOGRAPHY.micro, "text-zinc-400 block")}>Completed Sessions</span>
-                  <span className="font-mono text-sm sm:text-base font-bold text-white">
-                    {lifetimeStats.totalSessions}
-                  </span>
-                </div>
-                <div>
-                  <span className={cn(TYPOGRAPHY.micro, "text-zinc-400 block")}>Last Completed</span>
-                  <span className="font-mono text-sm sm:text-base font-bold text-zinc-200">
-                    {lifetimeStats.lastSessionDate || '—'}
-                  </span>
-                </div>
-                <div>
-                  <span className={cn(TYPOGRAPHY.micro, "text-zinc-400 block")}>Lifetime Volume</span>
-                  <span className="font-mono text-sm sm:text-base font-bold text-emerald-400">
-                    {formatCompactTonnage(lifetimeStats.totalVolume, unitSystem)}
-                    <span className="text-xs font-normal text-zinc-400 ml-0.5">{unitLabel}</span>
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {filteredSessions.length === 0 ? (
-              sortedLogs.length === 0 ? (
-                loading ? (
-                  <div
-                    data-testid="history-sessions-loading"
-                    role="status"
-                    aria-busy="true"
-                    className={cn(
-                      "border p-6 flex flex-col items-center justify-center gap-3 text-center min-h-[140px]",
-                      SURFACE.recessed,
-                      BORDER.subtle,
-                      RADIUS.card
-                    )}
-                  >
-                    <div className="w-5 h-5 border-2 border-zinc-800 border-t-orange-500 rounded-full motion-safe:animate-spin [animation-duration:1s]" />
-                    <p className={TYPOGRAPHY.bodySecondary}>Loading training history…</p>
-                  </div>
-                ) : (
-                  <EmptyState
-                    icon={Dumbbell}
-                    title="No Workouts Logged Yet"
-                    description="Complete a training session from the Dashboard to start building your training logbook."
-                  />
-                )
-              ) : (
-                <EmptyState
-                  icon={Search}
-                  title="No Matching Sessions"
-                  description={`No logged workouts match "${search.trim()}". Try clearing filters or searching another exercise or date.`}
-                  action={{ label: 'Clear Filters', onClick: clearFilter }}
-                />
-              )
-            ) : (
-              <div className="space-y-3">
-                {visibleSessions.map((session, sIdx) => {
-                  const rId = session.routineId || (session as { workoutId?: string }).workoutId || '';
-                  const workout = routineMap?.get(rId);
-                  const snapName = session.routineSnapshot?.name?.trim();
-                  const routineName =
-                    snapName && snapName !== 'Archived / Removed Routine'
-                      ? snapName
-                      : (workout?.name || 'Custom Protocol');
-                  const routineType = session.routineSnapshot?.type || workout?.type;
-                  const sessionComplete = isCompletedSession(session);
-                  const completedSets = getCompletedSets(session);
-                  const allLoggedSetRows = Object.values(session.sets || {}).reduce<number>(
-                    (acc, rows) => acc + (Array.isArray(rows) ? rows.length : 0),
-                    0
-                  );
-                  const totalSets = completedSets.length;
-                  const vol = selectSessionExternalVolume(session, index.exerciseMetaById);
-                  const color =
-                    (routineType && getAccentColor(routineType as WorkoutType)) ||
-                    getAccentColor('zinc') ||
-                    SEMANTIC_COLORS.zinc;
-                  const isExpanded = expandedDate === session.id;
-                  const sessionPRs = getSessionPREvents(partitionedPRs, session);
-                  const detailPanelId = `history-session-panel-${session.id || sIdx}`;
-
-                  return (
-                    <Card
-                      key={session.id ? `session-${session.id}-${sIdx}` : `session-${sIdx}`}
-                      data-history-log-id={session.id}
-                      variant="standard"
-                      surface={isExpanded ? "subtle" : undefined}
-                      accent={isExpanded ? "orange" : undefined}
-                      accentVariant={isExpanded ? "left" : undefined}
-                      padding="none"
-                      className="overflow-hidden"
-                    >
-                      {/* Native expandable summary trigger + sibling Edit/Purge controls */}
-                      <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            haptics.light();
-                            setExpandedDate(isExpanded ? null : session.id);
-                          }}
-                          aria-expanded={isExpanded}
-                          aria-controls={detailPanelId}
-                          className={cn(
-                            "flex-1 min-w-0 text-left flex items-center justify-between gap-3 p-1.5 -m-1.5 hover:bg-zinc-800/30",
-                            CONTROL_HEIGHT.touchTarget,
-                            RADIUS.button,
-                            TRANSITION.colors,
-                            FOCUS.visible
-                          )}
-                        >
-                          <div className="space-y-1.5 min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-2.5">
-                              <div className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
-                              <span className={cn(TYPOGRAPHY.label, "text-zinc-400 font-bold tabular-nums")}>
-                                {session.date}
-                              </span>
-                              {!sessionComplete && (
-                                <Badge label="PARTIAL" tone="warning" size="sm" dot={false} />
-                              )}
-                            </div>
-                            <h3 className={cn(TYPOGRAPHY.titleSubsection, "text-white break-words")}>
-                              {routineName}
-                            </h3>
-                            <div className={cn(TYPOGRAPHY.metadata, "flex flex-wrap items-center gap-x-2.5 gap-y-1 text-zinc-400 normal-case tabular-nums")}>
-                              <div className="flex items-center gap-1">
-                                <Clock size={13} className="text-zinc-500 shrink-0" /> {session.durationMinutes || 0} min
-                              </div>
-                              <span aria-hidden="true">·</span>
-                              <div className="flex items-center gap-1">
-                                <Dumbbell size={13} className="text-zinc-500 shrink-0" />{' '}
-                                {sessionComplete
-                                  ? `${totalSets} sets`
-                                  : `${totalSets}/${allLoggedSetRows} sets`}
-                              </div>
-                              {vol > 0 && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <div>
-                                    {sessionComplete ? 'Volume:' : 'Recorded Vol (Partial):'}{' '}
-                                    <span className={cn("font-bold", sessionComplete ? "text-emerald-400" : "text-amber-400")}>
-                                      {Math.round(convertWeightForDisplay(vol, unitSystem)).toLocaleString()}{unitLabel}
-                                    </span>
-                                  </div>
-                                </>
-                              )}
-                              {sessionPRs.length > 0 && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <div className="flex items-center gap-1 text-orange-400 font-bold">
-                                    <Trophy size={12} className="shrink-0 text-orange-400" />
-                                    <span>{sessionPRs.length} PR{sessionPRs.length > 1 ? 's' : ''}</span>
-                                  </div>
-                                </>
-                              )}
-                            </div>
-                          </div>
-
-                          <span
-                            aria-hidden="true"
-                            className={cn("w-8 h-8 rounded-full border flex items-center justify-center text-zinc-400 shrink-0", SURFACE.recessed, BORDER.standard)}
-                          >
-                            <ChevronRight
-                              size={16}
-                              className={cn(TRANSITION.transform, isExpanded && "rotate-90 text-orange-500")}
-                            />
-                          </span>
-                        </button>
-
-                        <div className={cn("flex items-center justify-end gap-2 shrink-0 border-t sm:border-t-0 pt-3 sm:pt-0", BORDER.subtle)}>
-                          <Button
-                            variant={editingLogId === session.id ? "primary" : "secondary"}
-                            size="icon"
-                            icon={<Edit2 size={14} />}
-                            onClick={() => {
-                              const draft = JSON.parse(JSON.stringify(session)) as SessionLog;
-                              const nextInputs: Record<string, string> = {};
-                              Object.entries(draft.sets || {}).forEach(([k, rows]) => {
-                                (rows as SetLog[]).forEach((row, idx) => {
-                                  nextInputs[`${k}_${idx}`] = formatStoredWeightStringForInput(row.weight, unitSystem);
-                                });
-                              });
-                              setEditingLogId(session.id);
-                              setEditSessionState(draft);
-                              setEditWeightInputs(nextInputs);
-                              setEditVerified(false);
-                              setExpandedDate(session.id);
-                            }}
-                            className="relative after:content-[''] after:absolute after:-inset-1"
-                            title="Edit session logs"
-                            aria-label="Edit session logs"
-                          />
-
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            icon={<Trash2 size={14} />}
-                            onClick={async () => {
-                              const proceed = await confirm({
-                                title: 'Delete Workout Log',
-                                message: 'Permanently delete this workout log from history? This cannot be undone.',
-                                isDanger: true,
-                              });
-                              if (proceed) {
-                                haptics.warning();
-                                await deleteLog(session.id);
-                              }
-                            }}
-                            title="Purge session"
-                            aria-label="Purge session"
-                            className="relative after:content-[''] after:absolute after:-inset-0.5 hover:text-red-400"
-                          />
-                        </div>
-                      </div>
-
-                      {/* Expanded Session Details: Inline Editor OR Session-Only Set Breakdown */}
-                      <AnimatePresence>
-                        {isExpanded && (
-                          <motion.div
-                            id={detailPanelId}
-                            initial={shouldReduceMotion ? false : MOTION_CONFIG.collapse.initial}
-                            animate={shouldReduceMotion ? { opacity: 1 } : MOTION_CONFIG.collapse.animate}
-                            exit={shouldReduceMotion ? { opacity: 0 } : MOTION_CONFIG.collapse.exit}
-                            transition={shouldReduceMotion ? { duration: 0 } : MOTION_CONFIG.collapse.transition}
-                            className={cn("border-t p-4 sm:p-6 space-y-4", BORDER.standard, SURFACE.recessed)}
-                          >
-                            {editingLogId === session.id && editSessionState ? (
-                              <div className="space-y-6">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <h4 className={cn(TYPOGRAPHY.titleSubsection, "text-sm text-orange-400")}>
-                                    Modifying Session Logs
-                                  </h4>
-                                  <div className="w-32">
-                                    <Input
-                                      type="number"
-                                      size="sm"
-                                      suffix="min"
-                                      value={editSessionState.durationMinutes}
-                                      onChange={(e) => {
-                                        const rawVal = e.target.value;
-                                        if (rawVal === '') {
-                                          setEditSessionState((prev) =>
-                                            prev ? { ...prev, durationMinutes: 0 } : null
-                                          );
-                                          return;
-                                        }
-                                        let val = parseInt(rawVal, 10) || 0;
-                                        if (val < 0) val = 0;
-                                        if (val > 600) val = 600;
-                                        setEditSessionState((prev) =>
-                                          prev ? { ...prev, durationMinutes: val } : null
-                                        );
-                                      }}
-                                      className="text-center font-mono"
-                                    />
-                                  </div>
-                                </div>
-
-                                <div className="space-y-6">
-                                  {Object.entries(editSessionState.sets).map(([exId, sets]) => {
-                                    const snap = editSessionState.exerciseSnapshots?.[exId];
-                                    const performedDefId = snap?.exerciseDefinitionId || exId;
-                                    const meta = index.exerciseMetaById.get(performedDefId);
-                                    const exName = snap?.name || meta?.name || 'Deleted or Custom Exercise';
-                                    return (
-                                      <div
-                                        key={exId}
-                                        className={cn(
-                                          "border p-3 sm:p-5 space-y-4 text-zinc-300",
-                                          SURFACE.subtle,
-                                          BORDER.standard,
-                                          RADIUS.card
-                                        )}
-                                      >
-                                        <div className="flex items-center gap-2 flex-wrap">
-                                          <span className="w-2 h-2 rounded-full bg-orange-500" />
-                                          <h5 className={cn(TYPOGRAPHY.titleSubsection, "text-xs sm:text-sm text-white")}>
-                                            {exName}
-                                          </h5>
-                                          {snap?.isSubstitution && snap.substitutedFromName && (
-                                            <span className={cn(TYPOGRAPHY.micro, "text-zinc-400")}>
-                                              Swapped from {snap.substitutedFromName}
-                                            </span>
-                                          )}
-                                        </div>
-
-                                        <div className={cn("grid grid-cols-[20px_minmax(0,1fr)_minmax(0,1fr)_44px] gap-1.5 sm:grid-cols-[36px_1fr_1fr_44px] sm:gap-2.5 items-center", TYPOGRAPHY.eyebrow, "text-zinc-400")}>
-                                          <span className="text-center font-bold">Set</span>
-                                          <span className="text-center font-bold">Weight ({unitLabel.toUpperCase()})</span>
-                                          <span className="text-center font-bold">Reps</span>
-                                          <span className="text-center font-bold">Del</span>
-                                        </div>
-
-                                        <div className="space-y-2.5">
-                                          {(sets as SetLog[]).map((s, idx) => {
-                                            const isExtremeW = (parseFloat(s.weight) || 0) > 500;
-                                            const isExtremeR = (parseInt(s.reps, 10) || 0) > 100;
-                                            const isSetExtreme = isExtremeW || isExtremeR;
-                                            const weightInputKey = `${exId}_${idx}`;
-                                            const weightInputValue =
-                                              editWeightInputs[weightInputKey] ??
-                                              formatStoredWeightStringForInput(s.weight, unitSystem);
-
-                                            return (
-                                              <div
-                                                key={s.id ? `edit-set-${s.id}-${idx}` : `edit-set-${exId}-${idx}`}
-                                                className="space-y-1.5"
-                                              >
-                                                <div className="grid grid-cols-[20px_minmax(0,1fr)_minmax(0,1fr)_44px] gap-1.5 sm:grid-cols-[36px_1fr_1fr_44px] sm:gap-2.5 items-center">
-                                                  <span className="font-mono text-xs text-zinc-400 text-center font-bold tabular-nums">
-                                                    {idx + 1}
-                                                  </span>
-                                                  <Input
-                                                    type="number"
-                                                    variant="standard"
-                                                    size="md"
-                                                    placeholder="0"
-                                                    value={weightInputValue}
-                                                    onChange={(e) => {
-                                                      const val = e.target.value;
-                                                      if (val.length > 7) return;
-                                                      setEditWeightInputs((prev) => ({
-                                                        ...prev,
-                                                        [weightInputKey]: val,
-                                                      }));
-                                                      const canonicalKg = parseWeightInputToCanonicalString(val, unitSystem);
-                                                      setEditSessionState((prev) => {
-                                                        if (!prev) return null;
-                                                        const newSets = { ...prev.sets };
-                                                        newSets[exId] = (newSets[exId] as SetLog[]).map((curS, curI) =>
-                                                          curI === idx ? { ...curS, weight: canonicalKg } : curS
-                                                        );
-                                                        return { ...prev, sets: newSets };
-                                                      });
-                                                    }}
-                                                    aria-label={`Set ${idx + 1} weight`}
-                                                    className={cn(
-                                                      "text-center text-xs",
-                                                      isExtremeW && "border-amber-500 text-amber-400 font-bold"
-                                                    )}
-                                                  />
-                                                  <Input
-                                                    type="number"
-                                                    variant="standard"
-                                                    size="md"
-                                                    placeholder="0"
-                                                    value={s.reps}
-                                                    onChange={(e) => {
-                                                      const val = e.target.value;
-                                                      if (val.length > 4 || !/^\d*$/.test(val)) return;
-                                                      setEditSessionState((prev) => {
-                                                        if (!prev) return null;
-                                                        const newSets = { ...prev.sets };
-                                                        newSets[exId] = (newSets[exId] as SetLog[]).map((curS, curI) =>
-                                                          curI === idx ? { ...curS, reps: val } : curS
-                                                        );
-                                                        return { ...prev, sets: newSets };
-                                                      });
-                                                    }}
-                                                    aria-label={`Set ${idx + 1} reps`}
-                                                    className={cn(
-                                                      "text-center text-xs",
-                                                      isExtremeR && "border-amber-500 text-amber-400 font-bold"
-                                                    )}
-                                                  />
-                                                  <div className="flex items-center justify-center">
-                                                    <Button
-                                                      type="button"
-                                                      variant="ghost"
-                                                      size="icon"
-                                                      icon={<X size={14} />}
-                                                      onClick={() => {
-                                                        const updatedSets = (editSessionState.sets[exId] as SetLog[]).filter(
-                                                          (_, curI) => curI !== idx
-                                                        );
-                                                        setEditSessionState((prev) => {
-                                                          if (!prev) return null;
-                                                          const newSets = { ...prev.sets };
-                                                          newSets[exId] = updatedSets;
-                                                          return { ...prev, sets: newSets };
-                                                        });
-                                                        setEditWeightInputs((prev) => {
-                                                          const next = { ...prev };
-                                                          Object.keys(next).forEach((k) => {
-                                                            if (k.startsWith(`${exId}_`)) delete next[k];
-                                                          });
-                                                          updatedSets.forEach((row, newIdx) => {
-                                                            next[`${exId}_${newIdx}`] = formatStoredWeightStringForInput(row.weight, unitSystem);
-                                                          });
-                                                          return next;
-                                                        });
-                                                      }}
-                                                      className="relative after:content-[''] after:absolute after:-inset-0.5 hover:text-red-400"
-                                                      aria-label="Remove set"
-                                                      title="Remove set"
-                                                    />
-                                                  </div>
-                                                </div>
-
-                                                {isSetExtreme && (
-                                                  <div
-                                                    className={cn(
-                                                      "ml-9 p-2 bg-amber-500/10 border border-amber-500/20 text-amber-400",
-                                                      RADIUS.button,
-                                                      TYPOGRAPHY.micro
-                                                    )}
-                                                  >
-                                                    ⚠️ Unusual volume bounds: {isExtremeW ? `Weight exceeds ${formatWeight(500, unitSystem)}.` : ''}{' '}
-                                                    {isExtremeR ? 'Reps exceed 100.' : ''} Check typographical mistakes.
-                                                  </div>
-                                                )}
-                                              </div>
-                                            );
-                                          })}
-                                        </div>
-
-                                        <Button
-                                          variant="outline"
-                                          size="sm"
-                                          fullWidth
-                                          icon={<Plus size={13} />}
-                                          onClick={() => {
-                                            const currentRows = (editSessionState.sets[exId] as SetLog[]) || [];
-                                            const nextIndex = currentRows.length;
-                                            setEditSessionState((prev) => {
-                                              if (!prev) return null;
-                                              const newSets = { ...prev.sets };
-                                              newSets[exId] = [
-                                                ...currentRows,
-                                                { id: generateId(), weight: '', reps: '', done: true },
-                                              ];
-                                              return { ...prev, sets: newSets };
-                                            });
-                                            setEditWeightInputs((prev) => ({
-                                              ...prev,
-                                              [`${exId}_${nextIndex}`]: '',
-                                            }));
-                                          }}
-                                          className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:min-w-0 py-2.5 border-dashed")}
-                                        >
-                                          Add Set
-                                        </Button>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-
-                                <div className={cn("p-3 sm:p-4 border text-zinc-300", SURFACE.recessed, BORDER.standard, RADIUS.card)}>
-                                  <Checkbox
-                                    id={editVerifyCheckboxId}
-                                    checked={editVerified}
-                                    onChange={(e) => setEditVerified(e.target.checked)}
-                                    containerClassName="w-full"
-                                    label={
-                                      <span>
-                                        I verify that these data alterations are{' '}
-                                        <strong className="text-white">intentional, accurate, and correct</strong>. I want to sync
-                                        updates securely to my history archives.
-                                      </span>
-                                    }
-                                  />
-                                </div>
-
-                                <div className="flex items-center gap-3">
-                                  <Button
-                                    variant="primary"
-                                    size="lg"
-                                    fullWidth
-                                    disabled={!editVerified}
-                                    onClick={handleSaveEdit}
-                                  >
-                                    Confirm Modifications
-                                  </Button>
-                                  <Button
-                                    variant="outline"
-                                    size="lg"
-                                    onClick={() => {
-                                      setEditingLogId(null);
-                                      setEditSessionState(null);
-                                      setEditWeightInputs({});
-                                      setEditVerified(false);
-                                    }}
-                                  >
-                                    Discard
-                                  </Button>
-                                </div>
-                              </div>
-                            ) : (
-                              <>
-                                {!sessionComplete && (
-                                  <div
-                                    className={cn(
-                                      "p-3 border flex items-start gap-2.5 text-xs",
-                                      RADIUS.card,
-                                      SEMANTIC_PALETTE.amber.compound
-                                    )}
-                                  >
-                                    <AlertCircle size={15} className="shrink-0 mt-0.5 text-amber-400" />
-                                    <div className="space-y-0.5">
-                                      <div className="font-bold uppercase tracking-wide">
-                                        Incomplete / Partial Session
-                                      </div>
-                                      <p className="text-zinc-300 font-sans">
-                                        Recorded work below includes both finished and unfinished sets. Partial
-                                        volume is excluded from completed training analytics and PR records.
-                                      </p>
-                                    </div>
-                                  </div>
-                                )}
-
-                                <div className={cn(TYPOGRAPHY.eyebrow, "text-zinc-400")}>
-                                  Session Exercises · Select an exercise to inspect logged sets
-                                </div>
-
-                                <div className="space-y-3">
-                                  {Object.entries(session.sets || {}).map(([exId, rawSets]) => {
-                                    const allSets = Array.isArray(rawSets) ? (rawSets as SetLog[]) : [];
-                                    const doneSets = allSets.filter((s) => s.done);
-                                    const snap = session.exerciseSnapshots?.[exId];
-                                    const performedDefId = snap?.exerciseDefinitionId || exId;
-                                    const meta = index.exerciseMetaById.get(performedDefId);
-                                    const normId = meta?.id || performedDefId;
-                                    const exerciseName = snap?.name || meta?.name || 'Deleted or Custom Exercise';
-                                    const trackingMode = snap?.trackingMode ?? meta?.trackingMode;
-
-                                    const exKey = `${session.date}_${exId}`;
-                                    const sessionExKey = `${session.id}_${exId}`;
-                                    const isSelected = selectedExKey === sessionExKey;
-                                    const exPanelId = `history-ex-panel-${session.id || sIdx}-${exId}`;
-
-                                    const isSessionPR =
-                                      sessionComplete &&
-                                      sessionPRs.some(
-                                        (pr) =>
-                                          pr.exerciseDefinitionId === normId || pr.exerciseDefinitionId === exId
-                                      );
-
-                                    let currentMaxWeight = 0;
-                                    let currentMaxReps = 0;
-                                    for (const s of doneSets) {
-                                      const w = parseStrictWeight(s.weight, 0.0001, 5000) ?? 0;
-                                      const r = parseStrictReps(s.reps, 1, 1000) ?? 0;
-                                      if (w > currentMaxWeight) currentMaxWeight = w;
-                                      if (r > currentMaxReps) currentMaxReps = r;
-                                    }
-
-                                    const exColor =
-                                      (routineType && getAccentColor(routineType as WorkoutType)) ||
-                                      getAccentColor('zinc') ||
-                                      SEMANTIC_COLORS.zinc;
-                                    const hasCompletedHistory = index.exerciseIndex.has(normId);
-
-                                    return (
-                                      <div
-                                        key={exId}
-                                        data-history-ex-key={exKey}
-                                        className={cn("border overflow-hidden", BORDER.standard, RADIUS.card, SURFACE.subtle)}
-                                      >
-                                        <button
-                                          type="button"
-                                          aria-expanded={isSelected}
-                                          aria-controls={exPanelId}
-                                          onClick={() => {
-                                            haptics.selection();
-                                            setSelectedExKey(isSelected ? null : sessionExKey);
-                                          }}
-                                          className={cn(
-                                            "w-full text-left p-4 pr-12 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-zinc-800/40 cursor-pointer relative",
-                                            CONTROL_HEIGHT.touchTarget,
-                                            TRANSITION.colors,
-                                            FOCUS.visible,
-                                            isSelected && "bg-zinc-800/30"
-                                          )}
-                                        >
-                                          <div className="space-y-1 min-w-0">
-                                            <div className="flex flex-wrap items-center gap-2">
-                                              <span
-                                                className="w-1.5 h-1.5 rounded-full shrink-0"
-                                                style={{ backgroundColor: exColor }}
-                                              />
-                                              <h4 className="font-bold text-zinc-200 text-sm tracking-wide break-words">
-                                                {exerciseName}
-                                              </h4>
-                                              {snap?.isSubstitution && snap.substitutedFromName && (
-                                                <span className={cn(TYPOGRAPHY.micro, "text-zinc-400")}>
-                                                  Swapped from {snap.substitutedFromName}
-                                                </span>
-                                              )}
-                                            </div>
-                                            <div className={cn("flex flex-wrap items-center gap-2", TYPOGRAPHY.label, "text-zinc-400 tabular-nums")}>
-                                              <span>
-                                                {doneSets.length === 0
-                                                  ? `0/${allSets.length} sets completed`
-                                                  : doneSets.length === allSets.length
-                                                  ? `${doneSets.length} sets completed`
-                                                  : `${doneSets.length}/${allSets.length} sets completed`}
-                                              </span>
-                                              {isSessionPR && (
-                                                <span className="text-orange-400 font-bold flex items-center gap-1">
-                                                  <Trophy size={10} className="shrink-0" /> PR SET
-                                                </span>
-                                              )}
-                                            </div>
-                                          </div>
-
-                                          <div className="flex items-center gap-4 self-start sm:self-auto shrink-0">
-                                            {currentMaxWeight > 0 ? (
-                                              <div className={cn("px-2.5 py-1 border text-zinc-300 tabular-nums", SURFACE.recessed, BORDER.standard, RADIUS.button, TYPOGRAPHY.metadata)}>
-                                                Peak Today: <span className="text-white font-bold">{formatWeight(currentMaxWeight, unitSystem)}</span>
-                                              </div>
-                                            ) : currentMaxReps > 0 ? (
-                                              <div className={cn("px-2.5 py-1 border text-zinc-300 tabular-nums", SURFACE.recessed, BORDER.standard, RADIUS.button, TYPOGRAPHY.metadata)}>
-                                                Best Set: <span className="text-white font-bold">{currentMaxReps} reps</span>
-                                              </div>
-                                            ) : null}
-                                            <ChevronRight
-                                              size={14}
-                                              aria-hidden="true"
-                                              className={cn("text-zinc-500 absolute right-4 top-1/2 -translate-y-1/2", TRANSITION.transform, isSelected && "rotate-90")}
-                                              style={isSelected ? { color: exColor } : undefined}
-                                            />
-                                          </div>
-                                        </button>
-
-                                        {/* Session-Only Logged Set Details (NO nested lifetime chart or all-time history) */}
-                                        <AnimatePresence>
-                                          {isSelected && (
-                                            <motion.div
-                                              id={exPanelId}
-                                              initial={shouldReduceMotion ? false : MOTION_CONFIG.collapse.initial}
-                                              animate={shouldReduceMotion ? { opacity: 1 } : MOTION_CONFIG.collapse.animate}
-                                              exit={shouldReduceMotion ? { opacity: 0 } : MOTION_CONFIG.collapse.exit}
-                                              transition={shouldReduceMotion ? { duration: 0 } : MOTION_CONFIG.collapse.transition}
-                                              className={cn("border-t p-4 sm:p-5 space-y-3", BORDER.standard, SURFACE.recessed)}
-                                            >
-                                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                                <div className="flex items-center gap-2">
-                                                  <span className={cn(TYPOGRAPHY.eyebrow, "text-zinc-400")}>
-                                                    Session Set Breakdown
-                                                  </span>
-                                                  {isSessionPR && (
-                                                    <Badge label="PR PEAK" color="orange" size="sm" dot={false} />
-                                                  )}
-                                                </div>
-
-                                                {hasCompletedHistory && (
-                                                  <Button
-                                                    variant="ghost"
-                                                    size="sm"
-                                                    icon={<TrendingUp size={13} />}
-                                                    onClick={() => {
-                                                      haptics.selection();
-                                                      handleOpenExerciseFromSession(normId);
-                                                    }}
-                                                    className={cn(CONTROL_HEIGHT.touchTarget, "sm:min-h-[32px] sm:h-8 sm:min-w-0 text-indigo-400")}
-                                                  >
-                                                    Exercise Progression
-                                                  </Button>
-                                                )}
-                                              </div>
-
-                                              {allSets.length === 0 ? (
-                                                <div className={cn("p-3 border text-xs text-zinc-400 font-mono", SURFACE.subtle, BORDER.standard, RADIUS.card)}>
-                                                  No set rows logged for this exercise in this session.
-                                                </div>
-                                              ) : (
-                                                <div className="space-y-1.5">
-                                                  {allSets.map((s, setIdx) => {
-                                                    const weightNum = parseStrictWeight(s.weight, 0.0001, 5000);
-                                                    const hasReps = Boolean(s.reps && String(s.reps).trim() !== '');
-                                                    const perfText =
-                                                      trackingMode === 'duration' && typeof s.durationSeconds === 'number'
-                                                        ? formatDurationSeconds(s.durationSeconds)
-                                                        : trackingMode === 'distance' && typeof s.distanceMeters === 'number'
-                                                        ? formatDistance(s.distanceMeters, distanceUnit)
-                                                        : weightNum !== null
-                                                        ? `${formatWeight(weightNum, unitSystem)} × ${hasReps ? `${s.reps} reps` : '—'}`
-                                                        : hasReps
-                                                        ? `${s.reps} reps`
-                                                        : '—';
-
-                                                    return (
-                                                      <div
-                                                        key={s.id || `${exId}_set_${setIdx}`}
-                                                        className={cn(
-                                                          "flex items-center justify-between gap-3 px-3 py-2 border text-xs font-mono tabular-nums",
-                                                          RADIUS.button,
-                                                          s.done
-                                                            ? cn(SURFACE.subtle, BORDER.standard, "text-zinc-200")
-                                                            : cn(SURFACE.recessed, BORDER.subtle, "text-zinc-400")
-                                                        )}
-                                                      >
-                                                        <div className="flex flex-wrap items-center gap-2 min-w-0">
-                                                          <span className="text-zinc-400 font-bold">
-                                                            Set {setIdx + 1}
-                                                          </span>
-                                                          <span className={cn("font-bold", s.done ? "text-white" : "text-zinc-400")}>
-                                                            {perfText}
-                                                          </span>
-                                                          {s.setType && s.setType !== 'working' && (
-                                                            <Badge label={s.setType} color="zinc" variant="outline" size="sm" dot={false} />
-                                                          )}
-                                                          {typeof s.rpe === 'number' && (
-                                                            <span className="text-zinc-400">RPE {s.rpe}</span>
-                                                          )}
-                                                          {typeof s.rir === 'number' && (
-                                                            <span className="text-zinc-400">RIR {s.rir}</span>
-                                                          )}
-                                                        </div>
-
-                                                        {s.done ? (
-                                                          <span className={cn("inline-flex items-center gap-1 text-emerald-400 shrink-0", TYPOGRAPHY.badgeMd)}>
-                                                            <Check size={12} aria-hidden="true" />
-                                                            Completed
-                                                          </span>
-                                                        ) : (
-                                                          <span className={cn("inline-flex items-center gap-1 text-amber-400 shrink-0", TYPOGRAPHY.badgeMd)}>
-                                                            Unfinished
-                                                          </span>
-                                                        )}
-                                                      </div>
-                                                    );
-                                                  })}
-                                                </div>
-                                              )}
-                                            </motion.div>
-                                          )}
-                                        </AnimatePresence>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              </>
-                            )}
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
-                    </Card>
-                  );
-                })}
-              </div>
-            )}
-          </Section>
+            onStartEditSession={handleStartEditSession}
+            onDeleteSession={(sessionId) => {
+              void handleDeleteSession(sessionId);
+            }}
+            onSelectExKey={setSelectedExKey}
+            onOpenExerciseFromSession={handleOpenExerciseFromSession}
+            setEditSessionState={setEditSessionState}
+            setEditWeightInputs={setEditWeightInputs}
+            setEditVerified={setEditVerified}
+            onSaveEdit={() => {
+              void handleSaveEdit();
+            }}
+            onDiscardEdit={handleDiscardEditSession}
+          />
         </Stack>
       )}
     </Stack>
