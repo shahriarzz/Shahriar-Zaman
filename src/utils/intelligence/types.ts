@@ -1,5 +1,5 @@
 import { LegacyWorkout, Routine, TrainingProgram } from '../../types/fitness';
-import type { FitnessIndex } from '../fitnessDerivedSelectors';
+import type { FitnessIndex } from '../derived/types';
 import { MuscleGroup } from '../muscleIntelligence';
 import { CycleScheduleResolver } from '../fitnessCalculations';
 import { ProgramScheduleResolver } from '../programSchedule';

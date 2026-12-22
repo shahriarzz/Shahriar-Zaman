@@ -404,21 +404,21 @@ All local persistence in GAINLOG is managed across browser `localStorage` and In
 |---|---|---|---|
 | **`gl_database_snapshot`** | Primary Canonical Store | JSON string of `VersionedFitnessSnapshot` (`{ schemaVersion: 3, timestamp, data }`) | `src/hooks/useFitnessData.ts` |
 | **`gl_snapshot_staging`** | Snapshot Staging and Recovery Buffer | Staged JSON string written and verified before removing staging | `src/hooks/useFitnessData.ts` |
-| **`gl_pre_v3_migration_backup`** | Pre-v3 Upgrade Backup | Verified read-back snapshot preserved before upgrading pre-v3 local storage to Schema v3 | `src/utils/fitnessMigration.ts` |
+| **`gl_pre_v3_migration_backup`** | Pre-v3 Upgrade Backup | Verified read-back snapshot preserved before upgrading pre-v3 local storage to Schema v3 | `src/utils/fitnessMigration.ts` (`src/utils/migration/v2ToV3.ts`) |
 | **`gl_corrupt_snapshot_backup`** | Quarantine Buffer | Quarantined JSON backup of corrupted/invalid snapshot detected during boot | `src/utils/fitnessMigration.ts` |
 | **`gl_exercise_definitions`** | Discrete Mirror Key | JSON array of `ExerciseDefinition[]` | `src/hooks/useFitnessData.ts` |
 | **`gl_programs`** | Discrete Mirror Key | JSON array of `TrainingProgram[]` | `src/hooks/useFitnessData.ts` |
 | **`gl_routines`** | Discrete Mirror Key | JSON array of `Routine[]` | `src/hooks/useFitnessData.ts` |
-| **`gl_workouts`** | Legacy Mirror Key | JSON array of legacy `Workout[]` (pre-v3 migration fallback) | `src/utils/fitnessMigration.ts` |
+| **`gl_workouts`** | Legacy Mirror Key | JSON array of legacy `Workout[]` (pre-v3 migration fallback) | `src/utils/fitnessMigration.ts` (`src/utils/migration/v1ToV2.ts`) |
 | **`gl_logs`** | Discrete Mirror Key | JSON object of `Record<string, SessionLog>` | `src/hooks/useFitnessData.ts` |
 | **`gl_state`** | Discrete Mirror Key | JSON object of `AppState` | `src/hooks/useFitnessData.ts` |
 | **`gl_schema_version`** | Discrete Mirror Key | String representation of schema version (`"3"`) | `src/hooks/useFitnessData.ts` |
 | **`gl_active_session`** | Active Workout Draft | JSON string of `ActiveSession` (`{ routineId, routineSnapshotAtStart, scheduleOccurrenceId, scheduleSnapshot, startTime, sessionSets }`) | `src/hooks/useActiveSession.ts` |
 | **`gl_auto_backups`** | Legacy Checkpoint Vault (Migrated) | Legacy `AutoBackupEntry[]` retained until atomic IndexedDB migration commits (`migrateLegacyLocalStorageBackups()`) | `src/utils/fitnessBackupDb.ts` |
 | **`gl_auto_backups_meta`** | Checkpoint Metadata Summary | Lightweight checkpoint metadata (`timestamp`, `desc`, `changeType`) synced after durable IndexedDB writes | `src/hooks/useFitnessBackups.ts` |
-| **`gl_deleted_ids_${uid}`** | Scoped Sync Tombstones | JSON object `{ defs: string[], programs: string[], routines: string[], workouts: string[], logs: string[], weightDates: string[] }` partitioned by UID and retained across logout/switch | `src/utils/fitnessSyncHelpers.ts` |
-| **`gl_deleted_ids_anon`** | Unauthenticated Tombstones | JSON object of tombstones for unauthenticated/offline sessions (cleared on login) | `src/utils/fitnessSyncHelpers.ts` |
-| **`gl_deleted_ids`** | Legacy Fallback Tombstones | Fallback tombstone key for backward compatibility | `src/utils/fitnessSyncHelpers.ts` |
+| **`gl_deleted_ids_${uid}`** | Scoped Sync Tombstones | JSON object `{ defs: string[], programs: string[], routines: string[], workouts: string[], logs: string[], weightDates: string[] }` partitioned by UID and retained across logout/switch | `src/utils/fitnessSyncHelpers.ts` (`src/utils/sync/tombstones.ts`) |
+| **`gl_deleted_ids_anon`** | Unauthenticated Tombstones | JSON object of tombstones for unauthenticated/offline sessions (cleared on login) | `src/utils/fitnessSyncHelpers.ts` (`src/utils/sync/tombstones.ts`) |
+| **`gl_deleted_ids`** | Legacy Fallback Tombstones | Fallback tombstone key for backward compatibility | `src/utils/fitnessSyncHelpers.ts` (`src/utils/sync/tombstones.ts`) |
 
 ### IndexedDB Stores (`gainlog_backups_db`, `DB_VERSION = 2`)
 

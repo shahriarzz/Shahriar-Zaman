@@ -7,7 +7,7 @@ import type {
   PeriodComparisonSummary,
   MovementPatternBalanceResult,
   AnalyticsTimeRange
-} from '../fitnessDerivedSelectors';
+} from '../derived/types';
 import { ALL_MUSCLE_GROUPS, MUSCLE_GROUP_LABELS, MuscleBalanceResult, MuscleGroup } from '../muscleIntelligence';
 import {
   isCompletedSession,

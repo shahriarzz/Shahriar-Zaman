@@ -263,4 +263,61 @@ describe('ARCHITECTURE Contract & Dependency Invariants', () => {
       });
     });
   });
+
+  describe('3. Acyclic Dependency Verification for Extracted Modules', () => {
+    it('enforces zero runtime or type-only circular dependencies across src/utils (except documented type bridge) and src/hooks/sync', () => {
+      const targetFiles = [
+        ...collectSourceFiles(path.join(srcRoot, 'utils')),
+        ...collectSourceFiles(path.join(srcRoot, 'hooks', 'sync')),
+      ];
+      const fileSet = new Set(targetFiles);
+      const graph = new Map<string, string[]>();
+
+      for (const file of targetFiles) {
+        const relFile = path.relative(rootDir, file).replace(/\\/g, '/');
+        const exceptions = DOCUMENTED_LAYER_EXCEPTIONS.get(relFile);
+        const deps = extractAstDependencies(file, fs.readFileSync(file, 'utf8'));
+        const edges: string[] = [];
+        for (const dep of deps) {
+          if (!dep.resolvedPath || !fileSet.has(dep.resolvedPath)) continue;
+          const token = dep.isTypeOnly ? `type:${dep.specifier}` : dep.specifier;
+          if (exceptions?.has(token)) continue;
+          edges.push(dep.resolvedPath);
+        }
+        graph.set(file, [...new Set(edges)]);
+      }
+
+      const color = new Map<string, number>();
+      const stack: string[] = [];
+      const cycles: string[] = [];
+
+      const dfs = (node: string) => {
+        color.set(node, 1);
+        stack.push(node);
+        for (const next of graph.get(node) ?? []) {
+          const state = color.get(next) ?? 0;
+          if (state === 1) {
+            const start = stack.indexOf(next);
+            cycles.push(
+              stack
+                .slice(start)
+                .concat(next)
+                .map((p) => path.relative(rootDir, p).replace(/\\/g, '/'))
+                .join(' -> ')
+            );
+          } else if (state === 0) {
+            dfs(next);
+          }
+        }
+        stack.pop();
+        color.set(node, 2);
+      };
+
+      for (const file of targetFiles) {
+        if ((color.get(file) ?? 0) === 0) dfs(file);
+      }
+
+      expect(cycles).toEqual([]);
+    });
+  });
 });

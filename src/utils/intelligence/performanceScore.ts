@@ -7,7 +7,7 @@ import {
   endOfWeek,
   eachDayOfInterval
 } from 'date-fns';
-import type { FitnessIndex, ExerciseIndexEntry } from '../fitnessDerivedSelectors';
+import type { FitnessIndex, ExerciseIndexEntry } from '../derived/types';
 import {
   isValidCalendarDate,
   resolveLocalCalendarDate

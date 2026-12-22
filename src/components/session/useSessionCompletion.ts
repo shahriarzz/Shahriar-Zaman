@@ -17,6 +17,7 @@ import { SessionPR, calculateSessionPRs } from '../../utils/sessionSelectors';
 import { formatWeight } from '../../utils/unitConversion';
 import { getProgrammedFinishStatus } from '../../utils/fitnessDerivedSelectors';
 import { haptics } from '../../utils/haptics';
+import type { ActiveSessionPersistenceResult } from '../../hooks/useActiveSession';
 import {
   SessionLifecycleEvent,
 } from '../../state/session/sessionMachine';
@@ -58,7 +59,7 @@ interface UseSessionCompletionOptions {
   addLog: (id: string, log: SessionLog) => Promise<{ success?: boolean; localPersisted?: boolean; error?: string }>;
   updateProgramSchedule: (programId: string, schedule: ProgramSchedule) => Promise<void>;
   updateCycleStart: (start: string) => Promise<void>;
-  clearActiveSession: () => void;
+  clearActiveSession: () => void | ActiveSessionPersistenceResult;
   recordCompletionLogId?: (logId: string) => void;
   cancelPendingFocus: () => void;
   confirm: (options: ConfirmOptions) => Promise<boolean>;
@@ -101,10 +102,18 @@ export function useSessionCompletion({
   const [finishAnimationCount, setFinishAnimationCount] = useState(0);
   const [isFinishAnimating, setIsFinishAnimating] = useState(false);
 
+  const isMountedRef = useRef(true);
   const prevAllExercisesDoneRef = useRef<boolean | null>(null);
   const finishAnimTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const finishInFlightRef = useRef<boolean>(false);
   const committedLogIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const executeFinishSession = async () => {
     if (finishInFlightRef.current || !activeRoutine || isSubmitting || isFinishing) return;
@@ -114,6 +123,7 @@ export function useSessionCompletion({
 
     try {
       flushActiveSessionRef.current?.();
+      const latestSets = sessionSetsRef.current;
       dispatchSessionLifecycle({
         type: 'REQUEST_FINISH',
         workoutId: activeRoutine.id,
@@ -123,7 +133,7 @@ export function useSessionCompletion({
       const substitutions = activeSessionRef.current?.exerciseSubstitutions;
       const extremeSets = detectExtremeCompletedSets({
         routine: activeRoutine,
-        sessionSets,
+        sessionSets: latestSets,
         defsMap,
         substitutions,
         existingSnapshots: activeSessionRef.current?.exerciseSnapshots,
@@ -139,14 +149,20 @@ export function useSessionCompletion({
           isDanger: true,
         });
         if (!proceed) {
-          dispatchSessionLifecycle({ type: 'VALIDATION_FAILED', reason: 'Abnormally high parameters cancelled' });
+          if (isMountedRef.current) {
+            dispatchSessionLifecycle({ type: 'VALIDATION_FAILED', reason: 'Abnormally high parameters cancelled' });
+          }
           return;
         }
       }
 
-      dispatchSessionLifecycle({ type: 'VALIDATION_PASSED' });
+      if (isMountedRef.current) {
+        dispatchSessionLifecycle({ type: 'VALIDATION_PASSED' });
+      }
       const elapsedSecs = startTime ? Math.floor((Date.now() - startTime) / 1000) : 0;
-      setFinishedDuration(elapsedSecs);
+      if (isMountedRef.current) {
+        setFinishedDuration(elapsedSecs);
+      }
       const calculatedDurationMinutes = Math.floor(elapsedSecs / 60);
 
       const effectiveStartTime = activeSessionRef.current?.startTime || startTime || Date.now();
@@ -159,16 +175,18 @@ export function useSessionCompletion({
 
       const existingPersistedLog = logs?.[logId];
       const alreadyPersistedLocally = Boolean(existingPersistedLog && existingPersistedLog.complete === true);
-      let summarySetsSource: Record<string, SetLog[]> = existingPersistedLog?.sets || sessionSets;
+      let summarySetsSource: Record<string, SetLog[]> = existingPersistedLog?.sets || latestSets;
+      let summarySnapshots = existingPersistedLog?.exerciseSnapshots ?? activeSessionRef.current?.exerciseSnapshots;
 
       if (!alreadyPersistedLocally) {
         const finalExerciseSnapshots = buildFinalExerciseSnapshots({
           routine: activeRoutine,
-          sessionSets,
+          sessionSets: latestSets,
           defsMap,
           substitutions,
           existingSnapshots: activeSessionRef.current?.exerciseSnapshots,
         });
+        summarySnapshots = finalExerciseSnapshots;
 
         const effectiveProgramId = activeSessionRef.current?.programId ?? activeProgram?.id ?? undefined;
         const activeScheduleOccurrenceId = activeSessionRef.current?.scheduleOccurrenceId;
@@ -180,7 +198,7 @@ export function useSessionCompletion({
           ...(activeScheduleOccurrenceId !== undefined ? { scheduleOccurrenceId: activeScheduleOccurrenceId } : {}),
           ...(activeScheduleSnapshot !== undefined ? { scheduleSnapshot: activeScheduleSnapshot } : {}),
           date: dk(),
-          sets: sessionSets,
+          sets: latestSets,
           complete: true,
           durationMinutes: calculatedDurationMinutes,
           routineSnapshot: activeSessionRef.current?.routineSnapshot ?? buildRoutineSnapshotSafe(activeRoutine),
@@ -192,13 +210,15 @@ export function useSessionCompletion({
 
         const detectedPRs = calculateSessionPRs({
           routine: activeRoutine,
-          sessionSets,
+          sessionSets: latestSets,
           exerciseDefinitions,
           exerciseSubstitutions: substitutions,
           getWeightPRForExercise,
           getE1RMPRForExercise,
         });
-        setSessionPRs(detectedPRs);
+        if (isMountedRef.current) {
+          setSessionPRs(detectedPRs);
+        }
 
         const persistResult = await addLog(logId, sanitizedLog);
         if (!persistResult || persistResult.success !== true || persistResult.localPersisted !== true) {
@@ -225,23 +245,31 @@ export function useSessionCompletion({
         }
       }
 
-      setFinishedSummary(
-        buildSessionFinishSummary({
-          routine: activeRoutine,
-          summarySetsSource,
-          exerciseDefinitions,
-          substitutions,
-          exerciseSnapshots: activeSessionRef.current?.exerciseSnapshots,
-        })
-      );
+      if (isMountedRef.current) {
+        setFinishedSummary(
+          buildSessionFinishSummary({
+            routine: activeRoutine,
+            summarySetsSource,
+            exerciseDefinitions,
+            substitutions,
+            exerciseSnapshots: summarySnapshots,
+          })
+        );
+      }
 
-      committedLogIdRef.current = null;
-      clearActiveSession();
-      dispatchSessionLifecycle({ type: 'COMMIT_SUCCEEDED', logId });
+      const clearResult = clearActiveSession();
+      if (!clearResult || clearResult.success !== false) {
+        committedLogIdRef.current = null;
+      }
+      if (isMountedRef.current) {
+        dispatchSessionLifecycle({ type: 'COMMIT_SUCCEEDED', logId });
+      }
     } catch (err: unknown) {
       console.error('Failed to persist session log:', err);
       const errMsg = err instanceof Error ? err.message : String(err);
-      dispatchSessionLifecycle({ type: 'COMMIT_FAILED', error: errMsg });
+      if (isMountedRef.current) {
+        dispatchSessionLifecycle({ type: 'COMMIT_FAILED', error: errMsg });
+      }
     } finally {
       finishInFlightRef.current = false;
     }

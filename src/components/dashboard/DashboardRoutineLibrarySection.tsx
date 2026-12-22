@@ -13,6 +13,7 @@ import {
   SHADOW,
   TYPOGRAPHY,
   CONTROL_HEIGHT,
+  TRANSITION,
 } from '../ui';
 import { cn } from '../../lib/utils';
 
@@ -85,7 +86,7 @@ export const DashboardRoutineLibrarySection: React.FC<DashboardRoutineLibrarySec
             SURFACE.recessed
           )}
           rightIcon={
-            <ChevronRight size={16} className={cn("text-zinc-500 transition-transform", isDropdownOpen && "rotate-90")} />
+            <ChevronRight size={16} className={cn("text-zinc-500", TRANSITION.transform, isDropdownOpen && "rotate-90")} />
           }
         >
           <span className="text-zinc-300">Browse All Routines</span>

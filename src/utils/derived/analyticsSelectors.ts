@@ -12,7 +12,6 @@ import {
 import {
   SessionLog,
   Routine,
-  TrainingProgram,
   LegacyWorkout,
   WorkoutType,
 } from '../../types/fitness';
@@ -26,7 +25,6 @@ import {
   getPreviousDateRange,
 } from '../fitnessCalculations';
 import {
-  ProgramScheduleResolver,
   buildProgramScheduleResolver,
 } from '../programSchedule';
 import {
@@ -53,12 +51,14 @@ import type {
   PeriodMetricComparison,
   PeriodRangeSummary,
   RepBandPRRecord,
+  TimeRangeAnalyticsProgramOptions,
   WeeklyAnalyticsTrendsResult,
   WeeklyBucketStatus,
   WeeklyCategoryGroupItem,
   WeeklyTrendBucket,
   WindowCadenceSummary,
 } from './types';
+export type { TimeRangeAnalyticsProgramOptions };
 import {
   ALL_MOVEMENT_PATTERN_CATEGORIES,
   computeCalendarTrainingStreak,
@@ -192,12 +192,6 @@ function aggregatePeriodRangeSummary(
     setsByCategory,
     muscleBalance
   };
-}
-
-export interface TimeRangeAnalyticsProgramOptions {
-  activeProgram?: TrainingProgram | null;
-  scheduleResolver?: ProgramScheduleResolver;
-  routines?: Map<string, Routine> | readonly Routine[] | null;
 }
 
 /**

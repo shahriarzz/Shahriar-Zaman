@@ -45,10 +45,10 @@ import type {
   LifetimeStats,
   MuscleDistributionStats,
   Selectable1RMExercise,
+  TimeRangeAnalyticsProgramOptions,
   WeightPRRecord,
   WeightSummaryData,
 } from './types';
-import type { TimeRangeAnalyticsProgramOptions } from './analyticsSelectors';
 
 export function selectSortedLogs(
   index: FitnessIndex

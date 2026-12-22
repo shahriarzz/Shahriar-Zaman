@@ -3,8 +3,11 @@ import {
   SetLog,
   ExerciseLoadMode,
   ExerciseTrackingMode,
+  Routine,
+  TrainingProgram,
 } from '../../types/fitness';
 import { DateRange, SparklineData } from '../fitnessCalculations';
+import type { ProgramScheduleResolver } from '../programSchedule';
 import {
   MuscleCategory,
   MovementPatternCategory,
@@ -417,4 +420,10 @@ export interface FitnessIndex {
   muscleAttributionCoverageByDate: Record<string, AttributionCoverageCounts>;
   lifetimeLastTrainedDateByMuscle: Record<MuscleGroup, string | null>;
   referenceTodayStr?: string;
+}
+
+export interface TimeRangeAnalyticsProgramOptions {
+  activeProgram?: TrainingProgram | null;
+  scheduleResolver?: ProgramScheduleResolver;
+  routines?: Map<string, Routine> | readonly Routine[] | null;
 }
