@@ -37,6 +37,10 @@ jobs:
       - name: Build production bundle
         run: npm run build
 
+      - name: Dependency security audit (production dependencies, advisory)
+        continue-on-error: true
+        run: npm run audit:security
+
   unit-tests:
     name: Unit Test Suite
     runs-on: ubuntu-24.04
@@ -78,6 +82,17 @@ jobs:
 
       - name: Run Fitness Performance Benchmarks
         run: npm run bench:performance -- --maxWorkers=1
+
+      - name: Run Performance Regression Gate
+        run: npm run bench:gate
+
+      - name: Upload Performance Gate JSON Artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: performance-benchmark-results
+          path: perf-results/benchmark-results.json
+          if-no-files-found: warn
 
   android-build:
     name: Android Debug APK Build

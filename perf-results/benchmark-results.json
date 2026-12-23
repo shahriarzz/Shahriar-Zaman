@@ -1,0 +1,1187 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-23T07:26:59.448Z",
+  "environment": {
+    "nodeVersion": "v22.24.0",
+    "platform": "linux",
+    "arch": "x64",
+    "cpuCount": 2
+  },
+  "thresholds": {
+    "warnThresholdPct": 10,
+    "failThresholdPct": 20,
+    "minNoiseFloorMs": 0.05
+  },
+  "summary": {
+    "total": 40,
+    "passed": 40,
+    "warnings": 0,
+    "failures": 0,
+    "newEntries": 0,
+    "overallStatus": "pass"
+  },
+  "results": [
+    {
+      "key": "buildFitnessIndex@100",
+      "tier": 100,
+      "operation": "buildFitnessIndex",
+      "batchSize": 5,
+      "warmups": 3,
+      "samplesMs": [
+        8.489097,
+        6.957728,
+        7.407545,
+        7.02311,
+        6.805202,
+        6.16045,
+        6.453579
+      ],
+      "medianMs": 6.957728,
+      "minMs": 6.16045,
+      "maxMs": 8.489097
+    },
+    {
+      "key": "selectLifetimeStats@100",
+      "tier": 100,
+      "operation": "selectLifetimeStats",
+      "batchSize": 500,
+      "warmups": 3,
+      "samplesMs": [
+        0.000071,
+        0.00007,
+        0.000071,
+        0.000686,
+        0.000055,
+        0.000051,
+        0.000041
+      ],
+      "medianMs": 0.00007,
+      "minMs": 0.000041,
+      "maxMs": 0.000686
+    },
+    {
+      "key": "selectTimeRangeAnalytics_30d@100",
+      "tier": 100,
+      "operation": "selectTimeRangeAnalytics_30d",
+      "batchSize": 5,
+      "warmups": 3,
+      "samplesMs": [
+        6.398471,
+        7.183835,
+        7.330413,
+        6.44174,
+        5.900659,
+        5.810709,
+        5.498198
+      ],
+      "medianMs": 6.398471,
+      "minMs": 5.498198,
+      "maxMs": 7.330413
+    },
+    {
+      "key": "selectTimeRangeAnalytics_90d@100",
+      "tier": 100,
+      "operation": "selectTimeRangeAnalytics_90d",
+      "batchSize": 5,
+      "warmups": 3,
+      "samplesMs": [
+        10.373653,
+        8.681707,
+        8.308975,
+        8.432499,
+        8.214555,
+        8.225973,
+        7.809576
+      ],
+      "medianMs": 8.308975,
+      "minMs": 7.809576,
+      "maxMs": 10.373653
+    },
+    {
+      "key": "selectTimeRangeAnalytics_all@100",
+      "tier": 100,
+      "operation": "selectTimeRangeAnalytics_all",
+      "batchSize": 5,
+      "warmups": 3,
+      "samplesMs": [
+        6.789203,
+        7.12559,
+        7.246795,
+        7.018781,
+        7.132851,
+        7.494699,
+        7.757548
+      ],
+      "medianMs": 7.132851,
+      "minMs": 6.789203,
+      "maxMs": 7.757548
+    },
+    {
+      "key": "selectMuscleBalanceForRange_90d@100",
+      "tier": 100,
+      "operation": "selectMuscleBalanceForRange_90d",
+      "batchSize": 10,
+      "warmups": 3,
+      "samplesMs": [
+        0.108923,
+        0.102695,
+        0.105232,
+        0.10918,
+        0.110113,
+        0.105064,
+        0.107778
+      ],
+      "medianMs": 0.107778,
+      "minMs": 0.102695,
+      "maxMs": 0.110113
+    },
+    {
+      "key": "selectWeightPRs@100",
+      "tier": 100,
+      "operation": "selectWeightPRs",
+      "batchSize": 200,
+      "warmups": 3,
+      "samplesMs": [
+        0.000062,
+        0.000059,
+        0.000059,
+        0.000068,
+        0.000068,
+        0.000059,
+        0.000059
+      ],
+      "medianMs": 0.000059,
+      "minMs": 0.000059,
+      "maxMs": 0.000068
+    },
+    {
+      "key": "selectE1RMPRs@100",
+      "tier": 100,
+      "operation": "selectE1RMPRs",
+      "batchSize": 200,
+      "warmups": 3,
+      "samplesMs": [
+        0.000062,
+        0.000059,
+        0.000059,
+        0.000066,
+        0.000059,
+        0.000094,
+        0.000059
+      ],
+      "medianMs": 0.000059,
+      "minMs": 0.000059,
+      "maxMs": 0.000094
+    },
+    {
+      "key": "JSON.stringify_snapshot@100",
+      "tier": 100,
+      "operation": "JSON.stringify_snapshot",
+      "batchSize": 10,
+      "warmups": 3,
+      "samplesMs": [
+        0.932704,
+        0.938021,
+        0.956279,
+        1.041672,
+        1.026002,
+        0.943608,
+        1.109234
+      ],
+      "medianMs": 0.956279,
+      "minMs": 0.932704,
+      "maxMs": 1.109234
+    },
+    {
+      "key": "persistFitnessDatabase@100",
+      "tier": 100,
+      "operation": "persistFitnessDatabase",
+      "batchSize": 10,
+      "warmups": 3,
+      "samplesMs": [
+        0.95263,
+        0.946325,
+        0.970221,
+        0.999861,
+        1.019467,
+        1.109007,
+        1.077189
+      ],
+      "medianMs": 0.999861,
+      "minMs": 0.946325,
+      "maxMs": 1.109007
+    },
+    {
+      "key": "buildFitnessIndex@1000",
+      "tier": 1000,
+      "operation": "buildFitnessIndex",
+      "batchSize": 1,
+      "warmups": 3,
+      "samplesMs": [
+        72.986822,
+        78.983824,
+        83.758274,
+        80.062145,
+        91.54126,
+        95.391381,
+        71.561448
+      ],
+      "medianMs": 80.062145,
+      "minMs": 71.561448,
+      "maxMs": 95.391381
+    },
+    {
+      "key": "selectLifetimeStats@1000",
+      "tier": 1000,
+      "operation": "selectLifetimeStats",
+      "batchSize": 500,
+      "warmups": 3,
+      "samplesMs": [
+        0.000247,
+        0.000032,
+        0.000034,
+        0.000033,
+        0.000033,
+        0.000032,
+        0.000032
+      ],
+      "medianMs": 0.000033,
+      "minMs": 0.000032,
+      "maxMs": 0.000247
+    },
+    {
+      "key": "selectTimeRangeAnalytics_30d@1000",
+      "tier": 1000,
+      "operation": "selectTimeRangeAnalytics_30d",
+      "batchSize": 1,
+      "warmups": 3,
+      "samplesMs": [
+        41.469856,
+        40.427378,
+        48.710257,
+        39.315452,
+        38.524814,
+        38.156089,
+        37.701112
+      ],
+      "medianMs": 39.315452,
+      "minMs": 37.701112,
+      "maxMs": 48.710257
+    },
+    {
+      "key": "selectTimeRangeAnalytics_90d@1000",
+      "tier": 1000,
+      "operation": "selectTimeRangeAnalytics_90d",
+      "batchSize": 1,
+      "warmups": 3,
+      "samplesMs": [
+        50.208245,
+        56.856652,
+        50.295965,
+        45.693266,
+        47.731374,
+        44.387948,
+        46.327964
+      ],
+      "medianMs": 47.731374,
+      "minMs": 44.387948,
+      "maxMs": 56.856652
+    },
+    {
+      "key": "selectTimeRangeAnalytics_all@1000",
+      "tier": 1000,
+      "operation": "selectTimeRangeAnalytics_all",
+      "batchSize": 1,
+      "warmups": 3,
+      "samplesMs": [
+        83.626563,
+        71.911363,
+        72.488698,
+        72.077842,
+        70.572515,
+        71.307306,
+        86.368192
+      ],
+      "medianMs": 72.077842,
+      "minMs": 70.572515,
+      "maxMs": 86.368192
+    },
+    {
+      "key": "selectMuscleBalanceForRange_90d@1000",
+      "tier": 1000,
+      "operation": "selectMuscleBalanceForRange_90d",
+      "batchSize": 10,
+      "warmups": 3,
+      "samplesMs": [
+        0.235506,
+        0.233281,
+        0.256437,
+        0.237563,
+        0.250105,
+        0.226243,
+        0.22968
+      ],
+      "medianMs": 0.235506,
+      "minMs": 0.226243,
+      "maxMs": 0.256437
+    },
+    {
+      "key": "selectWeightPRs@1000",
+      "tier": 1000,
+      "operation": "selectWeightPRs",
+      "batchSize": 200,
+      "warmups": 3,
+      "samplesMs": [
+        0.000044,
+        0.000044,
+        0.00067,
+        0.000045,
+        0.000043,
+        0.000046,
+        0.00005
+      ],
+      "medianMs": 0.000045,
+      "minMs": 0.000043,
+      "maxMs": 0.00067
+    },
+    {
+      "key": "selectE1RMPRs@1000",
+      "tier": 1000,
+      "operation": "selectE1RMPRs",
+      "batchSize": 200,
+      "warmups": 3,
+      "samplesMs": [
+        0.000043,
+        0.000042,
+        0.000208,
+        0.000042,
+        0.000042,
+        0.000042,
+        0.000044
+      ],
+      "medianMs": 0.000042,
+      "minMs": 0.000042,
+      "maxMs": 0.000208
+    },
+    {
+      "key": "JSON.stringify_snapshot@1000",
+      "tier": 1000,
+      "operation": "JSON.stringify_snapshot",
+      "batchSize": 1,
+      "warmups": 3,
+      "samplesMs": [
+        11.985742,
+        10.942583,
+        12.329988,
+        10.193112,
+        13.265478,
+        10.643921,
+        10.547299
+      ],
+      "medianMs": 10.942583,
+      "minMs": 10.193112,
+      "maxMs": 13.265478
+    },
+    {
+      "key": "persistFitnessDatabase@1000",
+      "tier": 1000,
+      "operation": "persistFitnessDatabase",
+      "batchSize": 1,
+      "warmups": 3,
+      "samplesMs": [
+        9.702868,
+        9.845166,
+        9.672262,
+        10.224039,
+        10.616374,
+        9.896817,
+        9.748676
+      ],
+      "medianMs": 9.845166,
+      "minMs": 9.672262,
+      "maxMs": 10.616374
+    },
+    {
+      "key": "buildFitnessIndex@5000",
+      "tier": 5000,
+      "operation": "buildFitnessIndex",
+      "batchSize": 1,
+      "warmups": 3,
+      "samplesMs": [
+        352.488571,
+        399.055825,
+        415.572194,
+        429.460442,
+        395.096548,
+        425.459768,
+        411.975305
+      ],
+      "medianMs": 411.975305,
+      "minMs": 352.488571,
+      "maxMs": 429.460442
+    },
+    {
+      "key": "selectLifetimeStats@5000",
+      "tier": 5000,
+      "operation": "selectLifetimeStats",
+      "batchSize": 500,
+      "warmups": 3,
+      "samplesMs": [
+        0.000033,
+        0.000032,
+        0.000032,
+        0.000032,
+        0.000032,
+        0.000033,
+        0.000032
+      ],
+      "medianMs": 0.000032,
+      "minMs": 0.000032,
+      "maxMs": 0.000033
+    },
+    {
+      "key": "selectTimeRangeAnalytics_30d@5000",
+      "tier": 5000,
+      "operation": "selectTimeRangeAnalytics_30d",
+      "batchSize": 1,
+      "warmups": 3,
+      "samplesMs": [
+        233.947583,
+        193.747992,
+        196.384606,
+        226.722257,
+        214.545185,
+        217.899616,
+        203.642874
+      ],
+      "medianMs": 214.545185,
+      "minMs": 193.747992,
+      "maxMs": 233.947583
+    },
+    {
+      "key": "selectTimeRangeAnalytics_90d@5000",
+      "tier": 5000,
+      "operation": "selectTimeRangeAnalytics_90d",
+      "batchSize": 1,
+      "warmups": 3,
+      "samplesMs": [
+        199.295886,
+        225.483805,
+        212.805218,
+        220.595609,
+        211.712892,
+        192.12373,
+        235.449401
+      ],
+      "medianMs": 212.805218,
+      "minMs": 192.12373,
+      "maxMs": 235.449401
+    },
+    {
+      "key": "selectTimeRangeAnalytics_all@5000",
+      "tier": 5000,
+      "operation": "selectTimeRangeAnalytics_all",
+      "batchSize": 1,
+      "warmups": 3,
+      "samplesMs": [
+        429.037916,
+        441.162538,
+        423.271468,
+        390.555703,
+        419.157812,
+        394.253162,
+        376.356956
+      ],
+      "medianMs": 419.157812,
+      "minMs": 376.356956,
+      "maxMs": 441.162538
+    },
+    {
+      "key": "selectMuscleBalanceForRange_90d@5000",
+      "tier": 5000,
+      "operation": "selectMuscleBalanceForRange_90d",
+      "batchSize": 2,
+      "warmups": 3,
+      "samplesMs": [
+        1.01679,
+        1.460784,
+        1.218603,
+        1.187442,
+        1.07314,
+        0.972643,
+        0.950844
+      ],
+      "medianMs": 1.07314,
+      "minMs": 0.950844,
+      "maxMs": 1.460784
+    },
+    {
+      "key": "selectWeightPRs@5000",
+      "tier": 5000,
+      "operation": "selectWeightPRs",
+      "batchSize": 200,
+      "warmups": 3,
+      "samplesMs": [
+        0.000033,
+        0.000032,
+        0.000032,
+        0.000033,
+        0.000033,
+        0.000033,
+        0.000033
+      ],
+      "medianMs": 0.000033,
+      "minMs": 0.000032,
+      "maxMs": 0.000033
+    },
+    {
+      "key": "selectE1RMPRs@5000",
+      "tier": 5000,
+      "operation": "selectE1RMPRs",
+      "batchSize": 200,
+      "warmups": 3,
+      "samplesMs": [
+        0.000033,
+        0.000033,
+        0.000033,
+        0.000033,
+        0.000033,
+        0.000033,
+        0.000033
+      ],
+      "medianMs": 0.000033,
+      "minMs": 0.000033,
+      "maxMs": 0.000033
+    },
+    {
+      "key": "JSON.stringify_snapshot@5000",
+      "tier": 5000,
+      "operation": "JSON.stringify_snapshot",
+      "batchSize": 1,
+      "warmups": 3,
+      "samplesMs": [
+        52.532259,
+        53.539116,
+        50.255071,
+        52.689635,
+        52.080801,
+        50.117437,
+        49.29796
+      ],
+      "medianMs": 52.080801,
+      "minMs": 49.29796,
+      "maxMs": 53.539116
+    },
+    {
+      "key": "persistFitnessDatabase@5000",
+      "tier": 5000,
+      "operation": "persistFitnessDatabase",
+      "batchSize": 1,
+      "warmups": 3,
+      "samplesMs": [
+        49.918751,
+        57.511934,
+        51.343655,
+        52.962651,
+        50.444036,
+        50.879654,
+        50.550431
+      ],
+      "medianMs": 50.879654,
+      "minMs": 49.918751,
+      "maxMs": 57.511934
+    },
+    {
+      "key": "buildFitnessIndex@10000",
+      "tier": 10000,
+      "operation": "buildFitnessIndex",
+      "batchSize": 1,
+      "warmups": 3,
+      "samplesMs": [
+        714.506545,
+        782.979647,
+        831.65188,
+        857.176159,
+        904.336287,
+        699.830691,
+        662.47205
+      ],
+      "medianMs": 782.979647,
+      "minMs": 662.47205,
+      "maxMs": 904.336287
+    },
+    {
+      "key": "selectLifetimeStats@10000",
+      "tier": 10000,
+      "operation": "selectLifetimeStats",
+      "batchSize": 500,
+      "warmups": 3,
+      "samplesMs": [
+        0.000033,
+        0.000379,
+        0.000032,
+        0.000035,
+        0.000032,
+        0.000033,
+        0.000033
+      ],
+      "medianMs": 0.000033,
+      "minMs": 0.000032,
+      "maxMs": 0.000379
+    },
+    {
+      "key": "selectTimeRangeAnalytics_30d@10000",
+      "tier": 10000,
+      "operation": "selectTimeRangeAnalytics_30d",
+      "batchSize": 1,
+      "warmups": 3,
+      "samplesMs": [
+        381.060328,
+        369.759532,
+        389.692836,
+        424.326308,
+        394.670194,
+        376.884093,
+        406.669052
+      ],
+      "medianMs": 389.692836,
+      "minMs": 369.759532,
+      "maxMs": 424.326308
+    },
+    {
+      "key": "selectTimeRangeAnalytics_90d@10000",
+      "tier": 10000,
+      "operation": "selectTimeRangeAnalytics_90d",
+      "batchSize": 1,
+      "warmups": 3,
+      "samplesMs": [
+        381.205208,
+        401.520077,
+        423.492618,
+        387.239925,
+        401.708641,
+        377.552089,
+        405.960323
+      ],
+      "medianMs": 401.520077,
+      "minMs": 377.552089,
+      "maxMs": 423.492618
+    },
+    {
+      "key": "selectTimeRangeAnalytics_all@10000",
+      "tier": 10000,
+      "operation": "selectTimeRangeAnalytics_all",
+      "batchSize": 1,
+      "warmups": 3,
+      "samplesMs": [
+        854.944901,
+        811.465613,
+        819.97798,
+        822.547905,
+        791.963945,
+        827.160084,
+        859.44659
+      ],
+      "medianMs": 822.547905,
+      "minMs": 791.963945,
+      "maxMs": 859.44659
+    },
+    {
+      "key": "selectMuscleBalanceForRange_90d@10000",
+      "tier": 10000,
+      "operation": "selectMuscleBalanceForRange_90d",
+      "batchSize": 2,
+      "warmups": 3,
+      "samplesMs": [
+        2.363015,
+        2.406923,
+        3.715779,
+        2.548649,
+        2.631146,
+        2.326019,
+        2.514401
+      ],
+      "medianMs": 2.514401,
+      "minMs": 2.326019,
+      "maxMs": 3.715779
+    },
+    {
+      "key": "selectWeightPRs@10000",
+      "tier": 10000,
+      "operation": "selectWeightPRs",
+      "batchSize": 200,
+      "warmups": 3,
+      "samplesMs": [
+        0.000059,
+        0.000792,
+        0.000036,
+        0.000044,
+        0.000036,
+        0.000048,
+        0.000033
+      ],
+      "medianMs": 0.000044,
+      "minMs": 0.000033,
+      "maxMs": 0.000792
+    },
+    {
+      "key": "selectE1RMPRs@10000",
+      "tier": 10000,
+      "operation": "selectE1RMPRs",
+      "batchSize": 200,
+      "warmups": 3,
+      "samplesMs": [
+        0.000053,
+        0.000336,
+        0.000052,
+        0.000053,
+        0.000056,
+        0.00006,
+        0.000058
+      ],
+      "medianMs": 0.000056,
+      "minMs": 0.000052,
+      "maxMs": 0.000336
+    },
+    {
+      "key": "JSON.stringify_snapshot@10000",
+      "tier": 10000,
+      "operation": "JSON.stringify_snapshot",
+      "batchSize": 1,
+      "warmups": 3,
+      "samplesMs": [
+        98.719953,
+        98.642089,
+        98.268228,
+        100.165697,
+        106.157603,
+        101.031152,
+        98.976923
+      ],
+      "medianMs": 98.976923,
+      "minMs": 98.268228,
+      "maxMs": 106.157603
+    },
+    {
+      "key": "persistFitnessDatabase@10000",
+      "tier": 10000,
+      "operation": "persistFitnessDatabase",
+      "batchSize": 1,
+      "warmups": 3,
+      "samplesMs": [
+        97.738951,
+        110.251995,
+        236.193199,
+        101.623004,
+        101.563954,
+        106.674792,
+        99.426997
+      ],
+      "medianMs": 101.623004,
+      "minMs": 97.738951,
+      "maxMs": 236.193199
+    }
+  ],
+  "comparisons": [
+    {
+      "key": "buildFitnessIndex@100",
+      "tier": 100,
+      "operation": "buildFitnessIndex",
+      "baselineMs": 6.957728,
+      "currentMs": 6.957728,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectLifetimeStats@100",
+      "tier": 100,
+      "operation": "selectLifetimeStats",
+      "baselineMs": 0.00007,
+      "currentMs": 0.00007,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectTimeRangeAnalytics_30d@100",
+      "tier": 100,
+      "operation": "selectTimeRangeAnalytics_30d",
+      "baselineMs": 6.398471,
+      "currentMs": 6.398471,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectTimeRangeAnalytics_90d@100",
+      "tier": 100,
+      "operation": "selectTimeRangeAnalytics_90d",
+      "baselineMs": 8.308975,
+      "currentMs": 8.308975,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectTimeRangeAnalytics_all@100",
+      "tier": 100,
+      "operation": "selectTimeRangeAnalytics_all",
+      "baselineMs": 7.132851,
+      "currentMs": 7.132851,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectMuscleBalanceForRange_90d@100",
+      "tier": 100,
+      "operation": "selectMuscleBalanceForRange_90d",
+      "baselineMs": 0.107778,
+      "currentMs": 0.107778,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectWeightPRs@100",
+      "tier": 100,
+      "operation": "selectWeightPRs",
+      "baselineMs": 0.000059,
+      "currentMs": 0.000059,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectE1RMPRs@100",
+      "tier": 100,
+      "operation": "selectE1RMPRs",
+      "baselineMs": 0.000059,
+      "currentMs": 0.000059,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "JSON.stringify_snapshot@100",
+      "tier": 100,
+      "operation": "JSON.stringify_snapshot",
+      "baselineMs": 0.956279,
+      "currentMs": 0.956279,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "persistFitnessDatabase@100",
+      "tier": 100,
+      "operation": "persistFitnessDatabase",
+      "baselineMs": 0.999861,
+      "currentMs": 0.999861,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "buildFitnessIndex@1000",
+      "tier": 1000,
+      "operation": "buildFitnessIndex",
+      "baselineMs": 80.062145,
+      "currentMs": 80.062145,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectLifetimeStats@1000",
+      "tier": 1000,
+      "operation": "selectLifetimeStats",
+      "baselineMs": 0.000033,
+      "currentMs": 0.000033,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectTimeRangeAnalytics_30d@1000",
+      "tier": 1000,
+      "operation": "selectTimeRangeAnalytics_30d",
+      "baselineMs": 39.315452,
+      "currentMs": 39.315452,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectTimeRangeAnalytics_90d@1000",
+      "tier": 1000,
+      "operation": "selectTimeRangeAnalytics_90d",
+      "baselineMs": 47.731374,
+      "currentMs": 47.731374,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectTimeRangeAnalytics_all@1000",
+      "tier": 1000,
+      "operation": "selectTimeRangeAnalytics_all",
+      "baselineMs": 72.077842,
+      "currentMs": 72.077842,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectMuscleBalanceForRange_90d@1000",
+      "tier": 1000,
+      "operation": "selectMuscleBalanceForRange_90d",
+      "baselineMs": 0.235506,
+      "currentMs": 0.235506,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectWeightPRs@1000",
+      "tier": 1000,
+      "operation": "selectWeightPRs",
+      "baselineMs": 0.000045,
+      "currentMs": 0.000045,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectE1RMPRs@1000",
+      "tier": 1000,
+      "operation": "selectE1RMPRs",
+      "baselineMs": 0.000042,
+      "currentMs": 0.000042,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "JSON.stringify_snapshot@1000",
+      "tier": 1000,
+      "operation": "JSON.stringify_snapshot",
+      "baselineMs": 10.942583,
+      "currentMs": 10.942583,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "persistFitnessDatabase@1000",
+      "tier": 1000,
+      "operation": "persistFitnessDatabase",
+      "baselineMs": 9.845166,
+      "currentMs": 9.845166,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "buildFitnessIndex@5000",
+      "tier": 5000,
+      "operation": "buildFitnessIndex",
+      "baselineMs": 411.975305,
+      "currentMs": 411.975305,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectLifetimeStats@5000",
+      "tier": 5000,
+      "operation": "selectLifetimeStats",
+      "baselineMs": 0.000032,
+      "currentMs": 0.000032,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectTimeRangeAnalytics_30d@5000",
+      "tier": 5000,
+      "operation": "selectTimeRangeAnalytics_30d",
+      "baselineMs": 214.545185,
+      "currentMs": 214.545185,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectTimeRangeAnalytics_90d@5000",
+      "tier": 5000,
+      "operation": "selectTimeRangeAnalytics_90d",
+      "baselineMs": 212.805218,
+      "currentMs": 212.805218,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectTimeRangeAnalytics_all@5000",
+      "tier": 5000,
+      "operation": "selectTimeRangeAnalytics_all",
+      "baselineMs": 419.157812,
+      "currentMs": 419.157812,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectMuscleBalanceForRange_90d@5000",
+      "tier": 5000,
+      "operation": "selectMuscleBalanceForRange_90d",
+      "baselineMs": 1.07314,
+      "currentMs": 1.07314,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectWeightPRs@5000",
+      "tier": 5000,
+      "operation": "selectWeightPRs",
+      "baselineMs": 0.000033,
+      "currentMs": 0.000033,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectE1RMPRs@5000",
+      "tier": 5000,
+      "operation": "selectE1RMPRs",
+      "baselineMs": 0.000033,
+      "currentMs": 0.000033,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "JSON.stringify_snapshot@5000",
+      "tier": 5000,
+      "operation": "JSON.stringify_snapshot",
+      "baselineMs": 52.080801,
+      "currentMs": 52.080801,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "persistFitnessDatabase@5000",
+      "tier": 5000,
+      "operation": "persistFitnessDatabase",
+      "baselineMs": 50.879654,
+      "currentMs": 50.879654,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "buildFitnessIndex@10000",
+      "tier": 10000,
+      "operation": "buildFitnessIndex",
+      "baselineMs": 782.979647,
+      "currentMs": 782.979647,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectLifetimeStats@10000",
+      "tier": 10000,
+      "operation": "selectLifetimeStats",
+      "baselineMs": 0.000033,
+      "currentMs": 0.000033,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectTimeRangeAnalytics_30d@10000",
+      "tier": 10000,
+      "operation": "selectTimeRangeAnalytics_30d",
+      "baselineMs": 389.692836,
+      "currentMs": 389.692836,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectTimeRangeAnalytics_90d@10000",
+      "tier": 10000,
+      "operation": "selectTimeRangeAnalytics_90d",
+      "baselineMs": 401.520077,
+      "currentMs": 401.520077,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectTimeRangeAnalytics_all@10000",
+      "tier": 10000,
+      "operation": "selectTimeRangeAnalytics_all",
+      "baselineMs": 822.547905,
+      "currentMs": 822.547905,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectMuscleBalanceForRange_90d@10000",
+      "tier": 10000,
+      "operation": "selectMuscleBalanceForRange_90d",
+      "baselineMs": 2.514401,
+      "currentMs": 2.514401,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectWeightPRs@10000",
+      "tier": 10000,
+      "operation": "selectWeightPRs",
+      "baselineMs": 0.000044,
+      "currentMs": 0.000044,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "selectE1RMPRs@10000",
+      "tier": 10000,
+      "operation": "selectE1RMPRs",
+      "baselineMs": 0.000056,
+      "currentMs": 0.000056,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "JSON.stringify_snapshot@10000",
+      "tier": 10000,
+      "operation": "JSON.stringify_snapshot",
+      "baselineMs": 98.976923,
+      "currentMs": 98.976923,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    },
+    {
+      "key": "persistFitnessDatabase@10000",
+      "tier": 10000,
+      "operation": "persistFitnessDatabase",
+      "baselineMs": 101.623004,
+      "currentMs": 101.623004,
+      "deltaMs": 0,
+      "deltaPct": 0,
+      "status": "pass"
+    }
+  ]
+}

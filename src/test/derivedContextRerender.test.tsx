@@ -3,7 +3,7 @@ import React, { Profiler, act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FitnessContext, FitnessContextType } from '../context/FitnessContext';
-import { FitnessDerivedProvider } from '../context/FitnessDerivedContext';
+import { FitnessDerivedProvider, useWeightSummary } from '../context/FitnessDerivedContext';
 import { ActiveSessionProvider, useActiveSessionContext } from '../context/ActiveSessionContext';
 import { useFitnessDerivedData } from '../hooks/useFitnessDerivedData';
 import { useDashboardData } from '../hooks/useDashboardData';
@@ -141,11 +141,16 @@ describe('DerivedContext Rerender Isolation Profiler', () => {
       records.push({ id, phase, actualDuration });
     };
 
-    const counts = { derived: 0, dashboard: 0 };
+    const counts = { derived: 0, dashboard: 0, weightOnly: 0 };
     const CountingDerivedConsumer = React.memo(function CountingDerivedConsumer() {
       counts.derived += 1;
       const { sessionCount, totalVolume } = useFitnessDerivedData();
       return <div data-testid="derived-consumer">{sessionCount}:{totalVolume}</div>;
+    });
+    const CountingWeightOnlyConsumer = React.memo(function CountingWeightOnlyConsumer() {
+      counts.weightOnly += 1;
+      const weightSummary = useWeightSummary();
+      return <div data-testid="weight-only-consumer">{weightSummary.currentWeight}</div>;
     });
     const CountingDashboardConsumer = React.memo(function CountingDashboardConsumer() {
       counts.dashboard += 1;
@@ -172,6 +177,9 @@ describe('DerivedContext Rerender Isolation Profiler', () => {
               <Profiler id="derived-only" onRender={onRender}>
                 <CountingDerivedConsumer />
               </Profiler>
+              <Profiler id="weight-only" onRender={onRender}>
+                <CountingWeightOnlyConsumer />
+              </Profiler>
               <Profiler id="dashboard-weight" onRender={onRender}>
                 <CountingDashboardConsumer />
               </Profiler>
@@ -181,28 +189,37 @@ describe('DerivedContext Rerender Isolation Profiler', () => {
       );
     };
 
-    const summarize = (label: string, startIdx: number, prevD: number, prevW: number) => {
+    const summarize = (
+      label: string,
+      startIdx: number,
+      prevD: number,
+      prevW: number,
+      prevWO: number
+    ) => {
       const slice = records.slice(startIdx);
       const dMs = slice.filter((r) => r.id === 'derived-only').reduce((a, b) => a + b.actualDuration, 0);
       const wMs = slice.filter((r) => r.id === 'dashboard-weight').reduce((a, b) => a + b.actualDuration, 0);
+      const woMs = slice.filter((r) => r.id === 'weight-only').reduce((a, b) => a + b.actualDuration, 0);
       const derivedCount = counts.derived - prevD;
       const dashCount = counts.dashboard - prevW;
+      const weightOnlyCount = counts.weightOnly - prevWO;
       console.log(
-        `[PROFILER] ${label}: derived-only renders=${derivedCount} (${dMs.toFixed(2)}ms), dashboard-weight renders=${dashCount} (${wMs.toFixed(2)}ms)`
+        `[PROFILER] ${label}: derived-only renders=${derivedCount} (${dMs.toFixed(2)}ms), weight-only renders=${weightOnlyCount} (${woMs.toFixed(2)}ms), dashboard-weight renders=${dashCount} (${wMs.toFixed(2)}ms)`
       );
-      return { derivedCount, dashCount, dMs, wMs };
+      return { derivedCount, dashCount, weightOnlyCount, dMs, wMs, woMs };
     };
 
     root = createRoot(container);
     act(() => {
       root!.render(<Host />);
     });
-    summarize('mount', 0, 0, 0);
+    summarize('mount', 0, 0, 0, 0);
 
     // 1. Bodyweight-only update
     let mark = records.length;
     let prevD = counts.derived;
     let prevW = counts.dashboard;
+    let prevWO = counts.weightOnly;
     const bwCtx = {
       ...baseCtx,
       appState: {
@@ -213,7 +230,7 @@ describe('DerivedContext Rerender Isolation Profiler', () => {
     act(() => {
       setCtxExternal?.(bwCtx);
     });
-    const bwStats = summarize('bodyweight-only', mark, prevD, prevW);
+    const bwStats = summarize('bodyweight-only', mark, prevD, prevW, prevWO);
 
     // 2. Single set update during active session
     act(() => {
@@ -228,6 +245,7 @@ describe('DerivedContext Rerender Isolation Profiler', () => {
     mark = records.length;
     prevD = counts.derived;
     prevW = counts.dashboard;
+    prevWO = counts.weightOnly;
     act(() => {
       sessionApi?.updateActiveSessionSets((prev) => {
         const firstKey = Object.keys(prev)[0];
@@ -238,12 +256,13 @@ describe('DerivedContext Rerender Isolation Profiler', () => {
         };
       });
     });
-    const setStats = summarize('single-set-update', mark, prevD, prevW);
+    const setStats = summarize('single-set-update', mark, prevD, prevW, prevWO);
 
     // 3. New completed session
     mark = records.length;
     prevD = counts.derived;
     prevW = counts.dashboard;
+    prevWO = counts.weightOnly;
     const newLog: SessionLog = makeTestSessionLog({
       id: 'log_2',
       routineId: 'rt_1',
@@ -257,12 +276,13 @@ describe('DerivedContext Rerender Isolation Profiler', () => {
     act(() => {
       setCtxExternal?.({ ...bwCtx, logs: { ...bwCtx.logs, [newLog.id]: newLog } });
     });
-    const sessionStats = summarize('new-completed-session', mark, prevD, prevW);
+    const sessionStats = summarize('new-completed-session', mark, prevD, prevW, prevWO);
 
     // 4. Routine metadata update
     mark = records.length;
     prevD = counts.derived;
     prevW = counts.dashboard;
+    prevWO = counts.weightOnly;
     act(() => {
       setCtxExternal?.({
         ...bwCtx,
@@ -270,12 +290,21 @@ describe('DerivedContext Rerender Isolation Profiler', () => {
         routines: [{ ...bwCtx.routines[0], name: 'Push A Updated' }],
       });
     });
-    const routineStats = summarize('routine-metadata-update', mark, prevD, prevW);
+    const routineStats = summarize('routine-metadata-update', mark, prevD, prevW, prevWO);
 
+    // Derived-only stays isolated from bodyweight & active set updates
     expect(bwStats.derivedCount).toBe(0);
-    expect(bwStats.dashCount).toBeGreaterThanOrEqual(1);
     expect(setStats.derivedCount).toBe(0);
     expect(sessionStats.derivedCount).toBeGreaterThanOrEqual(1);
     expect(routineStats.derivedCount).toBeGreaterThanOrEqual(1);
+
+    // Weight-only consumer updates on bodyweight, NEVER on active sets / session logs / routine metadata
+    expect(bwStats.weightOnlyCount).toBeGreaterThanOrEqual(1);
+    expect(setStats.weightOnlyCount).toBe(0);
+    expect(sessionStats.weightOnlyCount).toBe(0);
+    expect(routineStats.weightOnlyCount).toBe(0);
+
+    // Full dashboard consumer updates on bodyweight
+    expect(bwStats.dashCount).toBeGreaterThanOrEqual(1);
   });
 });

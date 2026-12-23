@@ -34,7 +34,7 @@ import { HistorySessionDetail } from './HistorySessionDetail';
 import { HistorySessionEditForm } from './HistorySessionEditForm';
 import { HistoryEditableSetField } from './useHistorySessionEditor';
 
-export interface HistorySessionsSectionProps {
+export interface HistorySessionsListData {
   sortedLogs: SessionLog[];
   filteredSessions: SessionLog[];
   visibleSessions: SessionLog[];
@@ -47,8 +47,21 @@ export interface HistorySessionsSectionProps {
   exerciseMetaById: Map<string, ResolvedExerciseMeta>;
   exerciseIndex: Map<string, ExerciseIndexEntry>;
   partitionedPRs: PartitionedPREvents;
+}
+
+export interface HistorySessionsNavigationProps {
   expandedDate: string | null;
   selectedExKey: string | null;
+  onToggleShowAllSessions: () => void;
+  onClearFilter: () => void;
+  onToggleExpandSession: (sessionId: string, isExpanded: boolean) => void;
+  onStartEditSession: (session: SessionLog) => void;
+  onDeleteSession: (sessionId: string) => void;
+  onSelectExKey: (exKey: string | null) => void;
+  onOpenExerciseFromSession: (normId: string) => void;
+}
+
+export interface HistorySessionsEditState {
   editingLogId: string | null;
   editSessionState: SessionLog | null;
   editWeightInputs: Record<string, string>;
@@ -58,17 +71,9 @@ export interface HistorySessionsSectionProps {
   editVerifyCheckboxId: string;
   editSaveError: string | null;
   isSavingEdit: boolean;
-  unitSystem: UnitSystem;
-  distanceUnit: DistanceUnit;
-  unitLabel: string;
-  shouldReduceMotion: boolean | null;
-  onToggleShowAllSessions: () => void;
-  onClearFilter: () => void;
-  onToggleExpandSession: (sessionId: string, isExpanded: boolean) => void;
-  onStartEditSession: (session: SessionLog) => void;
-  onDeleteSession: (sessionId: string) => void;
-  onSelectExKey: (exKey: string | null) => void;
-  onOpenExerciseFromSession: (normId: string) => void;
+}
+
+export interface HistorySessionsEditActions {
   onEditDurationChange: (rawVal: string) => void;
   onEditFieldChange: (
     exId: string,
@@ -83,48 +88,73 @@ export interface HistorySessionsSectionProps {
   onDiscardEdit: () => void;
 }
 
+export interface HistorySessionsDisplayPreferences {
+  unitSystem: UnitSystem;
+  distanceUnit: DistanceUnit;
+  unitLabel: string;
+  shouldReduceMotion: boolean | null;
+}
+
+export interface HistorySessionsSectionProps {
+  list: HistorySessionsListData;
+  navigation: HistorySessionsNavigationProps;
+  editState: HistorySessionsEditState;
+  editActions: HistorySessionsEditActions;
+  preferences: HistorySessionsDisplayPreferences;
+}
+
 export const HistorySessionsSection: React.FC<HistorySessionsSectionProps> = ({
-  sortedLogs,
-  filteredSessions,
-  visibleSessions,
-  isSearchingSessions,
-  search,
-  showAllSessions,
-  loading,
-  lifetimeStats,
-  routineMap,
-  exerciseMetaById,
-  exerciseIndex,
-  partitionedPRs,
-  expandedDate,
-  selectedExKey,
-  editingLogId,
-  editSessionState,
-  editWeightInputs,
-  editDurationInputs,
-  editDistanceInputs,
-  editVerified,
-  editVerifyCheckboxId,
-  editSaveError,
-  isSavingEdit,
-  unitSystem,
-  distanceUnit,
-  unitLabel,
-  shouldReduceMotion,
-  onToggleShowAllSessions,
-  onClearFilter,
-  onToggleExpandSession,
-  onStartEditSession,
-  onDeleteSession,
-  onSelectExKey,
-  onOpenExerciseFromSession,
-  onEditDurationChange,
-  onEditFieldChange,
-  onEditAddSet,
-  onEditRemoveSet,
-  onEditVerificationChange,
-  onSaveEdit,
-  onDiscardEdit,
+  list: {
+    sortedLogs,
+    filteredSessions,
+    visibleSessions,
+    isSearchingSessions,
+    search,
+    showAllSessions,
+    loading,
+    lifetimeStats,
+    routineMap,
+    exerciseMetaById,
+    exerciseIndex,
+    partitionedPRs,
+  },
+  navigation: {
+    expandedDate,
+    selectedExKey,
+    onToggleShowAllSessions,
+    onClearFilter,
+    onToggleExpandSession,
+    onStartEditSession,
+    onDeleteSession,
+    onSelectExKey,
+    onOpenExerciseFromSession,
+  },
+  editState: {
+    editingLogId,
+    editSessionState,
+    editWeightInputs,
+    editDurationInputs,
+    editDistanceInputs,
+    editVerified,
+    editVerifyCheckboxId,
+    editSaveError,
+    isSavingEdit,
+  },
+  editActions: {
+    onEditDurationChange,
+    onEditFieldChange,
+    onEditAddSet,
+    onEditRemoveSet,
+    onEditVerificationChange,
+    onSaveEdit,
+    onDiscardEdit,
+  },
+  preferences: {
+    unitSystem,
+    distanceUnit,
+    unitLabel,
+    shouldReduceMotion,
+  },
 }) => {
   return (
     <Section

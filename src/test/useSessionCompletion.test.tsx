@@ -87,7 +87,26 @@ describe('useSessionCompletion lifecycle guarantees', () => {
     vi.restoreAllMocks();
   });
 
-  function mountHook(overrides: Partial<Parameters<typeof useSessionCompletion>[0]> = {}) {
+  interface FlatMountOverrides {
+    activeRoutine?: Routine | null;
+    activeProgram?: TrainingProgram | null | undefined;
+    activeSessionRef?: { current: ActiveSessionDraft | null };
+    sessionSets?: Record<string, SetLog[]>;
+    sessionSetsRef?: { current: Record<string, SetLog[]> };
+    logs?: Record<string, SessionLog> | undefined;
+    flushActiveSessionRef?: { current: ((opts?: { onlyIfPending?: boolean }) => void) | undefined };
+    dispatchSessionLifecycle?: ReturnType<typeof vi.fn>;
+    addLog?: ReturnType<typeof vi.fn>;
+    updateProgramSchedule?: ReturnType<typeof vi.fn>;
+    updateCycleStart?: ReturnType<typeof vi.fn>;
+    clearActiveSession?: ReturnType<typeof vi.fn>;
+    recordCompletionLogId?: ReturnType<typeof vi.fn>;
+    cancelPendingFocus?: ReturnType<typeof vi.fn>;
+    confirm?: ReturnType<typeof vi.fn>;
+    onExit?: ReturnType<typeof vi.fn>;
+  }
+
+  function mountHook(overrides: FlatMountOverrides = {}) {
     let api!: ReturnType<typeof useSessionCompletion>;
     const defsMap = createExerciseDefinitionMap([benchDef]);
     const activeSessionRef = overrides.activeSessionRef ?? { current: makeDraft() };
@@ -96,34 +115,39 @@ describe('useSessionCompletion lifecycle guarantees', () => {
     const flushActiveSessionRef = overrides.flushActiveSessionRef ?? { current: flushFn };
 
     const defaults: Parameters<typeof useSessionCompletion>[0] = {
-      activeRoutine: routine,
-      activeProgram: program,
-      activeSessionRef,
-      sessionSets: completedSets,
-      sessionSetsRef,
-      defsMap,
-      exerciseDefinitions: [benchDef],
-      logs: {},
-      appState: makeTestAppState({ cycleStart: '' }),
-      unitSystem: 'metric',
-      unitLabel: 'kg',
-      startTime: 1700000000000,
-      isSubmitting: false,
-      isFinishing: false,
-      shouldReduceMotion: true,
-      flushActiveSessionRef,
-      dispatchSessionLifecycle: vi.fn(),
-      getWeightPRForExercise: () => null,
-      getE1RMPRForExercise: () => null,
-      addLog: vi.fn(async () => ({ success: true, localPersisted: true })),
-      updateProgramSchedule: vi.fn(async () => {}),
-      updateCycleStart: vi.fn(async () => {}),
-      clearActiveSession: vi.fn(() => ({ success: true })),
-      recordCompletionLogId: vi.fn(),
-      cancelPendingFocus: vi.fn(),
-      confirm: vi.fn(async () => true),
-      onExit: vi.fn(),
-      ...overrides,
+      context: {
+        activeRoutine: overrides.activeRoutine ?? routine,
+        activeProgram: overrides.activeProgram ?? program,
+        activeSessionRef,
+        sessionSets: overrides.sessionSets ?? completedSets,
+        sessionSetsRef,
+        defsMap,
+        exerciseDefinitions: [benchDef],
+        logs: overrides.logs ?? {},
+        appState: makeTestAppState({ cycleStart: '' }),
+        unitSystem: 'metric',
+        unitLabel: 'kg',
+        startTime: 1700000000000,
+        isSubmitting: false,
+        isFinishing: false,
+        shouldReduceMotion: true,
+      },
+      persistence: {
+        flushActiveSessionRef,
+        getWeightPRForExercise: () => null,
+        getE1RMPRForExercise: () => null,
+        addLog: (overrides.addLog ?? vi.fn(async () => ({ success: true, localPersisted: true }))) as Parameters<typeof useSessionCompletion>[0]['persistence']['addLog'],
+        updateProgramSchedule: (overrides.updateProgramSchedule ?? vi.fn(async () => {})) as Parameters<typeof useSessionCompletion>[0]['persistence']['updateProgramSchedule'],
+        updateCycleStart: (overrides.updateCycleStart ?? vi.fn(async () => {})) as Parameters<typeof useSessionCompletion>[0]['persistence']['updateCycleStart'],
+        clearActiveSession: (overrides.clearActiveSession ?? vi.fn(() => ({ success: true }))) as Parameters<typeof useSessionCompletion>[0]['persistence']['clearActiveSession'],
+        recordCompletionLogId: (overrides.recordCompletionLogId ?? vi.fn()) as Parameters<typeof useSessionCompletion>[0]['persistence']['recordCompletionLogId'],
+      },
+      callbacks: {
+        dispatchSessionLifecycle: (overrides.dispatchSessionLifecycle ?? vi.fn()) as Parameters<typeof useSessionCompletion>[0]['callbacks']['dispatchSessionLifecycle'],
+        cancelPendingFocus: (overrides.cancelPendingFocus ?? vi.fn()) as Parameters<typeof useSessionCompletion>[0]['callbacks']['cancelPendingFocus'],
+        confirm: (overrides.confirm ?? vi.fn(async () => true)) as Parameters<typeof useSessionCompletion>[0]['callbacks']['confirm'],
+        onExit: (overrides.onExit ?? vi.fn()) as Parameters<typeof useSessionCompletion>[0]['callbacks']['onExit'],
+      },
     };
 
     function Harness() {

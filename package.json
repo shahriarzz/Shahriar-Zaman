@@ -24,6 +24,8 @@
     "emulators:start": "firebase emulators:start --project demo-gainlog --only auth,firestore",
     "test:integration": "firebase emulators:exec --project demo-gainlog --only auth,firestore \"npm run test:firebase && npm run test:e2e\"",
     "bench:performance": "vitest bench src/benchmarks/fitnessPerformance.bench.ts",
+    "bench:gate": "tsx src/benchmarks/runPerformanceGate.ts",
+    "audit:security": "npm audit --omit=dev --audit-level=high",
     "ci": "npm run lint && npm run test && npm run build",
     "cap:sync": "cap sync android",
     "android:debug": "npm run clean && npm run build:web && npx cap sync android && cd android && chmod +x ./gradlew && ./gradlew assembleDebug",

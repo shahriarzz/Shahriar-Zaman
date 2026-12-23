@@ -14,7 +14,7 @@ import { parseStrictBodyWeight } from '../hooks/useDashboardData';
 import { BODY_WEIGHT_LIMITS } from '../utils/fitnessCalculations';
 import { MotionConfig } from 'motion/react';
 import { FitnessContext } from '../context/FitnessContext';
-import { FitnessDerivedContext } from '../context/FitnessDerivedContext';
+import { FitnessDerivedContext, WeightSummaryContext } from '../context/FitnessDerivedContext';
 import { HistoryView } from '../components/HistoryView';
 import { buildFitnessIndex, selectSortedLogs } from '../utils/fitnessDerivedSelectors';
 import { buildProgramScheduleResolver } from '../utils/programSchedule';
@@ -1043,17 +1043,23 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
       });
 
       // Single body weight measurement renders centered orange dot; 0 measurements show empty freshness
-      currentMockData.weightSummary.weightEntries = [['2026-10-30', 78.5]];
-      currentMockData.weightSummary.sparklineData = null;
+      currentMockData.weightSummary = {
+        ...currentMockData.weightSummary,
+        weightEntries: [['2026-10-30', 78.5]],
+        sparklineData: null,
+      };
       renderDashboard();
       const singleMarkers = container.querySelectorAll('[data-testid="bodyweight-marker"]');
       expect(singleMarkers).toHaveLength(1);
       expect((singleMarkers[0] as HTMLElement).style.left).toBe('50%');
       expect((singleMarkers[0] as HTMLElement).style.top).toBe('50%');
 
-      currentMockData.weightSummary.weightEntries = [];
-      currentMockData.weightSummary.latestWeightDate = null;
-      currentMockData.weightSummary.recentWeightLogs = [];
+      currentMockData.weightSummary = {
+        ...currentMockData.weightSummary,
+        weightEntries: [],
+        latestWeightDate: null,
+        recentWeightLogs: [],
+      };
       renderDashboard();
       expect(container.querySelector('[data-testid="bodyweight-freshness"]')?.textContent?.trim()).toBe('No measurements yet');
     });
@@ -1176,7 +1182,16 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
                 getStrengthTrendForRange: () => ({ percentChange: null, currentValue: null, previousValue: null, comparableExercises: 0, confidence: 'low', exerciseBreakdown: [] })
               } as any}
             >
-              <HookProbe />
+              <WeightSummaryContext.Provider
+                value={{
+                  currentWeight: 78.5,
+                  weightEntries: [['2026-10-25', 78.5]],
+                  recentWeightLogs: [['2026-10-25', 78.5]],
+                  sparklineData: null
+                } as any}
+              >
+                <HookProbe />
+              </WeightSummaryContext.Provider>
             </FitnessDerivedContext.Provider>
           </FitnessContext.Provider>
         );
@@ -1365,7 +1380,16 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
                 getStrengthTrendForRange: () => ({ percentChange: null, currentValue: null, previousValue: null, comparableExercises: 0, confidence: 'low', exerciseBreakdown: [] })
               } as any}
             >
-              <HookProbe />
+              <WeightSummaryContext.Provider
+                value={{
+                  currentWeight: '--',
+                  weightEntries: [],
+                  recentWeightLogs: [],
+                  sparklineData: null
+                } as any}
+              >
+                <HookProbe />
+              </WeightSummaryContext.Provider>
             </FitnessDerivedContext.Provider>
           </FitnessContext.Provider>
         );

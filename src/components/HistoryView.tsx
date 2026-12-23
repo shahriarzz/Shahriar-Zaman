@@ -679,53 +679,62 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
           {/* Main Training Session History — Compact archive preview + session-only drilldown */}
           <HistorySessionsSection
-            sortedLogs={sortedLogs}
-            filteredSessions={filteredSessions}
-            visibleSessions={visibleSessions}
-            isSearchingSessions={isSearchingSessions}
-            search={search}
-            showAllSessions={showAllSessions}
-            loading={Boolean(loading)}
-            lifetimeStats={lifetimeStats}
-            routineMap={routineMap}
-            exerciseMetaById={index.exerciseMetaById}
-            exerciseIndex={index.exerciseIndex}
-            partitionedPRs={partitionedPRs}
-            expandedDate={expandedDate}
-            selectedExKey={selectedExKey}
-            editingLogId={editingLogId}
-            editSessionState={editSessionState}
-            editWeightInputs={editWeightInputs}
-            editDurationInputs={editDurationInputs}
-            editDistanceInputs={editDistanceInputs}
-            editVerified={editVerified}
-            editVerifyCheckboxId={editVerifyCheckboxId}
-            editSaveError={editSaveError}
-            isSavingEdit={isSavingEdit}
-            unitSystem={unitSystem}
-            distanceUnit={distanceUnit}
-            unitLabel={unitLabel}
-            shouldReduceMotion={shouldReduceMotion}
-            onToggleShowAllSessions={() => setShowAllSessions((prev) => !prev)}
-            onClearFilter={clearFilter}
-            onToggleExpandSession={(sessionId, isExpanded) =>
-              setExpandedDate(isExpanded ? null : sessionId)
-            }
-            onStartEditSession={handleStartEditSession}
-            onDeleteSession={(sessionId) => {
-              void handleDeleteSession(sessionId);
+            list={{
+              sortedLogs,
+              filteredSessions,
+              visibleSessions,
+              isSearchingSessions,
+              search,
+              showAllSessions,
+              loading: Boolean(loading),
+              lifetimeStats,
+              routineMap,
+              exerciseMetaById: index.exerciseMetaById,
+              exerciseIndex: index.exerciseIndex,
+              partitionedPRs,
             }}
-            onSelectExKey={setSelectedExKey}
-            onOpenExerciseFromSession={handleOpenExerciseFromSession}
-            onEditDurationChange={handleEditDurationChange}
-            onEditFieldChange={handleEditFieldChange}
-            onEditAddSet={handleEditAddSet}
-            onEditRemoveSet={handleEditRemoveSet}
-            onEditVerificationChange={handleEditVerificationChange}
-            onSaveEdit={() => {
-              void handleSaveEdit();
+            navigation={{
+              expandedDate,
+              selectedExKey,
+              onToggleShowAllSessions: () => setShowAllSessions((prev) => !prev),
+              onClearFilter: clearFilter,
+              onToggleExpandSession: (sessionId, isExpanded) =>
+                setExpandedDate(isExpanded ? null : sessionId),
+              onStartEditSession: handleStartEditSession,
+              onDeleteSession: (sessionId) => {
+                void handleDeleteSession(sessionId);
+              },
+              onSelectExKey: setSelectedExKey,
+              onOpenExerciseFromSession: handleOpenExerciseFromSession,
             }}
-            onDiscardEdit={handleDiscardEditSession}
+            editState={{
+              editingLogId,
+              editSessionState,
+              editWeightInputs,
+              editDurationInputs,
+              editDistanceInputs,
+              editVerified,
+              editVerifyCheckboxId,
+              editSaveError,
+              isSavingEdit,
+            }}
+            editActions={{
+              onEditDurationChange: handleEditDurationChange,
+              onEditFieldChange: handleEditFieldChange,
+              onEditAddSet: handleEditAddSet,
+              onEditRemoveSet: handleEditRemoveSet,
+              onEditVerificationChange: handleEditVerificationChange,
+              onSaveEdit: () => {
+                void handleSaveEdit();
+              },
+              onDiscardEdit: handleDiscardEditSession,
+            }}
+            preferences={{
+              unitSystem,
+              distanceUnit,
+              unitLabel,
+              shouldReduceMotion,
+            }}
           />
         </Stack>
       )}

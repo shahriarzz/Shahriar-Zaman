@@ -27,7 +27,7 @@ interface DashboardBodyWeightSectionProps {
   unitLabel: string;
 }
 
-export const DashboardBodyWeightSection: React.FC<DashboardBodyWeightSectionProps> = ({
+export const DashboardBodyWeightSection: React.FC<DashboardBodyWeightSectionProps> = React.memo(({
   weightSummary,
   unitSystem,
   unitLabel,
@@ -314,4 +314,4 @@ export const DashboardBodyWeightSection: React.FC<DashboardBodyWeightSectionProp
       </Stack>
     </Section>
   );
-};
+});

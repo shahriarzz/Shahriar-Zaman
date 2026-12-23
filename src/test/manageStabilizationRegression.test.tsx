@@ -11,7 +11,7 @@ import { PreferencesSection } from '../components/manage/PreferencesSection';
 import { BackupImportSection } from '../components/manage/BackupImportSection';
 import { ExerciseLibrary } from '../components/manage/ExerciseLibrary';
 import { FitnessContext } from '../context/FitnessContext';
-import { FitnessDerivedContext } from '../context/FitnessDerivedContext';
+import { FitnessDerivedContext, WeightSummaryContext } from '../context/FitnessDerivedContext';
 import { ActiveSessionProvider } from '../context/ActiveSessionContext';
 import { ConfirmProvider } from '../context/ConfirmContext';
 import { useFitnessWorkouts } from '../hooks/useFitnessWorkouts';
@@ -223,11 +223,13 @@ describe('Manage Refactor Stabilization & Hardening Regressions', () => {
       root.render(
         <FitnessContext.Provider value={fitnessMutated}>
           <FitnessDerivedContext.Provider value={derivedMutated}>
-            <ActiveSessionProvider>
-              <ConfirmProvider>
-                <Dashboard onStartWorkout={vi.fn()} />
-              </ConfirmProvider>
-            </ActiveSessionProvider>
+            <WeightSummaryContext.Provider value={derivedMutated.weightSummary!}>
+              <ActiveSessionProvider>
+                <ConfirmProvider>
+                  <Dashboard onStartWorkout={vi.fn()} />
+                </ConfirmProvider>
+              </ActiveSessionProvider>
+            </WeightSummaryContext.Provider>
           </FitnessDerivedContext.Provider>
         </FitnessContext.Provider>
       );

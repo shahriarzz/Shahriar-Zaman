@@ -102,9 +102,7 @@ export const WeightSummaryContext = createContext<WeightSummaryData | null>(null
  */
 export function useWeightSummary(): WeightSummaryData {
   const weightCtx = useContext(WeightSummaryContext);
-  const derivedCtx = useContext(FitnessDerivedContext);
   if (weightCtx) return weightCtx;
-  if (derivedCtx?.weightSummary) return derivedCtx.weightSummary;
   throw new Error('useWeightSummary must be used within a FitnessDerivedProvider');
 }
 

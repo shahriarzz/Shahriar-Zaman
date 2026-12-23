@@ -36,7 +36,7 @@ interface ConfirmOptions {
   isDanger?: boolean;
 }
 
-interface UseSessionCompletionOptions {
+export interface UseSessionCompletionContext {
   activeRoutine: Routine | null;
   activeProgram: TrainingProgram | null | undefined;
   activeSessionRef: MutableRefObject<ActiveSessionDraft | null>;
@@ -52,8 +52,10 @@ interface UseSessionCompletionOptions {
   isSubmitting: boolean;
   isFinishing: boolean;
   shouldReduceMotion: boolean | null;
+}
+
+export interface UseSessionCompletionPersistence {
   flushActiveSessionRef: MutableRefObject<((opts?: { onlyIfPending?: boolean }) => void) | undefined>;
-  dispatchSessionLifecycle: Dispatch<SessionLifecycleEvent>;
   getWeightPRForExercise: (id: string) => ReturnType<Parameters<typeof calculateSessionPRs>[0]['getWeightPRForExercise']>;
   getE1RMPRForExercise: (id: string) => ReturnType<Parameters<typeof calculateSessionPRs>[0]['getE1RMPRForExercise']>;
   addLog: (id: string, log: SessionLog) => Promise<{ success?: boolean; localPersisted?: boolean; error?: string }>;
@@ -61,39 +63,55 @@ interface UseSessionCompletionOptions {
   updateCycleStart: (start: string) => Promise<void>;
   clearActiveSession: () => void | ActiveSessionPersistenceResult;
   recordCompletionLogId?: (logId: string) => void;
+}
+
+export interface UseSessionCompletionCallbacks {
+  dispatchSessionLifecycle: Dispatch<SessionLifecycleEvent>;
   cancelPendingFocus: () => void;
   confirm: (options: ConfirmOptions) => Promise<boolean>;
   onExit: () => void;
 }
 
+export interface UseSessionCompletionOptions {
+  context: UseSessionCompletionContext;
+  persistence: UseSessionCompletionPersistence;
+  callbacks: UseSessionCompletionCallbacks;
+}
+
 export function useSessionCompletion({
-  activeRoutine,
-  activeProgram,
-  activeSessionRef,
-  sessionSets,
-  sessionSetsRef,
-  defsMap,
-  exerciseDefinitions,
-  logs,
-  appState,
-  unitSystem,
-  unitLabel,
-  startTime,
-  isSubmitting,
-  isFinishing,
-  shouldReduceMotion,
-  flushActiveSessionRef,
-  dispatchSessionLifecycle,
-  getWeightPRForExercise,
-  getE1RMPRForExercise,
-  addLog,
-  updateProgramSchedule,
-  updateCycleStart,
-  clearActiveSession,
-  recordCompletionLogId,
-  cancelPendingFocus,
-  confirm,
-  onExit,
+  context: {
+    activeRoutine,
+    activeProgram,
+    activeSessionRef,
+    sessionSets,
+    sessionSetsRef,
+    defsMap,
+    exerciseDefinitions,
+    logs,
+    appState,
+    unitSystem,
+    unitLabel,
+    startTime,
+    isSubmitting,
+    isFinishing,
+    shouldReduceMotion,
+  },
+  persistence: {
+    flushActiveSessionRef,
+    getWeightPRForExercise,
+    getE1RMPRForExercise,
+    addLog,
+    updateProgramSchedule,
+    updateCycleStart,
+    clearActiveSession,
+    recordCompletionLogId,
+  },
+  callbacks: {
+    dispatchSessionLifecycle,
+    cancelPendingFocus,
+    confirm,
+    onExit,
+  },
 }: UseSessionCompletionOptions) {
   const [finishedDuration, setFinishedDuration] = useState(0);
   const [finishedSummary, setFinishedSummary] = useState<SessionFinishSummaryData | null>(null);

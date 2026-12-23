@@ -1,0 +1,306 @@
+{
+  "schemaVersion": 1,
+  "capturedAt": "2026-12-23T07:26:59.445Z",
+  "environment": {
+    "nodeVersion": "v22.24.0",
+    "platform": "linux",
+    "arch": "x64",
+    "cpuCount": 2,
+    "note": "Initial baseline captured locally (re-baseline on Ubuntu 24.04 CI runner if hardware variance exceeds noise floor)."
+  },
+  "config": {
+    "tiers": [
+      100,
+      1000,
+      5000,
+      10000
+    ],
+    "warmups": 3,
+    "measuredRuns": 7,
+    "warnThresholdPct": 10,
+    "failThresholdPct": 20,
+    "minNoiseFloorMs": 0.05
+  },
+  "baselines": [
+    {
+      "key": "buildFitnessIndex@100",
+      "tier": 100,
+      "operation": "buildFitnessIndex",
+      "batchSize": 5,
+      "medianMs": 6.957728
+    },
+    {
+      "key": "selectLifetimeStats@100",
+      "tier": 100,
+      "operation": "selectLifetimeStats",
+      "batchSize": 500,
+      "medianMs": 0.00007
+    },
+    {
+      "key": "selectTimeRangeAnalytics_30d@100",
+      "tier": 100,
+      "operation": "selectTimeRangeAnalytics_30d",
+      "batchSize": 5,
+      "medianMs": 6.398471
+    },
+    {
+      "key": "selectTimeRangeAnalytics_90d@100",
+      "tier": 100,
+      "operation": "selectTimeRangeAnalytics_90d",
+      "batchSize": 5,
+      "medianMs": 8.308975
+    },
+    {
+      "key": "selectTimeRangeAnalytics_all@100",
+      "tier": 100,
+      "operation": "selectTimeRangeAnalytics_all",
+      "batchSize": 5,
+      "medianMs": 7.132851
+    },
+    {
+      "key": "selectMuscleBalanceForRange_90d@100",
+      "tier": 100,
+      "operation": "selectMuscleBalanceForRange_90d",
+      "batchSize": 10,
+      "medianMs": 0.107778
+    },
+    {
+      "key": "selectWeightPRs@100",
+      "tier": 100,
+      "operation": "selectWeightPRs",
+      "batchSize": 200,
+      "medianMs": 0.000059
+    },
+    {
+      "key": "selectE1RMPRs@100",
+      "tier": 100,
+      "operation": "selectE1RMPRs",
+      "batchSize": 200,
+      "medianMs": 0.000059
+    },
+    {
+      "key": "JSON.stringify_snapshot@100",
+      "tier": 100,
+      "operation": "JSON.stringify_snapshot",
+      "batchSize": 10,
+      "medianMs": 0.956279
+    },
+    {
+      "key": "persistFitnessDatabase@100",
+      "tier": 100,
+      "operation": "persistFitnessDatabase",
+      "batchSize": 10,
+      "medianMs": 0.999861
+    },
+    {
+      "key": "buildFitnessIndex@1000",
+      "tier": 1000,
+      "operation": "buildFitnessIndex",
+      "batchSize": 1,
+      "medianMs": 80.062145
+    },
+    {
+      "key": "selectLifetimeStats@1000",
+      "tier": 1000,
+      "operation": "selectLifetimeStats",
+      "batchSize": 500,
+      "medianMs": 0.000033
+    },
+    {
+      "key": "selectTimeRangeAnalytics_30d@1000",
+      "tier": 1000,
+      "operation": "selectTimeRangeAnalytics_30d",
+      "batchSize": 1,
+      "medianMs": 39.315452
+    },
+    {
+      "key": "selectTimeRangeAnalytics_90d@1000",
+      "tier": 1000,
+      "operation": "selectTimeRangeAnalytics_90d",
+      "batchSize": 1,
+      "medianMs": 47.731374
+    },
+    {
+      "key": "selectTimeRangeAnalytics_all@1000",
+      "tier": 1000,
+      "operation": "selectTimeRangeAnalytics_all",
+      "batchSize": 1,
+      "medianMs": 72.077842
+    },
+    {
+      "key": "selectMuscleBalanceForRange_90d@1000",
+      "tier": 1000,
+      "operation": "selectMuscleBalanceForRange_90d",
+      "batchSize": 10,
+      "medianMs": 0.235506
+    },
+    {
+      "key": "selectWeightPRs@1000",
+      "tier": 1000,
+      "operation": "selectWeightPRs",
+      "batchSize": 200,
+      "medianMs": 0.000045
+    },
+    {
+      "key": "selectE1RMPRs@1000",
+      "tier": 1000,
+      "operation": "selectE1RMPRs",
+      "batchSize": 200,
+      "medianMs": 0.000042
+    },
+    {
+      "key": "JSON.stringify_snapshot@1000",
+      "tier": 1000,
+      "operation": "JSON.stringify_snapshot",
+      "batchSize": 1,
+      "medianMs": 10.942583
+    },
+    {
+      "key": "persistFitnessDatabase@1000",
+      "tier": 1000,
+      "operation": "persistFitnessDatabase",
+      "batchSize": 1,
+      "medianMs": 9.845166
+    },
+    {
+      "key": "buildFitnessIndex@5000",
+      "tier": 5000,
+      "operation": "buildFitnessIndex",
+      "batchSize": 1,
+      "medianMs": 411.975305
+    },
+    {
+      "key": "selectLifetimeStats@5000",
+      "tier": 5000,
+      "operation": "selectLifetimeStats",
+      "batchSize": 500,
+      "medianMs": 0.000032
+    },
+    {
+      "key": "selectTimeRangeAnalytics_30d@5000",
+      "tier": 5000,
+      "operation": "selectTimeRangeAnalytics_30d",
+      "batchSize": 1,
+      "medianMs": 214.545185
+    },
+    {
+      "key": "selectTimeRangeAnalytics_90d@5000",
+      "tier": 5000,
+      "operation": "selectTimeRangeAnalytics_90d",
+      "batchSize": 1,
+      "medianMs": 212.805218
+    },
+    {
+      "key": "selectTimeRangeAnalytics_all@5000",
+      "tier": 5000,
+      "operation": "selectTimeRangeAnalytics_all",
+      "batchSize": 1,
+      "medianMs": 419.157812
+    },
+    {
+      "key": "selectMuscleBalanceForRange_90d@5000",
+      "tier": 5000,
+      "operation": "selectMuscleBalanceForRange_90d",
+      "batchSize": 2,
+      "medianMs": 1.07314
+    },
+    {
+      "key": "selectWeightPRs@5000",
+      "tier": 5000,
+      "operation": "selectWeightPRs",
+      "batchSize": 200,
+      "medianMs": 0.000033
+    },
+    {
+      "key": "selectE1RMPRs@5000",
+      "tier": 5000,
+      "operation": "selectE1RMPRs",
+      "batchSize": 200,
+      "medianMs": 0.000033
+    },
+    {
+      "key": "JSON.stringify_snapshot@5000",
+      "tier": 5000,
+      "operation": "JSON.stringify_snapshot",
+      "batchSize": 1,
+      "medianMs": 52.080801
+    },
+    {
+      "key": "persistFitnessDatabase@5000",
+      "tier": 5000,
+      "operation": "persistFitnessDatabase",
+      "batchSize": 1,
+      "medianMs": 50.879654
+    },
+    {
+      "key": "buildFitnessIndex@10000",
+      "tier": 10000,
+      "operation": "buildFitnessIndex",
+      "batchSize": 1,
+      "medianMs": 782.979647
+    },
+    {
+      "key": "selectLifetimeStats@10000",
+      "tier": 10000,
+      "operation": "selectLifetimeStats",
+      "batchSize": 500,
+      "medianMs": 0.000033
+    },
+    {
+      "key": "selectTimeRangeAnalytics_30d@10000",
+      "tier": 10000,
+      "operation": "selectTimeRangeAnalytics_30d",
+      "batchSize": 1,
+      "medianMs": 389.692836
+    },
+    {
+      "key": "selectTimeRangeAnalytics_90d@10000",
+      "tier": 10000,
+      "operation": "selectTimeRangeAnalytics_90d",
+      "batchSize": 1,
+      "medianMs": 401.520077
+    },
+    {
+      "key": "selectTimeRangeAnalytics_all@10000",
+      "tier": 10000,
+      "operation": "selectTimeRangeAnalytics_all",
+      "batchSize": 1,
+      "medianMs": 822.547905
+    },
+    {
+      "key": "selectMuscleBalanceForRange_90d@10000",
+      "tier": 10000,
+      "operation": "selectMuscleBalanceForRange_90d",
+      "batchSize": 2,
+      "medianMs": 2.514401
+    },
+    {
+      "key": "selectWeightPRs@10000",
+      "tier": 10000,
+      "operation": "selectWeightPRs",
+      "batchSize": 200,
+      "medianMs": 0.000044
+    },
+    {
+      "key": "selectE1RMPRs@10000",
+      "tier": 10000,
+      "operation": "selectE1RMPRs",
+      "batchSize": 200,
+      "medianMs": 0.000056
+    },
+    {
+      "key": "JSON.stringify_snapshot@10000",
+      "tier": 10000,
+      "operation": "JSON.stringify_snapshot",
+      "batchSize": 1,
+      "medianMs": 98.976923
+    },
+    {
+      "key": "persistFitnessDatabase@10000",
+      "tier": 10000,
+      "operation": "persistFitnessDatabase",
+      "batchSize": 1,
+      "medianMs": 101.623004
+    }
+  ]
+}

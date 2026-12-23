@@ -205,51 +205,61 @@ describe('Extracted Dashboard & History section components', () => {
     } as unknown as LifetimeStats;
 
     const baseProps: HistorySessionsSectionProps = {
-      sortedLogs: [],
-      filteredSessions: [],
-      visibleSessions: [],
-      isSearchingSessions: false,
-      search: '',
-      showAllSessions: false,
-      loading: true,
-      lifetimeStats: emptyStats,
-      routineMap: new Map(),
-      exerciseMetaById: new Map(),
-      exerciseIndex: new Map(),
-      partitionedPRs: {
-        byLogId: new Map(),
-        unambiguousLegacyByDate: new Map(),
-        eligibleCompletedDatesCount: new Map(),
+      list: {
+        sortedLogs: [],
+        filteredSessions: [],
+        visibleSessions: [],
+        isSearchingSessions: false,
+        search: '',
+        showAllSessions: false,
+        loading: true,
+        lifetimeStats: emptyStats,
+        routineMap: new Map(),
+        exerciseMetaById: new Map(),
+        exerciseIndex: new Map(),
+        partitionedPRs: {
+          byLogId: new Map(),
+          unambiguousLegacyByDate: new Map(),
+          eligibleCompletedDatesCount: new Map(),
+        },
       },
-      expandedDate: null,
-      selectedExKey: null,
-      editingLogId: null,
-      editSessionState: null,
-      editWeightInputs: {},
-      editDurationInputs: {},
-      editDistanceInputs: {},
-      editVerified: false,
-      editVerifyCheckboxId: 'verify-test',
-      editSaveError: null,
-      isSavingEdit: false,
-      unitSystem: 'metric',
-      distanceUnit: 'km',
-      unitLabel: 'kg',
-      shouldReduceMotion: true,
-      onToggleShowAllSessions: vi.fn(),
-      onClearFilter: vi.fn(),
-      onToggleExpandSession: vi.fn(),
-      onStartEditSession: vi.fn(),
-      onDeleteSession: vi.fn(),
-      onSelectExKey: vi.fn(),
-      onOpenExerciseFromSession: vi.fn(),
-      onEditDurationChange: vi.fn(),
-      onEditFieldChange: vi.fn(),
-      onEditAddSet: vi.fn(),
-      onEditRemoveSet: vi.fn(),
-      onEditVerificationChange: vi.fn(),
-      onSaveEdit: vi.fn(),
-      onDiscardEdit: vi.fn(),
+      navigation: {
+        expandedDate: null,
+        selectedExKey: null,
+        onToggleShowAllSessions: vi.fn(),
+        onClearFilter: vi.fn(),
+        onToggleExpandSession: vi.fn(),
+        onStartEditSession: vi.fn(),
+        onDeleteSession: vi.fn(),
+        onSelectExKey: vi.fn(),
+        onOpenExerciseFromSession: vi.fn(),
+      },
+      editState: {
+        editingLogId: null,
+        editSessionState: null,
+        editWeightInputs: {},
+        editDurationInputs: {},
+        editDistanceInputs: {},
+        editVerified: false,
+        editVerifyCheckboxId: 'verify-test',
+        editSaveError: null,
+        isSavingEdit: false,
+      },
+      editActions: {
+        onEditDurationChange: vi.fn(),
+        onEditFieldChange: vi.fn(),
+        onEditAddSet: vi.fn(),
+        onEditRemoveSet: vi.fn(),
+        onEditVerificationChange: vi.fn(),
+        onSaveEdit: vi.fn(),
+        onDiscardEdit: vi.fn(),
+      },
+      preferences: {
+        unitSystem: 'metric',
+        distanceUnit: 'km',
+        unitLabel: 'kg',
+        shouldReduceMotion: true,
+      },
     };
 
     root = createRoot(container);
@@ -260,7 +270,12 @@ describe('Extracted Dashboard & History section components', () => {
     expect(container.textContent).toContain('Loading training history');
 
     act(() => {
-      root!.render(<HistorySessionsSection {...baseProps} loading={false} />);
+      root!.render(
+        <HistorySessionsSection
+          {...baseProps}
+          list={{ ...baseProps.list, loading: false }}
+        />
+      );
     });
     expect(container.textContent).toContain('No Workouts Logged Yet');
 
@@ -270,12 +285,18 @@ describe('Extracted Dashboard & History section components', () => {
       root!.render(
         <HistorySessionsSection
           {...baseProps}
-          sortedLogs={[existingLog]}
-          filteredSessions={[]}
-          loading={false}
-          isSearchingSessions={true}
-          search="zzznomatch"
-          onClearFilter={onClearFilter}
+          list={{
+            ...baseProps.list,
+            sortedLogs: [existingLog],
+            filteredSessions: [],
+            loading: false,
+            isSearchingSessions: true,
+            search: 'zzznomatch',
+          }}
+          navigation={{
+            ...baseProps.navigation,
+            onClearFilter,
+          }}
         />
       );
     });

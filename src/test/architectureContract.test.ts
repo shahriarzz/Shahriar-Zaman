@@ -12,10 +12,51 @@ interface ExtractedDependency {
   line: number;
 }
 
-function resolveModuleTarget(fromFile: string, specifier: string): string | null {
-  if (!specifier.startsWith('.')) return null;
-  const baseDir = path.dirname(fromFile);
-  const candidate = path.resolve(baseDir, specifier);
+const PROJECT_ROOT = process.cwd();
+
+interface TsPathRule {
+  prefix: string;
+  suffix: string;
+  targets: string[];
+}
+
+function loadTsPathRules(rootDir: string): { baseUrl: string; rules: TsPathRule[] } {
+  const tsconfigPath = path.join(rootDir, 'tsconfig.json');
+  if (!fs.existsSync(tsconfigPath)) {
+    return { baseUrl: rootDir, rules: [] };
+  }
+  const configFile = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
+  if (configFile.error || !configFile.config) {
+    return { baseUrl: rootDir, rules: [] };
+  }
+  const compilerOptions = (configFile.config.compilerOptions ?? {}) as {
+    baseUrl?: string;
+    paths?: Record<string, string[]>;
+  };
+  const baseUrl = compilerOptions.baseUrl
+    ? path.resolve(rootDir, compilerOptions.baseUrl)
+    : rootDir;
+  const rawPaths = compilerOptions.paths ?? {};
+  const rules: TsPathRule[] = [];
+  for (const [pattern, targets] of Object.entries(rawPaths)) {
+    if (!Array.isArray(targets)) continue;
+    const starIndex = pattern.indexOf('*');
+    if (starIndex === -1) {
+      rules.push({ prefix: pattern, suffix: '', targets });
+    } else {
+      rules.push({
+        prefix: pattern.slice(0, starIndex),
+        suffix: pattern.slice(starIndex + 1),
+        targets,
+      });
+    }
+  }
+  return { baseUrl, rules };
+}
+
+const TS_PATH_CONFIG = loadTsPathRules(PROJECT_ROOT);
+
+function probeFileCandidate(candidate: string): string | null {
   const probes = [
     candidate,
     `${candidate}.ts`,
@@ -28,7 +69,44 @@ function resolveModuleTarget(fromFile: string, specifier: string): string | null
       return probe;
     }
   }
-  return candidate;
+  return null;
+}
+
+function isTsAliasSpecifier(specifier: string): boolean {
+  return TS_PATH_CONFIG.rules.some(
+    (rule) =>
+      specifier.startsWith(rule.prefix) &&
+      specifier.endsWith(rule.suffix) &&
+      specifier.length >= rule.prefix.length + rule.suffix.length
+  );
+}
+
+function resolveModuleTarget(fromFile: string, specifier: string): string | null {
+  if (specifier.startsWith('.')) {
+    const candidate = path.resolve(path.dirname(fromFile), specifier);
+    return probeFileCandidate(candidate) ?? candidate;
+  }
+
+  for (const rule of TS_PATH_CONFIG.rules) {
+    if (
+      specifier.startsWith(rule.prefix) &&
+      specifier.endsWith(rule.suffix) &&
+      specifier.length >= rule.prefix.length + rule.suffix.length
+    ) {
+      const matched = specifier.slice(rule.prefix.length, specifier.length - rule.suffix.length);
+      let firstCandidate: string | null = null;
+      for (const target of rule.targets) {
+        const mapped = target.includes('*') ? target.replace('*', matched) : target;
+        const candidate = path.resolve(TS_PATH_CONFIG.baseUrl, mapped);
+        if (!firstCandidate) firstCandidate = candidate;
+        const hit = probeFileCandidate(candidate);
+        if (hit) return hit;
+      }
+      return firstCandidate;
+    }
+  }
+
+  return null;
 }
 
 export function extractAstDependencies(filePath: string, sourceText: string): ExtractedDependency[] {
@@ -325,8 +403,8 @@ describe('ARCHITECTURE Contract & Dependency Invariants', () => {
     const FEATURE_DIRS = ['dashboard', 'calendar', 'history', 'session', 'analytics'] as const;
     type FeatureName = typeof FEATURE_DIRS[number];
     const SCREEN_TO_FEATURE = new Map<string, FeatureName>([
-      ['components/DashboardView.tsx', 'dashboard'],
-      ['components/CalendarView.tsx', 'calendar'],
+      ['components/Dashboard.tsx', 'dashboard'],
+      ['components/Calendar.tsx', 'calendar'],
       ['components/HistoryView.tsx', 'history'],
       ['components/SessionView.tsx', 'session'],
       ['components/AnalyticsView.tsx', 'analytics'],
@@ -389,11 +467,11 @@ describe('ARCHITECTURE Contract & Dependency Invariants', () => {
     ): {
       crossFeature: string[];
       leafToScreen: string[];
-      unresolvedRelative: string[];
+      unresolvedImports: string[];
     } {
       const crossFeature: string[] = [];
       const leafToScreen: string[] = [];
-      const unresolvedRelative: string[] = [];
+      const unresolvedImports: string[] = [];
 
       for (const { filePath, sourceText, checkExists = true } of entries) {
         const relFile = path.relative(rootDir, filePath).replace(/\\/g, '/');
@@ -403,11 +481,12 @@ describe('ARCHITECTURE Contract & Dependency Invariants', () => {
         const deps = extractAstDependencies(filePath, sourceText);
 
         for (const dep of deps) {
-          if (!dep.specifier.startsWith('.') || !dep.resolvedPath) continue;
+          const isLocalOrAlias = dep.specifier.startsWith('.') || isTsAliasSpecifier(dep.specifier);
+          if (!isLocalOrAlias || !dep.resolvedPath) continue;
           const relTarget = path.relative(srcRoot, dep.resolvedPath).replace(/\\/g, '/');
 
           if (checkExists && (!fs.existsSync(dep.resolvedPath) || !fs.statSync(dep.resolvedPath).isFile())) {
-            unresolvedRelative.push(`${relFile}:${dep.line} -> "${dep.specifier}"`);
+            unresolvedImports.push(`${relFile}:${dep.line} -> "${dep.specifier}"`);
             continue;
           }
 
@@ -431,25 +510,35 @@ describe('ARCHITECTURE Contract & Dependency Invariants', () => {
         }
       }
 
-      return { crossFeature, leafToScreen, unresolvedRelative };
+      return { crossFeature, leafToScreen, unresolvedImports };
     }
 
     const componentFiles = collectSourceFiles(path.join(srcRoot, 'components'));
 
-    it('resolves all relative imports across src/components/** to existing files (.ts, .tsx, index.ts, index.tsx)', () => {
+    it('ensures every SCREEN_TO_FEATURE entry maps to a real screen file on disk', () => {
+      for (const relSrcScreen of SCREEN_FILES) {
+        const absScreen = path.join(srcRoot, relSrcScreen);
+        expect(
+          fs.existsSync(absScreen) && fs.statSync(absScreen).isFile(),
+          `Configured screen file does not exist: src/${relSrcScreen}`
+        ).toBe(true);
+      }
+    });
+
+    it('resolves all relative and tsconfig-aliased (@/) imports across src/components/** to existing files', () => {
       const entries = componentFiles.map((filePath) => ({
         filePath,
         sourceText: fs.readFileSync(filePath, 'utf8'),
         checkExists: true,
       }));
-      const { unresolvedRelative } = auditComponentViolations(entries);
+      const { unresolvedImports } = auditComponentViolations(entries);
       expect(
-        unresolvedRelative,
-        `Unresolved relative imports in src/components/**\n${unresolvedRelative.join('\n')}`
+        unresolvedImports,
+        `Unresolved relative or aliased imports in src/components/**\n${unresolvedImports.join('\n')}`
       ).toEqual([]);
     });
 
-    it('enforces feature isolation (no cross-feature or leaf-to-screen imports across dashboard, calendar, history, session, analytics)', () => {
+    it('enforces feature isolation (no cross-feature or leaf-to-screen imports via relative or @/ paths)', () => {
       const entries = componentFiles.map((filePath) => ({
         filePath,
         sourceText: fs.readFileSync(filePath, 'utf8'),
@@ -482,9 +571,11 @@ describe('ARCHITECTURE Contract & Dependency Invariants', () => {
       ).toEqual([]);
     });
 
-    it('detects synthetic cross-feature, leaf-to-screen, unresolved-relative, and circular dependencies', () => {
+    it('detects synthetic cross-feature, leaf-to-screen, unresolved, and circular dependencies for relative and @/ aliases', () => {
       const synthHistoryLeaf = path.join(srcRoot, 'components/history/__syntheticLeaf__.tsx');
       const synthSessionScreen = path.join(srcRoot, 'components/SessionView.tsx');
+      const synthDashboardScreen = path.join(srcRoot, 'components/Dashboard.tsx');
+      const synthCalendarScreen = path.join(srcRoot, 'components/Calendar.tsx');
       const synthMissing = path.join(srcRoot, 'components/dashboard/__syntheticMissing__.tsx');
 
       const result = auditComponentViolations([
@@ -493,6 +584,8 @@ describe('ARCHITECTURE Contract & Dependency Invariants', () => {
           sourceText: [
             "import { SessionExerciseCard } from '../session/SessionExerciseCard';",
             "import { HistoryView } from '../HistoryView';",
+            "import { AnalyticsCard } from '@/src/components/analytics/SomeCard';",
+            "import { Dashboard } from '@/src/components/Dashboard';",
           ].join('\n'),
           checkExists: false,
         },
@@ -502,21 +595,39 @@ describe('ARCHITECTURE Contract & Dependency Invariants', () => {
           checkExists: false,
         },
         {
+          filePath: synthDashboardScreen,
+          sourceText: "import { CalendarDayDetailPanel } from '@/src/components/calendar/CalendarDayDetailPanel';",
+          checkExists: false,
+        },
+        {
+          filePath: synthCalendarScreen,
+          sourceText: "import { HistorySessionDetail } from './history/HistorySessionDetail';",
+          checkExists: false,
+        },
+        {
           filePath: synthMissing,
-          sourceText: "import { MissingWidget } from './DoesNotExist';",
+          sourceText: [
+            "import { MissingWidget } from './DoesNotExist';",
+            "import { MissingAlias } from '@/src/components/session/MissingAlias';",
+          ].join('\n'),
           checkExists: true,
         },
       ]);
 
-      expect(result.crossFeature).toHaveLength(2);
+      expect(result.crossFeature).toHaveLength(5);
       expect(result.crossFeature[0]).toContain('history -> session');
-      expect(result.crossFeature[1]).toContain('session -> history');
-      expect(result.leafToScreen).toHaveLength(1);
+      expect(result.crossFeature[1]).toContain('history -> analytics');
+      expect(result.crossFeature[2]).toContain('session -> history');
+      expect(result.crossFeature[3]).toContain('dashboard -> calendar');
+      expect(result.crossFeature[4]).toContain('calendar -> history');
+      expect(result.leafToScreen).toHaveLength(2);
       expect(result.leafToScreen[0]).toContain('leaf -> screen components/HistoryView.tsx');
-      expect(result.unresolvedRelative).toHaveLength(1);
-      expect(result.unresolvedRelative[0]).toContain('DoesNotExist');
+      expect(result.leafToScreen[1]).toContain('leaf -> screen components/Dashboard.tsx');
+      expect(result.unresolvedImports).toHaveLength(2);
+      expect(result.unresolvedImports[0]).toContain('DoesNotExist');
+      expect(result.unresolvedImports[1]).toContain('MissingAlias');
 
-      // Synthetic cycle detection (including type-only edge)
+      // Synthetic cycle detection (including type-only edge via @/ alias)
       const nodeA = path.join(srcRoot, 'components/history/__cycA__.ts');
       const nodeB = path.join(srcRoot, 'components/history/__cycB__.ts');
       const synthEdges = new Map<string, string[]>([
@@ -526,6 +637,17 @@ describe('ARCHITECTURE Contract & Dependency Invariants', () => {
       const synthCycles = findCycles([nodeA, nodeB], (f) => synthEdges.get(f) ?? []);
       expect(synthCycles).toHaveLength(1);
       expect(synthCycles[0]).toContain('__cycA__.ts -> src/components/history/__cycB__.ts -> src/components/history/__cycA__.ts');
+    });
+
+    it('detects real cross-layer @/ alias imports in extractAstDependencies', () => {
+      const fakeUtilsFile = path.join(srcRoot, 'utils/__syntheticAlias__.ts');
+      const deps = extractAstDependencies(
+        fakeUtilsFile,
+        "import { Button } from '@/src/components/ui/Button';"
+      );
+      expect(deps).toHaveLength(1);
+      expect(deps[0].resolvedPath).toBe(path.join(srcRoot, 'components/ui/Button.tsx'));
+      expect(isForbiddenUiOrAppTarget(deps[0].resolvedPath, deps[0].specifier)).toBe(true);
     });
   });
 });
