@@ -59,9 +59,16 @@ export async function measurePlaceholderAndTextContrast(page: Page, selector: st
     const phCtx = createCompositeCanvas();
     phCtx.fillStyle = `rgb(${bgRgb[0]}, ${bgRgb[1]}, ${bgRgb[2]})`;
     phCtx.fillRect(0, 0, 1, 1);
-    const phColorStr = window.getComputedStyle(el, '::placeholder').color;
+    const phStyle = window.getComputedStyle(el, '::placeholder');
+    const phColorStr = phStyle.color;
+    const rawPhOpacity = Number.parseFloat(phStyle.opacity);
+    const phOpacity = Number.isFinite(rawPhOpacity)
+      ? Math.min(1, Math.max(0, rawPhOpacity))
+      : 1;
+    phCtx.globalAlpha = phOpacity;
     phCtx.fillStyle = phColorStr;
     phCtx.fillRect(0, 0, 1, 1);
+    phCtx.globalAlpha = 1;
     const phRgb = readPixel(phCtx);
 
     const textCtx = createCompositeCanvas();
@@ -74,6 +81,7 @@ export async function measurePlaceholderAndTextContrast(page: Page, selector: st
 
     return {
       phColorStr,
+      phOpacity,
       bgRgb: bgRgb as RgbTuple,
       phRgb: phRgb as RgbTuple,
       textRgb: textRgb as RgbTuple,
@@ -83,6 +91,9 @@ export async function measurePlaceholderAndTextContrast(page: Page, selector: st
   if (!colors) return null;
   return {
     phColorStr: colors.phColorStr,
+    phOpacity: colors.phOpacity,
+    bgRgb: colors.bgRgb,
+    phRgb: colors.phRgb,
     phContrast: getContrastRatio(colors.bgRgb, colors.phRgb),
     textContrast: getContrastRatio(colors.bgRgb, colors.textRgb),
   };

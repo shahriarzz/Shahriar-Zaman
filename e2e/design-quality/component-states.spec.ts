@@ -57,6 +57,50 @@ test.describe('@design-quality Component States, Contrast, Layering & 48dp Hit T
     expect(textareaContrast!.textContrast).toBeGreaterThan(textareaContrast!.phContrast);
   });
 
+  test('detects ::placeholder opacity reduction (50%) as failing WCAG 4.5:1 contrast while default zinc-400 passes', async ({
+    page,
+  }) => {
+    await seedDeterministicTrainingHistory(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    await clickPrimaryTab(page, 'history');
+    const selector = 'input[placeholder*="Search date"]';
+    await expect(page.locator(selector)).toBeVisible();
+
+    const baseline = await measurePlaceholderAndTextContrast(page, selector);
+    expect(baseline).toBeTruthy();
+    expect(baseline!.phOpacity).toBeCloseTo(1, 2);
+    expect(baseline!.phContrast).toBeGreaterThanOrEqual(4.5);
+
+    const styleId = 'e2e-placeholder-opacity-regression';
+    try {
+      await page.evaluate(
+        ({ sel, id }) => {
+          const style = document.createElement('style');
+          style.id = id;
+          style.textContent = `${sel}::placeholder { opacity: 0.5 !important; }`;
+          document.head.appendChild(style);
+        },
+        { sel: selector, id: styleId }
+      );
+
+      const dimmed = await measurePlaceholderAndTextContrast(page, selector);
+      expect(dimmed).toBeTruthy();
+      expect(dimmed!.phOpacity).toBeCloseTo(0.5, 2);
+      expect(dimmed!.phContrast).toBeLessThan(baseline!.phContrast);
+      expect(dimmed!.phContrast).toBeLessThan(4.5);
+    } finally {
+      await page.evaluate((id) => {
+        document.getElementById(id)?.remove();
+      }, styleId);
+    }
+
+    const restored = await measurePlaceholderAndTextContrast(page, selector);
+    expect(restored).toBeTruthy();
+    expect(restored!.phOpacity).toBeCloseTo(1, 2);
+    expect(restored!.phContrast).toBeGreaterThanOrEqual(4.5);
+  });
+
   test('verifies overlay/dialog frame-0 z-layering, WorkoutEditor & SessionView 48dp hit expansion, and elementFromPoint separation', async ({
     page,
   }) => {
