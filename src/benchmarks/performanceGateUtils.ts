@@ -68,10 +68,14 @@ export interface PerformanceGateReport {
   };
   summary: {
     total: number;
+    expectedTotal: number;
     passed: number;
     warnings: number;
     failures: number;
     newEntries: number;
+    missingKeys: string[];
+    duplicateKeys: string[];
+    unexpectedKeys: string[];
     overallStatus: 'pass' | 'warn' | 'fail';
   };
   results: BenchmarkMetricResult[];
@@ -166,19 +170,37 @@ export function compareAgainstBaseline(
   summary: PerformanceGateReport['summary'];
 } {
   const baselineByKey = new Map<string, BenchmarkBaselineEntry>();
+  const duplicateKeySet = new Set<string>();
+
   if (baselineFile) {
     for (const entry of baselineFile.baselines) {
-      baselineByKey.set(entry.key, entry);
+      if (baselineByKey.has(entry.key)) {
+        duplicateKeySet.add(entry.key);
+      } else {
+        baselineByKey.set(entry.key, entry);
+      }
     }
   }
 
+  const seenResultKeys = new Set<string>();
+  const unexpectedKeySet = new Set<string>();
   let passed = 0;
   let warnings = 0;
   let failures = 0;
   let newEntries = 0;
 
   const comparisons: BenchmarkComparison[] = results.map((res) => {
+    if (seenResultKeys.has(res.key)) {
+      duplicateKeySet.add(res.key);
+    } else {
+      seenResultKeys.add(res.key);
+    }
+
     const baseline = baselineByKey.get(res.key);
+    if (baselineFile && !baseline) {
+      unexpectedKeySet.add(res.key);
+    }
+
     const evaluated = evaluateRegression(baseline?.medianMs ?? null, res.medianMs, options);
     if (evaluated.status === 'pass') passed += 1;
     else if (evaluated.status === 'warn') warnings += 1;
@@ -197,17 +219,30 @@ export function compareAgainstBaseline(
     };
   });
 
+  const missingKeys = baselineFile
+    ? [...baselineByKey.keys()].filter((key) => !seenResultKeys.has(key)).sort()
+    : [];
+  const duplicateKeys = [...duplicateKeySet].sort();
+  const unexpectedKeys = [...unexpectedKeySet].sort();
+
+  const hasCompletenessFailure =
+    missingKeys.length > 0 || duplicateKeys.length > 0 || unexpectedKeys.length > 0;
+
   const overallStatus: 'pass' | 'warn' | 'fail' =
-    failures > 0 ? 'fail' : warnings > 0 ? 'warn' : 'pass';
+    failures > 0 || hasCompletenessFailure ? 'fail' : warnings > 0 ? 'warn' : 'pass';
 
   return {
     comparisons,
     summary: {
       total: results.length,
+      expectedTotal: baselineFile ? baselineByKey.size : results.length,
       passed,
       warnings,
       failures,
       newEntries,
+      missingKeys,
+      duplicateKeys,
+      unexpectedKeys,
       overallStatus,
     },
   };

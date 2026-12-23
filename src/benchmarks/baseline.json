@@ -6,7 +6,7 @@
     "platform": "linux",
     "arch": "x64",
     "cpuCount": 2,
-    "note": "Initial baseline captured locally (re-baseline on Ubuntu 24.04 CI runner if hardware variance exceeds noise floor)."
+    "note": "Initial baseline captured on Debian 12 (bookworm), Node v22.24.0, linux/x64, 2 vCPU. CI performance-benchmarks pins node-version 22.24.0; do not regenerate automatically on every run."
   },
   "config": {
     "tiers": [

@@ -284,12 +284,22 @@ function main() {
     }
   }
 
+  if (summary.missingKeys.length > 0) {
+    console.log(`::error::Performance baseline integrity failure: missing metrics: ${summary.missingKeys.join(', ')}`);
+  }
+  if (summary.duplicateKeys.length > 0) {
+    console.log(`::error::Performance baseline integrity failure: duplicate metrics: ${summary.duplicateKeys.join(', ')}`);
+  }
+  if (summary.unexpectedKeys.length > 0) {
+    console.log(`::error::Performance baseline integrity failure: unexpected/new metrics require explicit baseline review: ${summary.unexpectedKeys.join(', ')}`);
+  }
+
   console.log(
-    `\nSummary: ${summary.passed} pass, ${summary.warnings} warn, ${summary.failures} fail, ${summary.newEntries} new -> ${summary.overallStatus.toUpperCase()}`
+    `\nSummary: ${summary.passed}/${summary.expectedTotal} expected pass, ${summary.warnings} warn, ${summary.failures} fail, ${summary.newEntries} new, ${summary.missingKeys.length} missing, ${summary.duplicateKeys.length} duplicate, ${summary.unexpectedKeys.length} unexpected -> ${summary.overallStatus.toUpperCase()}`
   );
   console.log(`JSON report written to ${path.relative(process.cwd(), OUTPUT_PATH)}`);
 
-  if (!updateBaseline && summary.failures > 0) {
+  if (!updateBaseline && summary.overallStatus === 'fail') {
     process.exitCode = 1;
   }
 }

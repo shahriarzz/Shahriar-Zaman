@@ -1,7 +1,7 @@
 # GAINLOG System Architecture & Architectural Contract
 
 > **Document Status**: Active Architectural Contract  
-> **Last Verified Date**: 2026-12-22  
+> **Last Verified Date**: 2026-12-23  
 > **Test Verification Evidence**: Verified locally after edits via TypeScript checks (`npm run lint`, `npm run typecheck:unused`), static design lint, Vitest (`npm test`), and Vite production build; Playwright Chromium visual E2E, Firebase emulator integration, and Android Gradle builds are `NOT PERFORMED` in this sandbox.  
 > **Maintenance Rule**: Any authorized architectural change MUST update this document in the same commit.
 
@@ -82,7 +82,7 @@ GAINLOG is a local-first, offline-capable progressive overload training engine w
 8. **Tests & Build Configuration** (`src/test/`, `vite.config.ts`, `package.json`, `.github/workflows/ci.yml`, `android/app/build.gradle`):
    Automated regression suite (all Vitest suites passing cleanly), Vite bundler, and GitHub Actions CI workflow (`ci.yml`):
    - **`validate`**: Runs `npm ci`, `npm run lint` (alias for `tsc --noEmit`; no ESLint config exists), `npm run typecheck:unused` (`tsc --noEmit --noUnusedLocals --noUnusedParameters`), `npm run build`, and advisory `npm run audit:security` (`npm audit --omit=dev --audit-level=high`).
-   - **`performance-benchmarks`**: Runs `npm run bench:performance -- --maxWorkers=1` and `npm run bench:gate` (`src/benchmarks/runPerformanceGate.ts` against `src/benchmarks/baseline.json`) and uploads `perf-results/benchmark-results.json`.
+   - **`performance-benchmarks`**: Pins `node-version: '22.24.0'` to match `src/benchmarks/baseline.json`, runs `npm run bench:performance -- --maxWorkers=1` and `npm run bench:gate` (`src/benchmarks/runPerformanceGate.ts` against `src/benchmarks/baseline.json`), and uploads ignored `perf-results/benchmark-results.json` as a workflow artifact.
    - **`android-build`**: Builds the Android debug APK (`./gradlew assembleDebug`) and uploads artifacts. Runs unconditionally after `validate` succeeds.
    - **`android-release-validation`**: Guarded explicitly to run only on trusted `push` events when repository variable `vars.ANDROID_RELEASE_ENABLED == 'true'`. Pull requests (including same-repository PRs) never trigger this job. Requires secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. Decodes release keystore and verifies `./gradlew bundleRelease`. If enabled on push with missing secrets, halts with a specific error message. When disabled or on pull requests, skips cleanly without impacting ordinary build/test validation.
 
@@ -154,8 +154,10 @@ GAINLOG is a local-first, offline-capable progressive overload training engine w
 4. **Single Ingestion Gate**:
    All log writes must pass through `sanitizeSessionLog()` and `addLog()` before durable storage or Firestore upload.
 5. **No Cross-Feature Re-implementation**:
-   Screens must not bypass shared hooks (e.g. `useCalendarGrid` for `{ monthStart, days, logsByDateMap, dayDetailMap }` with explicit `referenceToday` segregating completed, incomplete, and future logs; and `useAnalyticsData` / `selectMonthlyHeatmapSummary` / `selectWeeklyAnalyticsTrends` for charts, comparisons, trends, and findings) to re-compute date grids, Epley 1RM, volume, or log groupings.
-6. **No Leaking Transient State**:
+   All 6 feature directories (`dashboard`, `calendar`, `history`, `session`, `analytics`, `manage`) and their corresponding screen files (`Dashboard.tsx`, `Calendar.tsx`, `HistoryView.tsx`, `SessionView.tsx`, `AnalyticsView.tsx`, `ManageView.tsx`) are enforced by `src/test/architectureContract.test.ts` (cross-feature, leaf-to-screen, unresolved-import, and circular-dependency checks across relative and `@/` alias imports). Screens must not bypass shared hooks (e.g. `useCalendarGrid` for `{ monthStart, days, logsByDateMap, dayDetailMap }` with explicit `referenceToday` segregating completed, incomplete, and future logs; and `useAnalyticsData` / `selectMonthlyHeatmapSummary` / `selectWeeklyAnalyticsTrends` for charts, comparisons, trends, and findings) to re-compute date grids, Epley 1RM, volume, or log groupings.
+6. **Body-Weight Context Isolation Boundary**:
+   `useWeightSummary()` strictly reads `WeightSummaryContext` (`src/context/FitnessDerivedContext.tsx`), isolating unrelated `FitnessDerivedContext` consumers from bodyweight-only updates. **Known limitation**: `src/components/Dashboard.tsx` calls `useDashboardData()`, which consumes `useWeightSummary()`, so bodyweight-only updates still rerender `Dashboard` and its non-memoized sibling sections (`DashboardTodayProtocolSection`, `DashboardVolumeAndMilestones`, `DashboardRoutineLibrarySection`, `Calendar`); `React.memo` on `DashboardBodyWeightSection` does not isolate those siblings (verified in `src/test/derivedContextRerender.test.tsx`).
+7. **No Leaking Transient State**:
    Active workout drafts (`gl_active_session`) must never enter `FitnessContext.logs` until durability succeeds.
 
 ---
@@ -237,8 +239,8 @@ Consumed by Dashboard, HistoryView, AnalyticsView, Calendar
 
 #### Benchmark & Regression Verification (`fitnessPerformance.bench.ts`, `runPerformanceGate.ts` & `performanceBenchmark.test.ts`)
 - Suites share `src/benchmarks/syntheticDataset.ts` and evaluate rolling/muscle selectors strictly against the dataset's deterministic anchor date (`dataset.lastDate`).
-- Reproducible wall-clock throughput (100, 1,000, 5,000, and 10,000 logs, including `persistFitnessDatabase()` serialization & staging overhead) is measured via `npm run bench:performance` (`src/benchmarks/fitnessPerformance.bench.ts`) and gated via `npm run bench:gate` (`src/benchmarks/runPerformanceGate.ts`, 3 warm-ups + 7 measured runs, median compared against `src/benchmarks/baseline.json` with `>10%` warning and `>20%` CI failure thresholds, emitting `perf-results/benchmark-results.json`).
-- `src/test/performanceBenchmark.test.ts` asserts structural invariants, deterministic outputs, `React.memo`, and debounce stability without brittle machine-dependent timing gates; `src/test/performanceGate.test.ts` validates median and threshold evaluator behavior. Mobile/Android frame budgets are defined with device metadata and baseline-relative deltas in `PROFILING.md`.
+- Reproducible wall-clock throughput (100, 1,000, 5,000, and 10,000 logs, including `persistFitnessDatabase()` serialization & staging overhead) is measured via `npm run bench:performance` (`src/benchmarks/fitnessPerformance.bench.ts`) and gated via `npm run bench:gate` (`src/benchmarks/runPerformanceGate.ts`, 3 warm-ups + 7 measured runs, median compared against 40 unique baseline metrics in `src/benchmarks/baseline.json` captured on Debian 12 bookworm / Node `v22.24.0` / `linux/x64` / 2 vCPU, with `>10%` warning, `>20%` CI failure, and `0.05ms` noise floor). The gate fails on missing, duplicate, or unexpected/renamed metric keys (requiring explicit baseline review). Generated output `perf-results/benchmark-results.json` is ignored via `.gitignore` and uploaded only as a CI workflow artifact.
+- `src/test/performanceBenchmark.test.ts` asserts structural invariants, deterministic outputs, `React.memo`, and debounce stability without brittle machine-dependent timing gates; `src/test/performanceGate.test.ts` validates median, threshold, completeness, uniqueness, and unexpected-key evaluator behavior. Mobile/Android frame budgets are defined with device metadata and baseline-relative deltas in `PROFILING.md`.
 
 ### D. Cloud Synchronization & Conflict Resolution
 ```

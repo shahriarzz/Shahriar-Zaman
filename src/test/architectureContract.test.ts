@@ -400,7 +400,7 @@ describe('ARCHITECTURE Contract & Dependency Invariants', () => {
   });
 
   describe('4. UI & Feature-Level Boundary Invariants (src/components/**)', () => {
-    const FEATURE_DIRS = ['dashboard', 'calendar', 'history', 'session', 'analytics'] as const;
+    const FEATURE_DIRS = ['dashboard', 'calendar', 'history', 'session', 'analytics', 'manage'] as const;
     type FeatureName = typeof FEATURE_DIRS[number];
     const SCREEN_TO_FEATURE = new Map<string, FeatureName>([
       ['components/Dashboard.tsx', 'dashboard'],
@@ -408,6 +408,7 @@ describe('ARCHITECTURE Contract & Dependency Invariants', () => {
       ['components/HistoryView.tsx', 'history'],
       ['components/SessionView.tsx', 'session'],
       ['components/AnalyticsView.tsx', 'analytics'],
+      ['components/ManageView.tsx', 'manage'],
     ]);
     const SCREEN_FILES = new Set(SCREEN_TO_FEATURE.keys());
 
@@ -525,6 +526,25 @@ describe('ARCHITECTURE Contract & Dependency Invariants', () => {
       }
     });
 
+    it('ensures every feature subdirectory under src/components/ (excluding ui/) is represented in FEATURE_DIRS and SCREEN_TO_FEATURE', () => {
+      const componentsDir = path.join(srcRoot, 'components');
+      const diskFeatureDirs = fs
+        .readdirSync(componentsDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && entry.name !== 'ui')
+        .map((entry) => entry.name)
+        .sort();
+      const configuredFeatures = [...FEATURE_DIRS].sort();
+      expect(diskFeatureDirs).toEqual(configuredFeatures);
+
+      const mappedFeatures = new Set(SCREEN_TO_FEATURE.values());
+      for (const feat of FEATURE_DIRS) {
+        expect(
+          mappedFeatures.has(feat),
+          `Feature directory src/components/${feat}/ has no screen entry in SCREEN_TO_FEATURE`
+        ).toBe(true);
+      }
+    });
+
     it('resolves all relative and tsconfig-aliased (@/) imports across src/components/** to existing files', () => {
       const entries = componentFiles.map((filePath) => ({
         filePath,
@@ -637,6 +657,63 @@ describe('ARCHITECTURE Contract & Dependency Invariants', () => {
       const synthCycles = findCycles([nodeA, nodeB], (f) => synthEdges.get(f) ?? []);
       expect(synthCycles).toHaveLength(1);
       expect(synthCycles[0]).toContain('__cycA__.ts -> src/components/history/__cycB__.ts -> src/components/history/__cycA__.ts');
+    });
+
+    it('detects synthetic Manage cross-feature, leaf-to-screen, unresolved, and circular dependencies (relative and @/ aliases)', () => {
+      const synthManageLeaf = path.join(srcRoot, 'components/manage/__syntheticManageLeaf__.tsx');
+      const synthManageScreen = path.join(srcRoot, 'components/ManageView.tsx');
+      const synthManageMissing = path.join(srcRoot, 'components/manage/__syntheticManageMissing__.tsx');
+
+      const result = auditComponentViolations([
+        {
+          filePath: synthManageLeaf,
+          sourceText: [
+            "import { SessionHeaderBar } from '../session/SessionHeaderBar';",
+            "import { HistorySessionsSection } from '@/src/components/history/HistorySessionsSection';",
+            "import { ManageView } from '../ManageView';",
+            "import { Dashboard } from '@/src/components/Dashboard';",
+          ].join('\n'),
+          checkExists: false,
+        },
+        {
+          filePath: synthManageScreen,
+          sourceText: [
+            "import { DashboardBodyWeightSection } from './dashboard/DashboardBodyWeightSection';",
+            "import { CalendarDayDetailPanel } from '@/src/components/calendar/CalendarDayDetailPanel';",
+          ].join('\n'),
+          checkExists: false,
+        },
+        {
+          filePath: synthManageMissing,
+          sourceText: [
+            "import { MissingManageHelper } from './MissingManageHelper';",
+            "import { MissingManageAlias } from '@/src/components/manage/MissingManageAlias';",
+          ].join('\n'),
+          checkExists: true,
+        },
+      ]);
+
+      expect(result.crossFeature).toHaveLength(4);
+      expect(result.crossFeature[0]).toContain('manage -> session');
+      expect(result.crossFeature[1]).toContain('manage -> history');
+      expect(result.crossFeature[2]).toContain('manage -> dashboard');
+      expect(result.crossFeature[3]).toContain('manage -> calendar');
+      expect(result.leafToScreen).toHaveLength(2);
+      expect(result.leafToScreen[0]).toContain('leaf -> screen components/ManageView.tsx');
+      expect(result.leafToScreen[1]).toContain('leaf -> screen components/Dashboard.tsx');
+      expect(result.unresolvedImports).toHaveLength(2);
+      expect(result.unresolvedImports[0]).toContain('MissingManageHelper');
+      expect(result.unresolvedImports[1]).toContain('MissingManageAlias');
+
+      const nodeA = path.join(srcRoot, 'components/manage/__cycManageA__.ts');
+      const nodeB = path.join(srcRoot, 'components/manage/__cycManageB__.ts');
+      const synthEdges = new Map<string, string[]>([
+        [nodeA, [nodeB]],
+        [nodeB, [nodeA]],
+      ]);
+      const synthCycles = findCycles([nodeA, nodeB], (f) => synthEdges.get(f) ?? []);
+      expect(synthCycles).toHaveLength(1);
+      expect(synthCycles[0]).toContain('__cycManageA__.ts -> src/components/manage/__cycManageB__.ts -> src/components/manage/__cycManageA__.ts');
     });
 
     it('detects real cross-layer @/ alias imports in extractAstDependencies', () => {

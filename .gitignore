@@ -20,3 +20,4 @@ android/app/src/main/assets/capacitor.plugins.json
 playwright-report/
 test-results/
 .tmp_inspect/
+perf-results/
