@@ -49,4 +49,21 @@ describe('API Configuration & Offline Coaching Fallback', () => {
     expect(advice).toContain('120kg');
     expect(advice).toContain('mechanical tension');
   });
+
+  it('ignores sets unless done is explicitly true when computing offline coaching advice', () => {
+    const history = [
+      {
+        date: '2026-10-01',
+        sets: [
+          { weight: 180, reps: 10, done: false },
+          { weight: 200, reps: 12 },
+        ],
+      },
+    ];
+
+    const advice = generateClientCoachingFallback('Barbell Squat', '8-10', history);
+    expect(advice).not.toContain('180kg');
+    expect(advice).not.toContain('200kg');
+    expect(advice).toContain('progressive tension');
+  });
 });

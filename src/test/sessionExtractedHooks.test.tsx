@@ -239,5 +239,67 @@ describe('Session extracted hooks (useSessionFocusManager & useSessionCoaching)'
       expect(afterStaleSuccess.a1.activeRequestId).toBe('req_2');
       expect(afterStaleSuccess.a1.advice).toBeUndefined();
     });
+
+    it('sends minimal exercise payload, ignores HTML gateway errors, and never leaks GEMINI_API_KEY details', async () => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(
+          new Response('<html><body>502 Bad Gateway</body></html>', {
+            status: 502,
+            headers: { 'content-type': 'text/html' },
+          })
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ error: 'GEMINI_API_KEY is not configured.' }), {
+            status: 500,
+            headers: { 'content-type': 'application/json' },
+          })
+        );
+
+      let latestState: CoachingMap = initialCoachingState;
+      let getAiAdvice!: (ex: ExerciseCardInput) => Promise<void>;
+
+      const Harness: React.FC = () => {
+        const [state, dispatch] = useReducer(coachingTransition, initialCoachingState);
+        latestState = state;
+        const { getAiAdvice: fn } = useSessionCoaching({
+          user: null,
+          getHistoryForExercise: () => [],
+          cancelPendingFocus: vi.fn(),
+          dispatchCoaching: dispatch,
+        });
+        getAiAdvice = fn;
+        return null;
+      };
+
+      root = createRoot(container);
+      act(() => {
+        root!.render(<Harness />);
+      });
+
+      const richExercise = {
+        ...sampleExercise,
+        note: 'Private coaching note',
+      } as ExerciseCardInput;
+
+      await act(async () => {
+        await getAiAdvice(richExercise);
+      });
+
+      const sentBody = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body));
+      expect(sentBody.exercise).toEqual({ name: 'Barbell Bench Press', reps: '6-8' });
+      expect(latestState.a1?.status).toBe('fallback');
+      expect(latestState.a1?.advice).toContain('[Offline Coach]');
+      expect(latestState.a1?.advice).not.toContain('<html>');
+      expect(latestState.a1?.advice).not.toContain('502 Bad Gateway');
+
+      await act(async () => {
+        await getAiAdvice(richExercise);
+      });
+
+      expect(latestState.a1?.status).toBe('fallback');
+      expect(latestState.a1?.advice).toContain('[Offline Coach]');
+      expect(latestState.a1?.advice).not.toContain('GEMINI_API_KEY');
+    });
   });
 });

@@ -26,7 +26,7 @@ export function generateClientCoachingFallback(
   }
 
   const lastSession = history[0];
-  const lastSets = (lastSession?.sets || []).filter(s => s.done !== false);
+  const lastSets = (lastSession?.sets || []).filter(s => s.done === true);
 
   if (lastSets.length > 0) {
     const topSet = lastSets[0];

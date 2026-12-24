@@ -245,7 +245,10 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
     let timer: ReturnType<typeof setTimeout> | undefined;
     if (isDone && !prevIsDoneRef.current) {
       setJustCompleted(true);
-      timer = setTimeout(() => setJustCompleted(false), 450);
+      timer = setTimeout(() => {
+        setJustCompleted(false);
+        timeoutsRef.current = timeoutsRef.current.filter((t) => t !== timer);
+      }, 450);
       timeoutsRef.current.push(timer);
     }
     prevIsDoneRef.current = isDone;

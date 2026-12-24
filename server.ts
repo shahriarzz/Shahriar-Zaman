@@ -138,7 +138,7 @@ function generateRuleBasedAdvice(cleanName: string, cleanReps: string, cleanHist
     return `Establish a solid baseline for ${cleanName} targeting ${cleanReps || '8–12'} controlled reps. Prioritize strict form and consistent tempo.`;
   }
   const lastSession = cleanHistory[0];
-  const lastSets = (lastSession.sets || []).filter(s => s.done);
+  const lastSets = (lastSession.sets || []).filter(s => s.done === true);
   if (lastSets.length > 0) {
     const topSet = lastSets[0];
     const topWeight = parseFloat(topSet.weight) || 0;
@@ -177,14 +177,6 @@ async function generateAiContentWithTimeout(
   }
 }
 
-function isAbortError(error: unknown): boolean {
-  if (!error) return false;
-  if (error instanceof Error) {
-    return error.name === 'AbortError' || error.message.toLowerCase().includes('aborted') || error.message === 'TIMEOUT';
-  }
-  return false;
-}
-
 export async function startServer() {
   const runtimeConfig = resolveServerRuntimeConfig(process.env, process.cwd());
   let productionIndexPath: string | null = null;
@@ -200,8 +192,8 @@ export async function startServer() {
   
   // Safe incoming requests logging for debugging API interactions (limited to api routes)
   app.use((req, _res, next) => {
-    if (req.url.startsWith('/api')) {
-      console.log(`[API REQUEST] ${req.method} ${req.url}`);
+    if (req.path.startsWith('/api')) {
+      console.log(`[API REQUEST] ${req.method} ${req.path}`);
     }
     next();
   });
@@ -296,11 +288,15 @@ export async function startServer() {
     }
 
     try {
-      const response = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${apiKey}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken })
-      });
+      const response = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+          signal: AbortSignal.timeout(8000),
+        }
+      );
 
       if (!response.ok) {
         return res.status(401).json({ error: 'Invalid or expired Firebase ID token' });
@@ -314,6 +310,9 @@ export async function startServer() {
 
       return res.status(401).json({ error: 'User account not found for provided token' });
     } catch (err: unknown) {
+      if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+        return res.status(504).json({ error: 'Authentication verification timed out' });
+      }
       console.error("Token verification exception:", err);
       return res.status(500).json({ error: 'Failed to verify authentication token' });
     }
@@ -365,12 +364,12 @@ export async function startServer() {
         if (item && typeof item === 'object') {
           const cleanSets: CleanHistorySet[] = [];
           if (Array.isArray(item.sets)) {
-            for (const s of item.sets) {
+            for (const s of item.sets.slice(0, 30)) {
               if (s && typeof s === 'object') {
                 cleanSets.push({
                   weight: String(s.weight ?? '').replace(/[^0-9.]/g, '').substring(0, 10),
                   reps: String(s.reps ?? '').replace(/[^0-9]/g, '').substring(0, 10),
-                  done: Boolean(s.done)
+                  done: s.done === true
                 });
               }
             }
@@ -425,10 +424,7 @@ export async function startServer() {
       console.log('[AI Coaching] AI models in high demand; serving contextual rule-based coaching.');
       const coachingFallback = generateRuleBasedAdvice(cleanName, cleanReps, cleanHistory);
       res.json({ suggestion: coachingFallback });
-    } catch (error: unknown) {
-      if (isAbortError(error)) {
-        return res.status(504).json({ error: 'Coaching server request timed out. Please try again soon.' });
-      }
+    } catch {
       console.log('[AI Coaching] Serving rule-based fallback advice.');
       const coachingFallback = generateRuleBasedAdvice(cleanName, cleanReps, cleanHistory);
       res.json({ suggestion: coachingFallback });
@@ -437,8 +433,8 @@ export async function startServer() {
 
   // Fallback for unmatched API routes so they never return HTML SPA shell
   app.all('/api/*', (req, res) => {
-    console.warn(`[API 404 fallback] ${req.method} ${req.url} did not match any API routes.`);
-    res.status(404).json({ error: `API route not found: ${req.method} ${req.url}` });
+    console.warn(`[API 404 fallback] ${req.method} ${req.path} did not match any API routes.`);
+    res.status(404).json({ error: `API route not found: ${req.method} ${req.path}` });
   });
 
   // Runtime asset serving based strictly on explicit APP_MODE
@@ -478,7 +474,9 @@ export async function startServer() {
     const status = (typeof err === 'object' && err !== null && 'status' in err && typeof (err as { status: number }).status === 'number')
       ? (err as { status: number }).status
       : 500;
-    const message = err instanceof Error ? err.message : 'Internal server error occurred.';
+    const message = status >= 400 && status < 500 && err instanceof Error
+      ? err.message
+      : 'Internal server error occurred.';
     res.status(status).json({ 
       error: message 
     });

@@ -89,7 +89,7 @@ export function useSessionCoaching({
           method: 'POST',
           headers,
           body: JSON.stringify({
-            exercise: ex,
+            exercise: { name: ex.name, reps: repsLabel },
             history,
           }),
           signal: controller.signal,
@@ -102,13 +102,8 @@ export function useSessionCoaching({
           let serverErrorMsg = `Server error (${response.status})`;
           if (isJson) {
             const errData = await response.json().catch(() => null);
-            if (errData && errData.error) {
-              serverErrorMsg = errData.error;
-            }
-          } else {
-            const textData = await response.text().catch(() => '');
-            if (textData) {
-              serverErrorMsg = textData.substring(0, 150);
+            if (errData && typeof errData.error === 'string' && errData.error.trim()) {
+              serverErrorMsg = errData.error.trim();
             }
           }
           throw new Error(serverErrorMsg);
@@ -140,13 +135,8 @@ export function useSessionCoaching({
         );
         if (error instanceof Error) {
           const msg = error.message;
-          if (msg.includes('GEMINI_API_KEY') || msg.includes('api key') || msg.includes('API key')) {
-            humanMsg =
-              'Coaching engine requires a configured GEMINI_API_KEY environment variable. Please make sure it is added inside the project Settings.';
-          } else if (msg.includes('Too many advice requests') || msg.includes('rate-limit') || msg.includes('cooldown')) {
+          if (msg.includes('Too many advice requests') || msg.includes('rate-limit') || msg.includes('cooldown')) {
             humanMsg = 'Coaching engine cooldown: ' + msg;
-          } else if (msg && !msg.toLowerCase().includes('fetch') && !msg.includes('Server error') && !msg.includes('invalid response')) {
-            humanMsg = msg;
           }
         }
 
