@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
-import { cn } from '../../lib/utils';
-import { SURFACE, BORDER, RADIUS, SHADOW, TYPOGRAPHY } from '../../styles/tokens';
+import { cn, prefersReducedMotion } from '../../lib/utils';
+import { SURFACE, BORDER, RADIUS, SHADOW, TYPOGRAPHY, MOTION_CONFIG } from '../../styles/tokens';
 import { ToastTone, ToastItem, showToast, subscribeToasts } from '../../lib/toastBus';
 import { Button } from './Button';
 
@@ -49,6 +50,8 @@ const isPersistentToast = (item: ToastItem): boolean => {
 
 export const ToastContainer: React.FC = () => {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const motionReduced = useReducedMotion();
+  const shouldReduceMotion = Boolean(motionReduced) || prefersReducedMotion();
   const timersRef = React.useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const visibleRef = React.useRef<ToastItem[]>([]);
   const pendingQueueRef = React.useRef<ToastItem[]>([]);
@@ -148,43 +151,53 @@ export const ToastContainer: React.FC = () => {
       role="region"
       aria-live="polite"
       aria-label="System notifications"
-      className="fixed bottom-24 left-4 right-4 md:left-auto md:right-4 md:bottom-auto md:top-4 md:w-full md:max-w-sm z-50 flex flex-col gap-2 pointer-events-none select-none"
+      className="fixed bottom-24 left-4 right-4 md:left-auto md:right-4 md:bottom-auto md:top-4 md:w-full md:max-w-sm z-[60] flex flex-col gap-2 pointer-events-none select-none"
     >
-      {toasts.map((toast) => {
-        const tone = toast.tone || 'info';
-        const config = TONE_CONFIG[tone];
-        const Icon = config.icon;
+      <AnimatePresence>
+        {toasts.map((toast) => {
+          const tone = toast.tone || 'info';
+          const config = TONE_CONFIG[tone];
+          const Icon = config.icon;
 
-        return (
-          <div
-            key={toast.id}
-            className={cn(
-              SURFACE.panel,
-              BORDER.standard,
-              RADIUS.card,
-              SHADOW.panel,
-              config.borderColor,
-              "pointer-events-auto border px-4 py-3 flex items-center justify-between gap-3"
-            )}
-          >
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
-              <Icon size={14} className={cn("shrink-0", config.textColor)} aria-hidden="true" />
-              <span className={cn(TYPOGRAPHY.metadata, config.textColor, "break-words")}>
-                {toast.message}
-              </span>
-            </div>
-            <Button
-              variant="ghost"
-              size="icon"
-              haptic="none"
-              onClick={() => removeToast(toast.id)}
-              className="text-zinc-500 hover:text-zinc-300 shrink-0"
-              aria-label="Dismiss notification"
-              icon={<X size={14} />}
-            />
-          </div>
-        );
-      })}
+          return (
+            <motion.div
+              key={toast.id}
+              data-testid="toast-item"
+              initial={shouldReduceMotion ? false : MOTION_CONFIG.toast.initial}
+              animate={
+                shouldReduceMotion
+                  ? { opacity: 1, y: 0, transition: { duration: 0 } }
+                  : MOTION_CONFIG.toast.animate
+              }
+              exit={shouldReduceMotion ? undefined : MOTION_CONFIG.toast.exit}
+              className={cn(
+                SURFACE.panel,
+                BORDER.standard,
+                RADIUS.card,
+                SHADOW.panel,
+                config.borderColor,
+                "pointer-events-auto border px-4 py-3 flex items-center justify-between gap-3"
+              )}
+            >
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <Icon size={14} className={cn("shrink-0", config.textColor)} aria-hidden="true" />
+                <span className={cn(TYPOGRAPHY.metadata, config.textColor, "break-words")}>
+                  {toast.message}
+                </span>
+              </div>
+              <Button
+                variant="ghost"
+                size="icon"
+                haptic="none"
+                onClick={() => removeToast(toast.id)}
+                className="text-zinc-500 hover:text-zinc-300 shrink-0"
+                aria-label="Dismiss notification"
+                icon={<X size={14} />}
+              />
+            </motion.div>
+          );
+        })}
+      </AnimatePresence>
     </div>
   );
 };

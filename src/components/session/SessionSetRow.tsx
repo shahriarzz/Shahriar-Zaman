@@ -142,7 +142,8 @@ export const SessionSetRow: React.FC<SessionSetRowProps> = ({
   return (
     <div
       className={cn(
-        "space-y-1.5 px-0 sm:px-2 py-1 transition-colors duration-500 motion-reduce:transition-none",
+        "space-y-1.5 px-0 sm:px-2 py-1",
+        TRANSITION.colors,
         RADIUS.card,
         isFlashing ? "bg-emerald-500/10" : "bg-transparent"
       )}
@@ -416,7 +417,15 @@ export const SessionSetRow: React.FC<SessionSetRowProps> = ({
               RADIUS.button,
               s.done ? "bg-emerald-500 border-emerald-400 text-black hover:bg-emerald-400" : cn(SURFACE.recessed, BORDER.standard, "text-zinc-500 hover:text-zinc-300")
             )}
-            icon={<CheckCircle2 size={20} />}
+            icon={
+              <CheckCircle2
+                size={20}
+                className={cn(
+                  "transition-[transform,opacity] duration-[120ms] ease-out motion-reduce:transition-none",
+                  s.done ? "scale-100 opacity-100" : "scale-[0.96] opacity-75"
+                )}
+              />
+            }
             aria-label={s.done ? "Mark set incomplete" : "Mark set complete"}
           />
         </div>

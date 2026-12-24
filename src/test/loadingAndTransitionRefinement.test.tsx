@@ -10,6 +10,9 @@ import { ActiveSession } from '../hooks/useActiveSession';
 import { loadInitialFitnessData } from '../utils/fitnessMigration';
 import { INITIAL_ROUTINES, INITIAL_EXERCISE_DEFINITIONS, createInitialProgram } from '../types/initialData';
 import { createMockFitnessContext, makeTestAppState, makeTestSessionLog } from './testFixtures';
+import { ToastContainer, showToast } from '../components/ui/Toast';
+import { SessionSetRow } from '../components/session/SessionSetRow';
+import { MOTION_CONFIG, DURATION, TRANSITION } from '../styles/tokens';
 
 describe('GAINLOG Loading and Transition Refinement Suite (Behavioral)', () => {
   let container: HTMLDivElement;
@@ -336,6 +339,243 @@ describe('GAINLOG Loading and Transition Refinement Suite (Behavioral)', () => {
         root.render(<NavigationPreservationHarness tab={activeTab} />);
       });
       expect(container.querySelector('#session-status')?.textContent).toBe('Active: w-push-1');
+    });
+  });
+
+  describe('Controlled Motion Polish — Tab Content, Toast & Set Completion', () => {
+    const installReducedMotionMock = (matches: boolean) => {
+      const origMatchMedia = window.matchMedia;
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        matches: matches && query.includes('prefers-reduced-motion'),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })) as any;
+      return () => {
+        window.matchMedia = origMatchMedia;
+      };
+    };
+
+    it('uses canonical MOTION_CONFIG presets derived from DURATION.standard and DURATION.fast', () => {
+      expect(MOTION_CONFIG.tabContent.initial).toEqual({ opacity: 0, y: 4 });
+      expect(MOTION_CONFIG.tabContent.animate).toEqual({ opacity: 1, y: 0 });
+      expect(MOTION_CONFIG.tabContent.transition).toEqual({
+        duration: DURATION.standard / 1000,
+        ease: 'easeOut',
+      });
+      expect('exit' in MOTION_CONFIG.tabContent).toBe(false);
+
+      expect(MOTION_CONFIG.toast.initial).toEqual({ opacity: 0, y: 4 });
+      expect(MOTION_CONFIG.toast.animate).toEqual({
+        opacity: 1,
+        y: 0,
+        transition: { duration: DURATION.standard / 1000, ease: 'easeOut' },
+      });
+      expect(MOTION_CONFIG.toast.exit).toEqual({
+        opacity: 0,
+        y: 2,
+        transition: { duration: DURATION.fast / 1000, ease: 'easeIn' },
+      });
+    });
+
+    it('suppresses initial load entrance animation on non-session tabs and excludes Session from the motion wrapper', () => {
+      const restoreMatchMedia = installReducedMotionMock(false);
+      const mockFitness = createMockFitnessContext();
+
+      try {
+        // Initial load renders at full opacity immediately (AnimatePresence initial={false})
+        act(() => {
+          root.render(
+            <FitnessContext.Provider value={mockFitness}>
+              <Layout activeTab="dashboard" onTabChange={vi.fn()}>
+                <div id="dash-initial">Dashboard</div>
+              </Layout>
+            </FitnessContext.Provider>
+          );
+        });
+        const initialWrapper = container.querySelector('[data-testid="tab-content-transition"]') as HTMLElement | null;
+        expect(initialWrapper).not.toBeNull();
+        expect(initialWrapper?.getAttribute('data-tab')).toBe('dashboard');
+        expect(initialWrapper?.style.opacity).not.toBe('0');
+
+        // Switching to History updates immediately and tags the new wrapper synchronously
+        act(() => {
+          root.render(
+            <FitnessContext.Provider value={mockFitness}>
+              <Layout activeTab="history" onTabChange={vi.fn()}>
+                <div id="hist-content">History</div>
+              </Layout>
+            </FitnessContext.Provider>
+          );
+        });
+        const historyWrapper = container.querySelector('[data-testid="tab-content-transition"]') as HTMLElement | null;
+        expect(historyWrapper).not.toBeNull();
+        expect(historyWrapper?.getAttribute('data-tab')).toBe('history');
+        expect(container.querySelector('#hist-content')?.textContent).toBe('History');
+        expect(container.querySelector('#dash-initial')).toBeNull();
+
+        // Session renders directly without tab-content transition wrapper
+        act(() => {
+          root.render(
+            <FitnessContext.Provider value={mockFitness}>
+              <Layout activeTab="session" onTabChange={vi.fn()}>
+                <div id="session-direct">Session</div>
+              </Layout>
+            </FitnessContext.Provider>
+          );
+        });
+        expect(container.querySelector('[data-testid="tab-content-transition"]')).toBeNull();
+        expect(container.querySelector('#session-direct')?.textContent).toBe('Session');
+      } finally {
+        restoreMatchMedia();
+      }
+    });
+
+    it('renders tab transitions statically when prefers-reduced-motion is enabled', () => {
+      const restoreMatchMedia = installReducedMotionMock(true);
+      const mockFitness = createMockFitnessContext();
+
+      try {
+        act(() => {
+          root.render(
+            <FitnessContext.Provider value={mockFitness}>
+              <Layout activeTab="dashboard" onTabChange={vi.fn()}>
+                <div>Dashboard</div>
+              </Layout>
+            </FitnessContext.Provider>
+          );
+        });
+        act(() => {
+          root.render(
+            <FitnessContext.Provider value={mockFitness}>
+              <Layout activeTab="analytics" onTabChange={vi.fn()}>
+                <div id="analytics-rm">Analytics</div>
+              </Layout>
+            </FitnessContext.Provider>
+          );
+        });
+        const wrapper = container.querySelector('[data-testid="tab-content-transition"]') as HTMLElement | null;
+        expect(wrapper).not.toBeNull();
+        expect(wrapper?.getAttribute('data-tab')).toBe('analytics');
+        expect(wrapper?.style.opacity).not.toBe('0');
+        expect(container.querySelector('#analytics-rm')?.textContent).toBe('Analytics');
+      } finally {
+        restoreMatchMedia();
+      }
+    });
+
+    it('animates Toast items with immediate reduced-motion dismissal and preserves the 3-toast cap', async () => {
+      vi.useFakeTimers();
+      const restoreMatchMedia = installReducedMotionMock(true);
+
+      try {
+        await act(async () => {
+          root.render(<ToastContainer />);
+        });
+
+        await act(async () => {
+          showToast({ message: 'First', tone: 'info' });
+          showToast({ message: 'Second', tone: 'success' });
+          showToast({ message: 'Third', tone: 'warning' });
+          showToast({ message: 'Fourth', tone: 'info' });
+        });
+
+        const toastItems = container.querySelectorAll('[data-testid="toast-item"]');
+        expect(toastItems).toHaveLength(3);
+        expect(container.textContent).not.toContain('Fourth');
+
+        const firstDismiss = container.querySelector('button[aria-label="Dismiss notification"]') as HTMLButtonElement;
+        await act(async () => {
+          firstDismiss.click();
+        });
+        expect(container.textContent).not.toContain('First');
+        expect(container.textContent).toContain('Fourth');
+        expect(container.querySelectorAll('[data-testid="toast-item"]')).toHaveLength(3);
+      } finally {
+        restoreMatchMedia();
+        vi.useRealTimers();
+      }
+    });
+
+    it('applies TRANSITION.colors and subtle transform/opacity feedback on SessionSetRow check icon with reduced-motion guard', () => {
+      const restoreMatchMedia = installReducedMotionMock(true);
+      const onToggleDone = vi.fn();
+      const baseProps = {
+        assignmentKey: 'ex-1',
+        setIndex: 0,
+        totalSetsInExercise: 2,
+        trackingMode: 'weight_reps' as const,
+        unitSystem: 'metric' as const,
+        distanceUnit: 'km' as const,
+        unitLabel: 'kg',
+        weightPlaceholder: 'kg',
+        weightAriaLabelSuffix: 'weight',
+        isFlashing: false,
+        isOptionsOpen: false,
+        isLastExercise: false,
+        onSetLocalWeightDraft: vi.fn(),
+        onSetLocalDistanceDraft: vi.fn(),
+        onFocusField: vi.fn(),
+        onToggleOptions: vi.fn(),
+        onToggleDone,
+        onUpdateSet: vi.fn(),
+        onDeleteSet: vi.fn(),
+      };
+
+      try {
+        act(() => {
+          root.render(
+            <SessionSetRow
+              {...baseProps}
+              set={{ id: 's1', weight: '80', reps: '8', done: false }}
+            />
+          );
+        });
+
+        const row = container.firstElementChild as HTMLElement;
+        for (const cls of TRANSITION.colors.split(' ')) {
+          expect(row.classList.contains(cls)).toBe(true);
+        }
+        expect(row.className).not.toContain('duration-500');
+
+        const incompleteBtn = container.querySelector('button[aria-label="Mark set complete"]') as HTMLButtonElement;
+        const incompleteIcon = incompleteBtn.querySelector('svg') as SVGSVGElement;
+        expect(incompleteIcon.getAttribute('class')).toContain('transition-[transform,opacity]');
+        expect(incompleteIcon.getAttribute('class')).toContain('duration-[120ms]');
+        expect(incompleteIcon.getAttribute('class')).toContain('motion-reduce:transition-none');
+        expect(incompleteIcon.getAttribute('class')).toContain('scale-[0.96]');
+        expect(incompleteIcon.getAttribute('class')).toContain('opacity-75');
+
+        act(() => {
+          incompleteBtn.click();
+        });
+        expect(onToggleDone).toHaveBeenCalledWith('ex-1', 0, false);
+
+        act(() => {
+          root.render(
+            <SessionSetRow
+              {...baseProps}
+              isFlashing={true}
+              set={{ id: 's1', weight: '80', reps: '8', done: true }}
+            />
+          );
+        });
+
+        const completeRow = container.firstElementChild as HTMLElement;
+        expect(completeRow.className).toContain('bg-emerald-500/10');
+        const completeBtn = container.querySelector('button[aria-label="Mark set incomplete"]') as HTMLButtonElement;
+        expect(completeBtn.className).toContain('bg-emerald-500');
+        const completeIcon = completeBtn.querySelector('svg') as SVGSVGElement;
+        expect(completeIcon.getAttribute('class')).toContain('scale-100');
+        expect(completeIcon.getAttribute('class')).toContain('opacity-100');
+        expect(completeIcon.getAttribute('class')).toContain('motion-reduce:transition-none');
+      } finally {
+        restoreMatchMedia();
+      }
     });
   });
 });

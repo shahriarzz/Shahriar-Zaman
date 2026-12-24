@@ -106,7 +106,7 @@ export const TRANSITION = {
  *
  * Architecture Note on Compositor Performance vs Layout Reflow:
  * 1. Compositor-friendly entrances:
- *    - `viewEntrance`, `dialogSurface`, `calendarPanel`: operate strictly on GPU-accelerated
+ *    - `viewEntrance`, `dialogSurface`, `calendarPanel`, `tabContent`, `toast`: operate strictly on GPU-accelerated
  *      properties (opacity, translateY, scale) with small displacements (<=6px) to prevent layout reflow.
  * 2. Layout-affecting accordion collapses:
  *    - `collapse`: animates `height: 0` to `height: 'auto'` with overflow clipping. Reserved exclusively
@@ -126,6 +126,26 @@ export const MOTION_CONFIG = {
     animate: { opacity: 1, y: 0 },
     exit: { opacity: 0, y: 4 },
     transition: { duration: DURATION.standard / 1000, ease: 'easeOut' },
+  },
+  // Primary tab content transition (Dashboard, History, Analytics, Manage; no exit delay)
+  tabContent: {
+    initial: { opacity: 0, y: 4 },
+    animate: { opacity: 1, y: 0 },
+    transition: { duration: DURATION.standard / 1000, ease: 'easeOut' },
+  },
+  // Toast notification entry (160ms ease-out) and exit (120ms ease-in)
+  toast: {
+    initial: { opacity: 0, y: 4 },
+    animate: {
+      opacity: 1,
+      y: 0,
+      transition: { duration: DURATION.standard / 1000, ease: 'easeOut' },
+    },
+    exit: {
+      opacity: 0,
+      y: 2,
+      transition: { duration: DURATION.fast / 1000, ease: 'easeIn' },
+    },
   },
   // Calendar day detail side-panel entrance
   calendarPanel: {

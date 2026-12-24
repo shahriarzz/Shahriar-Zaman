@@ -2,10 +2,10 @@ import React, { useState } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { LayoutDashboard, History, BarChart3, Settings, Dumbbell } from 'lucide-react';
 import { haptics } from '../utils/haptics';
-import { cn } from '../lib/utils';
+import { cn, prefersReducedMotion } from '../lib/utils';
 import { useFitness } from '../context/FitnessContext';
 import { useActiveSessionMeta } from '../context/ActiveSessionContext';
-import { TYPOGRAPHY, BORDER, INTERACTIVE, SURFACE, RADIUS, NAV, GAP, SHADOW, TRANSITION, FOCUS, DURATION, CONTROL_HEIGHT } from '../styles/tokens';
+import { TYPOGRAPHY, BORDER, INTERACTIVE, SURFACE, RADIUS, NAV, GAP, SHADOW, TRANSITION, FOCUS, DURATION, CONTROL_HEIGHT, MOTION_CONFIG } from '../styles/tokens';
 import { Banner, Button } from './ui';
 
 import { ActiveTab } from '../types/navigation';
@@ -135,7 +135,8 @@ export const Layout: React.FC<LayoutProps> = ({ activeTab, onTabChange, onPrewar
   } = useActiveSessionMeta();
   const [showTooltip, setShowTooltip] = useState(false);
   const syncTriggerRef = React.useRef<HTMLButtonElement | null>(null);
-  const shouldReduceMotion = useReducedMotion();
+  const motionReduced = useReducedMotion();
+  const shouldReduceMotion = Boolean(motionReduced) || prefersReducedMotion();
 
   React.useEffect(() => {
     if (!showTooltip) return;
@@ -429,7 +430,22 @@ export const Layout: React.FC<LayoutProps> = ({ activeTab, onTabChange, onPrewar
             />
           </div>
         )}
-        {children}
+        <AnimatePresence initial={false}>
+          {activeTab === 'session' ? (
+            children
+          ) : (
+            <motion.div
+              key={activeTab}
+              data-testid="tab-content-transition"
+              data-tab={activeTab}
+              initial={shouldReduceMotion ? false : MOTION_CONFIG.tabContent.initial}
+              animate={MOTION_CONFIG.tabContent.animate}
+              transition={shouldReduceMotion ? { duration: 0 } : MOTION_CONFIG.tabContent.transition}
+            >
+              {children}
+            </motion.div>
+          )}
+        </AnimatePresence>
       </main>
 
       {/* Mobile Bottom Bar */}

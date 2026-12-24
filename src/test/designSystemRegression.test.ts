@@ -328,6 +328,24 @@ describe('Design System Consolidation & Token Contracts', () => {
       expect((MOTION_CONFIG as Record<string, unknown>).staggerDelay).toBeUndefined();
       expect(MOTION_CONFIG.viewEntrance).toBeDefined();
       expect(MOTION_CONFIG.dialogSurface).toBeDefined();
+      expect(MOTION_CONFIG.tabContent).toEqual({
+        initial: { opacity: 0, y: 4 },
+        animate: { opacity: 1, y: 0 },
+        transition: { duration: DURATION.standard / 1000, ease: 'easeOut' },
+      });
+      expect(MOTION_CONFIG.toast).toEqual({
+        initial: { opacity: 0, y: 4 },
+        animate: {
+          opacity: 1,
+          y: 0,
+          transition: { duration: DURATION.standard / 1000, ease: 'easeOut' },
+        },
+        exit: {
+          opacity: 0,
+          y: 2,
+          transition: { duration: DURATION.fast / 1000, ease: 'easeIn' },
+        },
+      });
       expect(MOTION_CONFIG.calendarPanel).toBeDefined();
       expect(MOTION_CONFIG.collapse).toBeDefined();
       expect(MOTION_CONFIG.pulseSubtle).toBeDefined();
@@ -363,16 +381,16 @@ describe('Design System Consolidation & Token Contracts', () => {
       expect(mergedInteractive).toContain('hover:bg-zinc-800/60');
     });
 
-    it('preserves the deliberate 500ms set-completion celebration flash in SessionView', () => {
-      const sessionFiles = [
-        path.join(rootDir, 'src/components/SessionView.tsx'),
-        ...fs.readdirSync(path.join(rootDir, 'src/components/session'))
-          .filter((f) => f.endsWith('.tsx'))
-          .map((f) => path.join(rootDir, 'src/components/session', f)),
-      ];
-      const sessionSrc = sessionFiles.map((p) => fs.readFileSync(p, 'utf8')).join('\n');
-      expect(sessionSrc).toContain('transition-colors duration-500 motion-reduce:transition-none');
-      expect(sessionSrc).toContain('isFlashing ? "bg-emerald-500/10" : "bg-transparent"');
+    it('uses TRANSITION.colors for set-completion flash and property-specific feedback on the Done check icon', () => {
+      const sessionSetRowSrc = fs.readFileSync(
+        path.join(rootDir, 'src/components/session/SessionSetRow.tsx'),
+        'utf8'
+      );
+      expect(sessionSetRowSrc).toContain('TRANSITION.colors');
+      expect(sessionSetRowSrc).not.toContain('duration-500');
+      expect(sessionSetRowSrc).toContain('isFlashing ? "bg-emerald-500/10" : "bg-transparent"');
+      expect(sessionSetRowSrc).toContain('transition-[transform,opacity] duration-[120ms] ease-out motion-reduce:transition-none');
+      expect(sessionSetRowSrc).toContain('s.done ? "scale-100 opacity-100" : "scale-[0.96] opacity-75"');
     });
 
     it('verifies DESIGN_SYSTEM.md exists in root and is wired into AGENTS.md reading order and prohibited actions', () => {
