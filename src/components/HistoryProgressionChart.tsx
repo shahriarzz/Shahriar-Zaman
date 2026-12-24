@@ -3,7 +3,7 @@ import { useReducedMotion } from 'motion/react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { ChartTooltip, CHART_THEME, CHART_GRID_PROPS, CHART_AXIS_PROPS, CHART_TOOLTIP_CURSOR, TYPOGRAPHY } from './ui';
 import { ExerciseChartPoint, HistoryMetricConfig } from '../utils/historySelectors';
-import { cn, prefersReducedMotion } from '../lib/utils';
+import { cn, computeSeriesSignature, prefersReducedMotion } from '../lib/utils';
 
 const HISTORY_CHART_MARGIN = { top: 8, right: 12, left: -4, bottom: 4 };
 const HISTORY_LINE_DOT = { r: 3, fill: CHART_THEME.indigo, strokeWidth: 0 };
@@ -37,11 +37,14 @@ export const HistoryProgressionChart = React.memo(({
     return map;
   }, [points]);
 
-  const seriesKey = useMemo(() => {
-    const first = points[0];
-    const last = points[points.length - 1];
-    return `${exerciseName}|${metricConfig.value}|${metricConfig.unit}|${points.length}|${first?.pointKey ?? ''}:${first?.value ?? ''}|${last?.pointKey ?? ''}:${last?.value ?? ''}`;
-  }, [exerciseName, metricConfig.value, metricConfig.unit, points]);
+  const seriesKey = useMemo(
+    () =>
+      computeSeriesSignature(
+        `${exerciseName}|${metricConfig.value}|${metricConfig.unit}`,
+        points.map((pt) => ({ id: pt.pointKey, value: pt.value }))
+      ),
+    [exerciseName, metricConfig.value, metricConfig.unit, points]
+  );
 
   return (
     <div

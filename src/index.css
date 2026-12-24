@@ -92,26 +92,25 @@ input, textarea, [contenteditable="true"], .selectable-text {
 
 /* Mobile Keypad Occlusion Optimization */
 @media (max-width: 768px) {
-  /* Scroll sticky top nav out of the way when keyboard is up only during active session */
+  /* Unstick and visually tuck top nav when keyboard is up without collapsing its layout slot */
   .session-active:has(input:focus) nav {
-    position: absolute !important;
+    position: relative !important;
     transform: translateY(-100%);
     opacity: 0;
     pointer-events: none;
     transition: transform 0.2s, opacity 0.2s;
   }
 
-  /* Compact header with static positioning so web-browser can focus scroll row correctly */
+  @media (prefers-reduced-motion: reduce) {
+    .session-active:has(input:focus) nav {
+      transition: none;
+    }
+  }
+
+  /* Unstick header without altering height/padding/margin so tapping controls during blur does not shift mid-tap */
   body:has(input:focus) .session-sticky-header {
     position: relative !important;
     top: 0 !important;
-    margin-bottom: 16px !important;
-  }
-
-  body:has(input:focus) [data-testid="session-sticky-header"] {
-    padding-top: 10px !important;
-    padding-bottom: 10px !important;
-    gap: 8px !important;
   }
 }
 

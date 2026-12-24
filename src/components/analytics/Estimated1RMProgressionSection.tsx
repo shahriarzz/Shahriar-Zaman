@@ -15,7 +15,7 @@ import { ExerciseProgressionComparisonItem } from '../../utils/trainingIntellige
 import { convertWeightForDisplay, formatWeight, getWeightUnitLabel } from '../../utils/unitConversion';
 import { TimeRange } from '../../hooks/useAnalyticsData';
 import { haptics } from '../../utils/haptics';
-import { cn, prefersReducedMotion } from '../../lib/utils';
+import { cn, computeSeriesSignature, prefersReducedMotion } from '../../lib/utils';
 import {
   Section,
   EmptyState,
@@ -167,11 +167,14 @@ export const Estimated1RMProgressionSection: React.FC<Estimated1RMProgressionSec
     [active1RMTrend, unitSystem]
   );
 
-  const seriesKey = useMemo(() => {
-    const first = chartTrend[0];
-    const last = chartTrend[chartTrend.length - 1];
-    return `${timeRange}|${active1RMExerciseId ?? ''}|${unitSystem}|${chartTrend.length}|${first?.date ?? ''}:${first?.displayE1RM ?? ''}|${last?.date ?? ''}:${last?.displayE1RM ?? ''}`;
-  }, [timeRange, active1RMExerciseId, unitSystem, chartTrend]);
+  const seriesKey = useMemo(
+    () =>
+      computeSeriesSignature(
+        `${timeRange}|${active1RMExerciseId ?? ''}|${unitSystem}`,
+        chartTrend.map((pt) => ({ id: pt.date, value: pt.displayE1RM }))
+      ),
+    [timeRange, active1RMExerciseId, unitSystem, chartTrend]
+  );
 
   const visibleComparisons = showAllPriorComparisons
     ? exerciseProgressions

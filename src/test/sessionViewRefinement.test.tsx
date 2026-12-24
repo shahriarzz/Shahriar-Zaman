@@ -1056,4 +1056,52 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
     expect(addLogC).toHaveBeenCalledTimes(1);
   });
+
+  it('moves focus to header and marks exiting accordion panel inert/aria-hidden while preserving unsaved values across rapid toggles', async () => {
+    renderSession();
+
+    const benchToggle = container.querySelector('button[aria-controls="exercise-panel-a-bench"]') as HTMLButtonElement;
+    const benchPanel = container.querySelector('#exercise-panel-a-bench') as HTMLElement;
+    const w1 = benchPanel.querySelector('input[aria-label="Set 1 weight"]') as HTMLInputElement;
+
+    act(() => {
+      setInputValue(w1, '87.5');
+      w1.focus();
+    });
+    expect(document.activeElement).toBe(w1);
+
+    // Collapse programmatically while focus is inside the panel
+    act(() => {
+      benchToggle.click();
+    });
+    expect(benchToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(benchToggle);
+
+    const exitingPanel = container.querySelector('#exercise-panel-a-bench') as HTMLElement | null;
+    if (exitingPanel) {
+      expect(exitingPanel.hasAttribute('inert')).toBe(true);
+      expect(exitingPanel.getAttribute('aria-hidden')).toBe('true');
+      expect(exitingPanel.className).toContain('pointer-events-none');
+    }
+
+    // Rapid toggle back open without waiting for 160ms exit -> panel becomes active again & unsaved value persists
+    act(() => {
+      benchToggle.click();
+    });
+    const reopenedPanel = container.querySelector('#exercise-panel-a-bench') as HTMLElement;
+    expect(reopenedPanel).not.toBeNull();
+    expect(reopenedPanel.hasAttribute('inert')).toBe(false);
+    expect(reopenedPanel.hasAttribute('aria-hidden')).toBe(false);
+    const reopenedWeight = reopenedPanel.querySelector('input[aria-label="Set 1 weight"]') as HTMLInputElement;
+    expect(reopenedWeight.value).toBe('87.5');
+
+    // Full collapse unmounts cleanly after exit animation
+    act(() => {
+      benchToggle.click();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 260));
+    });
+    expect(container.querySelector('#exercise-panel-a-bench')).toBeNull();
+  });
 });

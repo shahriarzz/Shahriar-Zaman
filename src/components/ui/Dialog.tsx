@@ -1,7 +1,7 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
-import { cn } from '../../lib/utils';
+import { cn, prefersReducedMotion } from '../../lib/utils';
 import { RADIUS, BORDER, SURFACE, SHADOW, SPACING, TYPOGRAPHY, MOTION_CONFIG, DURATION } from '../../styles/tokens';
 
 export interface DialogContextValue {
@@ -68,29 +68,66 @@ export const Dialog: React.FC<DialogProps> = ({
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
-  const shouldReduceMotion = useReducedMotion();
+  const previousOverflowRef = useRef<string | null>(null);
+  const isLockedRef = useRef(false);
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
 
-  // Preserve and restore the body's previous inline "overflow" value rather than always resetting to empty string
+  const [isRendered, setIsRendered] = useState(isOpen);
+  const motionReduced = useReducedMotion();
+  const shouldReduceMotion = motionReduced ?? prefersReducedMotion();
+  const isActive = isOpen || isRendered;
+
+  const releaseLockAndRestoreFocus = useCallback(() => {
+    if (!isLockedRef.current) return;
+    isLockedRef.current = false;
+    document.body.style.overflow = previousOverflowRef.current ?? '';
+    previousOverflowRef.current = null;
+    const opener = openerRef.current;
+    openerRef.current = null;
+    if (opener && typeof opener.focus === 'function') {
+      opener.focus();
+    }
+  }, []);
+
+  const handleExitComplete = useCallback(() => {
+    if (!isOpenRef.current) {
+      setIsRendered(false);
+      releaseLockAndRestoreFocus();
+    }
+  }, [releaseLockAndRestoreFocus]);
+
+  // Preserve and restore the body's previous inline "overflow" value and opener focus
+  // only after AnimatePresence completes its exit animation (or immediately under reduced motion).
   useEffect(() => {
     if (isOpen) {
-      openerRef.current = document.activeElement as HTMLElement | null;
-      const previousOverflow = document.body.style.overflow;
-      document.body.style.overflow = 'hidden';
-
-      return () => {
-        document.body.style.overflow = previousOverflow;
-        if (openerRef.current && typeof openerRef.current.focus === 'function') {
-          openerRef.current.focus();
-        }
-      };
+      setIsRendered(true);
+      if (!isLockedRef.current) {
+        openerRef.current = document.activeElement as HTMLElement | null;
+        previousOverflowRef.current = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        isLockedRef.current = true;
+      }
+      return;
     }
-  }, [isOpen]);
 
-  // Focus management: initial focus and focus trap
+    if (shouldReduceMotion) {
+      setIsRendered(false);
+      releaseLockAndRestoreFocus();
+    }
+  }, [isOpen, shouldReduceMotion, releaseLockAndRestoreFocus]);
+
+  // Guarantee cleanup if the Dialog component itself unmounts while open or exiting.
+  useEffect(() => {
+    return () => {
+      releaseLockAndRestoreFocus();
+    };
+  }, [releaseLockAndRestoreFocus]);
+
+  // Initial focus only runs while opening; focus trap stays active until exit completes.
   useEffect(() => {
     if (!isOpen) return;
 
-    // Initial focus on first interactive element or dialog container
     const timer = setTimeout(() => {
       if (dialogRef.current) {
         const focusable = dialogRef.current.querySelectorAll<HTMLElement>(
@@ -104,10 +141,20 @@ export const Dialog: React.FC<DialogProps> = ({
       }
     }, 50);
 
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isActive) return;
+
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && closeOnEscape && onClose) {
-        e.stopPropagation();
-        onClose();
+      if (e.key === 'Escape' && closeOnEscape) {
+        if (isOpenRef.current && onClose) {
+          e.stopPropagation();
+          onClose();
+        }
         return;
       }
 
@@ -117,7 +164,7 @@ export const Dialog: React.FC<DialogProps> = ({
             'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
           )
         );
-        const visibleFocusable = focusable.filter(el => el.offsetParent !== null);
+        const visibleFocusable = focusable.filter((el) => el.offsetParent !== null);
 
         if (visibleFocusable.length === 0) {
           e.preventDefault();
@@ -143,10 +190,9 @@ export const Dialog: React.FC<DialogProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => {
-      clearTimeout(timer);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isOpen, closeOnEscape, onClose]);
+  }, [isActive, closeOnEscape, onClose]);
 
   const sizeClasses = {
     sm: 'max-w-sm',
@@ -158,7 +204,7 @@ export const Dialog: React.FC<DialogProps> = ({
   };
 
   const dialogContent = (
-    <AnimatePresence>
+    <AnimatePresence onExitComplete={handleExitComplete}>
       {isOpen && (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4">
           {/* Canonical Backdrop */}

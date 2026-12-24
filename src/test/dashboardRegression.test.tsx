@@ -3,7 +3,7 @@
 import React, { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { Dashboard } from '../components/Dashboard';
+import { Dashboard, resetDashboardKPIAnimationState } from '../components/Dashboard';
 import { Calendar } from '../components/Calendar';
 import { ConfirmProvider, useConfirm } from '../context/ConfirmContext';
 import { haptics } from '../utils/haptics';
@@ -1401,6 +1401,146 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
       expect(resolvedEvents.find(e => e.id === 'log-day-pm_bench-press_0')?.logId).toBe('log-day-pm');
       // Unresolvable ID does NOT arbitrarily pick log-day-am solely by date match
       expect(resolvedEvents.find(e => e.id === 'legacy-unstructured-pr-id')?.logId).toBeUndefined();
+    });
+  });
+
+  describe('Dashboard KPI First-Appearance Animation Lifecycle (Round 3)', () => {
+    let container: HTMLDivElement;
+    let root: Root;
+
+    const makeMockDashboardData = (overrides: Partial<useDashboardDataModule.DashboardData> = {}): useDashboardDataModule.DashboardData => ({
+      heroDateStr: 'MON, NOV 2',
+      unitSystem: 'metric',
+      activeProgram: mockProgram,
+      hasActiveProgram: true,
+      todayDayState: null,
+      todayRoutine: undefined,
+      nextScheduledSession: null,
+      nextUpcomingSession: null,
+      stats: { totalWeight: 0 },
+      trainingStreak: { currentStreak: 0, longestStreak: 0, streakStartDate: null, streakEndDate: null, isUnavailable: true },
+      trainingFrequency: { sessionsPerWeek: 0, completedSessions: 0, previousSessions: 0, change: 0, sessionsChange: 0 },
+      strengthTrend: { percentChange: null, currentValue: null, previousValue: null, comparableExercises: 0, confidence: 'low', exerciseBreakdown: [] },
+      adherence: {
+        rate: 0, percent: 0, completedScheduled: 0, scheduledCoreWorkouts: 0,
+        evaluatedScheduledWorkouts: 0, pendingScheduledWorkouts: 0,
+        missedPastCoreDays: 0, scheduledRestDays: 0, bonusCompletedSessions: 0, isTodayPending: false
+      },
+      unfinishedSession: null,
+      isTodayCompleted: false,
+      todayCompletedSummary: null,
+      previousProtocolSummary: null,
+      hasRoutines: true,
+      routines: mockRoutines,
+      weightSummary: {
+        currentWeight: '--',
+        weightEntries: [],
+        recentWeightLogs: [],
+        sparklineData: null,
+        logWeight: vi.fn().mockResolvedValue(undefined),
+        deleteWeight: vi.fn().mockResolvedValue(undefined),
+      },
+      recentMilestones: {
+        recentPREvents: [],
+        recentVolume: { volume: 0, startDateStr: '2026-10-05', endDateStr: '2026-11-01', dateRangeLabel: 'Oct 5–Nov 1' },
+      },
+      clearActiveSession: vi.fn(),
+      resetToCycleDay1: vi.fn(),
+      resetDefaultProgramsAndRoutines: vi.fn(),
+      ...overrides,
+    });
+
+    const renderWithAccount = (uid: string | null) => (
+      <FitnessContext.Provider value={{ user: uid ? { uid } : null } as any}>
+        <ConfirmProvider>
+          <Dashboard
+            onStartWorkout={vi.fn()}
+            onNavigateToHistory={vi.fn()}
+          />
+        </ConfirmProvider>
+      </FitnessContext.Provider>
+    );
+
+    beforeEach(() => {
+      resetDashboardKPIAnimationState();
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+    });
+
+    afterEach(() => {
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+      vi.restoreAllMocks();
+      resetDashboardKPIAnimationState();
+    });
+
+    it('keeps latch unconsumed while KPI values are unavailable, animates on delayed arrival, and never replays on return', () => {
+      const spy = vi.spyOn(useDashboardDataModule, 'useDashboardData');
+      spy.mockReturnValue(makeMockDashboardData());
+
+      // 1. Initial mount with unavailable values
+      act(() => {
+        root.render(renderWithAccount('user-a'));
+      });
+      expect(container.querySelectorAll('[data-stat-countup="true"]')).toHaveLength(0);
+
+      // 2. Navigate away before values become available
+      act(() => {
+        root.unmount();
+      });
+      root = createRoot(container);
+
+      // 3. Return while still unavailable -> still no count-up, latch still open
+      act(() => {
+        root.render(renderWithAccount('user-a'));
+      });
+      expect(container.querySelectorAll('[data-stat-countup="true"]')).toHaveLength(0);
+
+      // 4. Delayed hydration supplies eligible values while mounted
+      spy.mockReturnValue(makeMockDashboardData({
+        trainingStreak: { currentStreak: 5, longestStreak: 8, streakStartDate: '2026-10-20', streakEndDate: '2026-11-01', isUnavailable: false },
+        strengthTrend: { percentChange: 4.2, currentValue: 104, previousValue: 100, comparableExercises: 3, confidence: 'high', exerciseBreakdown: [] },
+      }));
+      act(() => {
+        root.render(renderWithAccount('user-a'));
+      });
+      expect(container.querySelectorAll('[data-stat-countup="true"]')).toHaveLength(2);
+
+      // 5. Navigate away and return -> must NOT replay for user-a
+      act(() => {
+        root.unmount();
+      });
+      root = createRoot(container);
+      act(() => {
+        root.render(renderWithAccount('user-a'));
+      });
+      expect(container.querySelectorAll('[data-stat-countup="true"]')).toHaveLength(0);
+
+      // 6. Account switch to user-b gets fresh first-appearance animation
+      act(() => {
+        root.render(renderWithAccount('user-b'));
+      });
+      expect(container.querySelectorAll('[data-stat-countup="true"]')).toHaveLength(2);
+
+      // 7. Switching back to user-a still does NOT replay
+      act(() => {
+        root.render(renderWithAccount('user-a'));
+      });
+      expect(container.querySelectorAll('[data-stat-countup="true"]')).toHaveLength(0);
+
+      // 8. Fresh app session gets intended first-appearance behavior again
+      resetDashboardKPIAnimationState();
+      act(() => {
+        root.unmount();
+      });
+      root = createRoot(container);
+      act(() => {
+        root.render(renderWithAccount('user-a'));
+      });
+      expect(container.querySelectorAll('[data-stat-countup="true"]')).toHaveLength(2);
     });
   });
 });

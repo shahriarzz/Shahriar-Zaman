@@ -532,7 +532,20 @@ describe('GAINLOG Supporting-Code Audit Test Suite', () => {
         await act(async () => {
           root.render(React.createElement(Dialog, { isOpen: false, onClose }, null));
         });
+        // During exit animation, scroll lock and focus trap stay active until AnimatePresence exits
+        expect(document.body.style.overflow).toBe('hidden');
+        const trapEvent = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+        await act(async () => {
+          window.dispatchEvent(trapEvent);
+        });
+        expect(trapEvent.defaultPrevented).toBe(true);
+
+        // Once exit completes, body overflow and opener focus restore cleanly
+        await act(async () => {
+          vi.advanceTimersByTime(300);
+        });
         expect(document.body.style.overflow).toBe('auto');
+        expect(document.activeElement).toBe(opener);
       } finally {
         act(() => {
           root.unmount();

@@ -116,16 +116,18 @@ function parseStatValue(
       return { isNumeric: false, target: 0, prefix: '', suffix: '', decimals: 0, hasCommas: false };
     }
 
-    const prefix = match[1] || '';
+    const sign = match[1] || '';
+    const prefix = sign === '+' ? '+' : '';
     const numStr = match[2];
     const suffix = match[3] || '';
     const cleaned = numStr.replace(/,/g, '');
-    const target = parseFloat(cleaned);
+    const rawTarget = parseFloat(cleaned);
 
-    if (isNaN(target) || !isFinite(target)) {
+    if (isNaN(rawTarget) || !isFinite(rawTarget)) {
       return { isNumeric: false, target: 0, prefix: '', suffix: '', decimals: 0, hasCommas: false };
     }
 
+    const target = sign === '-' ? -rawTarget : rawTarget;
     const hasDecimals = numStr.includes('.');
     const decimals = hasDecimals ? (numStr.split('.')[1] || '').length : 0;
     const hasCommas = numStr.includes(',');
@@ -148,15 +150,20 @@ function formatAnimatedValue(
   current: number,
   parsed: ParsedStatValue
 ): string {
+  const safeCurrent = Object.is(current, -0) ? 0 : current;
   if (parsed.formatFn) {
-    return parsed.formatFn(current);
+    return parsed.formatFn(safeCurrent);
   }
 
   let formattedNum = '';
   if (parsed.decimals > 0) {
-    formattedNum = current.toFixed(parsed.decimals);
+    formattedNum = safeCurrent.toFixed(parsed.decimals);
   } else {
-    formattedNum = Math.round(current).toString();
+    formattedNum = Math.round(safeCurrent).toString();
+  }
+
+  if (formattedNum.startsWith('-') && parseFloat(formattedNum) === 0) {
+    formattedNum = formattedNum.slice(1);
   }
 
   if (parsed.hasCommas) {
@@ -213,7 +220,7 @@ export const StatCard: React.FC<StatCardProps> = ({
   const motionReduced = useReducedMotion();
   const shouldReduceMotion = motionConfig?.reducedMotion === 'always' || (motionReduced ?? prefersReducedMotion());
   const shouldAnimate = Boolean(animateValue) && !disableAnimation && !shouldReduceMotion && !effectiveUnavailable;
-  const shouldCountUp = shouldAnimate && parsed.isNumeric && parsed.target !== 0;
+  const isEligibleForCountUp = shouldAnimate && parsed.isNumeric && parsed.target !== 0;
 
   const displayString = useMemo(() => {
     if (effectiveUnavailable) return '—';
@@ -227,7 +234,16 @@ export const StatCard: React.FC<StatCardProps> = ({
   displayStringRef.current = displayString;
   const countUpSpanRef = useRef<HTMLSpanElement | null>(null);
   const countMotionValue = useMotionValue(0);
-  const hasCountedUpRef = useRef(false);
+  const activeControlsRef = useRef<{ stop: () => void } | null>(null);
+  const hasStartedCountUpRef = useRef(false);
+  const hasCompletedInitialRef = useRef(false);
+  const hasSupersededInitialRef = useRef(false);
+  const initialTargetRef = useRef<number | null>(null);
+
+  const canRunInitialCountUp =
+    isEligibleForCountUp &&
+    !hasSupersededInitialRef.current &&
+    (!hasStartedCountUpRef.current || initialTargetRef.current === parsed.target);
 
   const prevTargetRef = useRef<string | number | null | undefined>(null);
   const isFirstMountRef = useRef(true);
@@ -246,44 +262,78 @@ export const StatCard: React.FC<StatCardProps> = ({
     }
     if (prevTargetRef.current !== value) {
       prevTargetRef.current = value;
+      // Do not run the 160ms settle concurrently with the initial 420ms count-up.
+      if (canRunInitialCountUp && !hasCompletedInitialRef.current) {
+        setIsValueChanging(false);
+        return;
+      }
       setIsValueChanging(true);
       const timer = setTimeout(() => setIsValueChanging(false), DURATION.standard);
       return () => clearTimeout(timer);
     }
-  }, [value, shouldAnimate]);
+  }, [value, shouldAnimate, canRunInitialCountUp]);
 
   useEffect(() => {
     const el = countUpSpanRef.current;
-    if (!shouldCountUp || !el) {
+
+    if (!canRunInitialCountUp || !el) {
+      if (activeControlsRef.current) {
+        activeControlsRef.current.stop();
+        activeControlsRef.current = null;
+      }
+      if (hasStartedCountUpRef.current && (!isEligibleForCountUp || initialTargetRef.current !== parsed.target)) {
+        hasSupersededInitialRef.current = true;
+      }
       countMotionValue.set(parsedRef.current.isNumeric ? parsedRef.current.target : 0);
       return;
     }
 
-    const fromValue = hasCountedUpRef.current ? countMotionValue.get() : 0;
-    const toValue = parsed.target;
-    hasCountedUpRef.current = true;
-    countMotionValue.set(fromValue);
+    if (hasCompletedInitialRef.current) {
+      el.textContent = displayStringRef.current;
+      countMotionValue.set(parsed.target);
+      return;
+    }
 
-    el.textContent = formatAnimatedValue(fromValue, parsedRef.current);
-    const controls = animate(countMotionValue, toValue, {
+    if (activeControlsRef.current) {
+      activeControlsRef.current.stop();
+      activeControlsRef.current = null;
+    }
+
+    hasStartedCountUpRef.current = true;
+    initialTargetRef.current = parsed.target;
+    countMotionValue.set(0);
+
+    let cancelled = false;
+    el.textContent = formatAnimatedValue(0, parsedRef.current);
+    const controls = animate(countMotionValue, parsed.target, {
       duration: Math.max(0, animationDuration) / 1000,
       ease: 'easeOut',
       onUpdate: (latest) => {
-        if (countUpSpanRef.current) {
+        if (!cancelled && countUpSpanRef.current) {
           countUpSpanRef.current.textContent = formatAnimatedValue(latest, parsedRef.current);
         }
       },
       onComplete: () => {
+        if (cancelled) return;
+        hasCompletedInitialRef.current = true;
+        if (activeControlsRef.current === controls) {
+          activeControlsRef.current = null;
+        }
         if (countUpSpanRef.current) {
           countUpSpanRef.current.textContent = displayStringRef.current;
         }
       },
     });
+    activeControlsRef.current = controls;
 
     return () => {
+      cancelled = true;
       controls.stop();
+      if (activeControlsRef.current === controls) {
+        activeControlsRef.current = null;
+      }
     };
-  }, [shouldCountUp, parsed.isNumeric, parsed.target, effectiveUnavailable, animationDuration, countMotionValue]);
+  }, [canRunInitialCountUp, isEligibleForCountUp, parsed.isNumeric, parsed.target, effectiveUnavailable, animationDuration, countMotionValue]);
 
   const trendColorClass = trendDirection === 'positive'
     ? 'text-emerald-400'
@@ -325,11 +375,13 @@ export const StatCard: React.FC<StatCardProps> = ({
           effectiveUnavailable && "text-zinc-500 font-mono tracking-normal"
         )}
       >
-        {shouldCountUp ? (
+        {canRunInitialCountUp ? (
           <>
             <span className="sr-only">{displayString}</span>
             <span ref={countUpSpanRef} data-stat-countup="true" aria-hidden="true">
-              {displayString}
+              {hasStartedCountUpRef.current || hasCompletedInitialRef.current
+                ? displayString
+                : formatAnimatedValue(0, parsed)}
             </span>
           </>
         ) : (

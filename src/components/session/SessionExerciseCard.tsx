@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react';
 import { ArrowLeftRight, CheckCircle2, ChevronDown, Plus, Trophy, Zap } from 'lucide-react';
 import {
   DistanceUnit,
@@ -324,6 +324,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
   );
 
   const panelId = `exercise-panel-${assignmentKey}`;
+  const headerButtonRef = useRef<HTMLButtonElement | null>(null);
   const prevBreakdownId = `exercise-prev-sets-${assignmentKey}`;
   const prevDisplaySets = lastSession ? (lastSession.loggedSets ?? lastSession.sets ?? []) : [];
   const prevSetCount = prevDisplaySets.length;
@@ -344,6 +345,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
       {/* Header (strict collapsed hierarchy) */}
       <div className="p-4 sm:p-5 flex items-start justify-between gap-2">
         <button
+          ref={headerButtonRef}
           type="button"
           onClick={handleToggle}
           aria-expanded={isExpanded}
@@ -404,14 +406,11 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
 
       <AnimatePresence initial={false}>
         {isExpanded && (
-          <motion.div
+          <ExerciseCollapsePanel
             key="exercise-content"
-            id={panelId}
-            initial={shouldReduceMotion ? false : MOTION_CONFIG.collapse.initial}
-            animate={MOTION_CONFIG.collapse.animate}
-            exit={shouldReduceMotion ? undefined : MOTION_CONFIG.collapse.exit}
-            transition={shouldReduceMotion ? { duration: 0 } : MOTION_CONFIG.collapse.transition}
-            className="overflow-hidden"
+            panelId={panelId}
+            headerButtonRef={headerButtonRef}
+            shouldReduceMotion={shouldReduceMotion}
           >
           {/* Compact Previous-Performance Intelligence Strip */}
           <div className={cn("px-3 sm:px-6 py-2.5 border-y", SURFACE.recessed, BORDER.subtle)}>
@@ -643,9 +642,67 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
               </div>
             )}
           </div>
-          </motion.div>
+          </ExerciseCollapsePanel>
         )}
       </AnimatePresence>
     </motion.div>
   );
 });
+
+interface ExerciseCollapsePanelProps {
+  panelId: string;
+  headerButtonRef: React.RefObject<HTMLButtonElement | null>;
+  shouldReduceMotion: boolean;
+  children: React.ReactNode;
+}
+
+const ExerciseCollapsePanel: React.FC<ExerciseCollapsePanelProps> = ({
+  panelId,
+  headerButtonRef,
+  shouldReduceMotion,
+  children,
+}) => {
+  const isPresent = useIsPresent();
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  useLayoutEffect(() => {
+    const el = panelRef.current;
+    if (!el) return;
+
+    if (!isPresent) {
+      // Transfer focus out of the collapsing panel BEFORE applying inert so focus is not stranded.
+      if (el.contains(document.activeElement)) {
+        headerButtonRef.current?.focus();
+      }
+      el.setAttribute('inert', '');
+      el.setAttribute('aria-hidden', 'true');
+    } else {
+      el.removeAttribute('inert');
+      el.removeAttribute('aria-hidden');
+    }
+  }, [isPresent, headerButtonRef]);
+
+  // Also guard reduced-motion instant unmount when focus was inside the collapsing panel.
+  useLayoutEffect(() => {
+    const el = panelRef.current;
+    return () => {
+      if (el && el.contains(document.activeElement)) {
+        headerButtonRef.current?.focus();
+      }
+    };
+  }, [headerButtonRef]);
+
+  return (
+    <motion.div
+      ref={panelRef}
+      id={panelId}
+      initial={shouldReduceMotion ? false : MOTION_CONFIG.collapse.initial}
+      animate={MOTION_CONFIG.collapse.animate}
+      exit={shouldReduceMotion ? undefined : MOTION_CONFIG.collapse.exit}
+      transition={shouldReduceMotion ? { duration: 0 } : MOTION_CONFIG.collapse.transition}
+      className={cn("overflow-hidden", !isPresent && "pointer-events-none")}
+    >
+      {children}
+    </motion.div>
+  );
+};

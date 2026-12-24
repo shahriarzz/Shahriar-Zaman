@@ -20,7 +20,8 @@ import {
   Grid,
   CONTROL_HEIGHT,
 } from './ui';
-import { cn } from '../lib/utils';
+import { cn, prefersReducedMotion } from '../lib/utils';
+import { FitnessContext } from '../context/FitnessContext';
 
 interface DashboardProps {
   onStartWorkout: (id: string) => void;
@@ -30,7 +31,26 @@ interface DashboardProps {
   onPrewarmSession?: () => void;
 }
 
-let hasAnimatedDashboardKPIs = false;
+interface DashboardKPIAnimationRecord {
+  streakAnimated: boolean;
+  strengthAnimated: boolean;
+}
+
+const dashboardKPIAnimationByAccount = new Map<string, DashboardKPIAnimationRecord>();
+
+function getDashboardKPIAnimationRecord(accountKey: string): DashboardKPIAnimationRecord {
+  let record = dashboardKPIAnimationByAccount.get(accountKey);
+  if (!record) {
+    record = { streakAnimated: false, strengthAnimated: false };
+    dashboardKPIAnimationByAccount.set(accountKey, record);
+  }
+  return record;
+}
+
+/** Resets in-memory Dashboard KPI first-appearance state (used by tests to simulate a fresh app session). */
+export function resetDashboardKPIAnimationState(): void {
+  dashboardKPIAnimationByAccount.clear();
+}
 
 export const Dashboard: React.FC<DashboardProps> = ({
   onStartWorkout,
@@ -67,12 +87,41 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const unitLabel = getWeightUnitLabel(unitSystem);
 
   const { confirm } = useConfirm();
-  const shouldReduceMotion = useReducedMotion();
-  const shouldAnimateDashboardKPIsRef = React.useRef(!hasAnimatedDashboardKPIs);
+  const fitnessCtx = React.useContext(FitnessContext);
+  const accountKey = fitnessCtx?.user?.uid ?? 'local';
+  const motionReduced = useReducedMotion();
+  const shouldReduceMotion = motionReduced ?? prefersReducedMotion();
+
+  const isStreakEligible = !trainingStreak.isUnavailable && trainingStreak.currentStreak !== 0;
+  const isStrengthEligible = strengthTrend.percentChange !== null && strengthTrend.percentChange !== 0;
+
+  const kpiMountPermissionRef = React.useRef<{
+    accountKey: string;
+    allowStreak: boolean;
+    allowStrength: boolean;
+  } | null>(null);
+
+  if (!kpiMountPermissionRef.current || kpiMountPermissionRef.current.accountKey !== accountKey) {
+    const record = getDashboardKPIAnimationRecord(accountKey);
+    kpiMountPermissionRef.current = {
+      accountKey,
+      allowStreak: !record.streakAnimated,
+      allowStrength: !record.strengthAnimated,
+    };
+  }
+
+  const allowStreakAnimation = kpiMountPermissionRef.current.allowStreak;
+  const allowStrengthAnimation = kpiMountPermissionRef.current.allowStrength;
 
   React.useEffect(() => {
-    hasAnimatedDashboardKPIs = true;
-  }, []);
+    const record = getDashboardKPIAnimationRecord(accountKey);
+    if (isStreakEligible && allowStreakAnimation) {
+      record.streakAnimated = true;
+    }
+    if (isStrengthEligible && allowStrengthAnimation) {
+      record.strengthAnimated = true;
+    }
+  }, [accountKey, isStreakEligible, isStrengthEligible, allowStreakAnimation, allowStrengthAnimation]);
 
   const strengthSampleLabel =
     strengthTrend.comparableExercises >= 3
@@ -99,7 +148,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
         {/* Stable 4-KPI Overview Grid (Locked slot identities) */}
         <Grid cols={2} colsMd={4} gap="md" data-testid="dashboard-overview-stats">
           <StatCard
-            animateValue={shouldAnimateDashboardKPIsRef.current && !trainingStreak.isUnavailable}
+            key={`streak-${accountKey}`}
+            animateValue={allowStreakAnimation && !trainingStreak.isUnavailable}
             label="Scheduled Streak"
             value={trainingStreak.isUnavailable ? '—' : trainingStreak.currentStreak}
             unit={trainingStreak.isUnavailable ? undefined : (trainingStreak.currentStreak === 1 ? 'session' : 'sessions')}
@@ -149,7 +199,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
             } : undefined}
           />
           <StatCard
-            animateValue={shouldAnimateDashboardKPIsRef.current}
+            key={`strength-${accountKey}`}
+            animateValue={allowStrengthAnimation && strengthTrend.percentChange !== null}
             label="Strength Progress"
             value={strengthTrend.percentChange}
             formatValue={(val) => `${val >= 0 ? '+' : ''}${val.toFixed(1)}`}

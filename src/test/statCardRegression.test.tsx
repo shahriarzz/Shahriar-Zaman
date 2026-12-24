@@ -489,6 +489,107 @@ describe('StatCard Architecture & Display Regression Suite', () => {
       expect(container!.querySelector('[data-stat-countup="true"]')?.textContent).toBe('124.6k');
     });
 
+    it('paints zero on first visual frame before effect runs for eligible initial value (no final-value flash)', () => {
+      mockUseReducedMotionValue = false;
+      const html = renderToString(<StatCard label="Streak" value={12} animateValue />);
+      expect(html).toContain('class="sr-only">12<');
+      expect(html).toMatch(/data-stat-countup="true"[^>]*>0<\/span>/);
+    });
+
+    it('counts up once on initial eligible value and does not restart 420ms count-up on subsequent updates', () => {
+      mockUseReducedMotionValue = false;
+      act(() => {
+        root!.render(<StatCard label="Streak" value={10} animateValue />);
+      });
+      expect(container!.querySelector('[data-stat-countup="true"]')).not.toBeNull();
+      // Initial count-up must not run 160ms settle concurrently
+      expect(container!.querySelector('.opacity-50')).toBeNull();
+
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(container!.querySelector('[data-stat-countup="true"]')?.textContent).toBe('10');
+
+      // Subsequent update settles over 160ms without restarting 420ms count-up
+      act(() => {
+        root!.render(<StatCard label="Streak" value={25} animateValue />);
+      });
+      expect(container!.querySelector('[data-stat-countup="true"]')).toBeNull();
+      expect(container!.querySelector('.opacity-50')).not.toBeNull();
+      expect(container!.textContent).toContain('25');
+
+      act(() => {
+        vi.advanceTimersByTime(160);
+      });
+      expect(container!.querySelector('.opacity-50')).toBeNull();
+      expect(container!.textContent).toContain('25');
+    });
+
+    it('cancels in-flight count-up cleanly when value changes mid-animation and settles to new final value', () => {
+      mockUseReducedMotionValue = false;
+      act(() => {
+        root!.render(<StatCard label="Volume" value={100} animateValue />);
+      });
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(container!.querySelector('[data-stat-countup="true"]')).not.toBeNull();
+
+      act(() => {
+        root!.render(<StatCard label="Volume" value={250} animateValue />);
+      });
+      expect(container!.querySelector('[data-stat-countup="true"]')).toBeNull();
+      expect(container!.querySelector('.opacity-50')).not.toBeNull();
+      expect(container!.textContent).toContain('250');
+
+      act(() => {
+        vi.advanceTimersByTime(600);
+      });
+      expect(container!.querySelector('.opacity-50')).toBeNull();
+      expect(container!.textContent).toContain('250');
+    });
+
+    it('counts up once when first eligible non-zero value arrives after initial unavailable or zero render without concurrent settle', () => {
+      mockUseReducedMotionValue = false;
+      act(() => {
+        root!.render(<StatCard label="Strength" value={null} isUnavailable animateValue />);
+      });
+      expect(container!.querySelector('[data-stat-countup="true"]')).toBeNull();
+
+      act(() => {
+        root!.render(<StatCard label="Strength" value={0} animateValue />);
+      });
+      expect(container!.querySelector('[data-stat-countup="true"]')).toBeNull();
+
+      // First eligible non-zero value triggers initial count-up with NO concurrent 160ms settle
+      act(() => {
+        root!.render(<StatCard label="Strength" value={15} animateValue />);
+      });
+      expect(container!.querySelector('[data-stat-countup="true"]')).not.toBeNull();
+      expect(container!.querySelector('.opacity-50')).toBeNull();
+      expect(container!.querySelector('.sr-only')?.textContent).toBe('15');
+
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(container!.querySelector('[data-stat-countup="true"]')?.textContent).toBe('15');
+    });
+
+    it('preserves negative sign for string values without flashing -0.0 or final value', () => {
+      mockUseReducedMotionValue = false;
+      const html = renderToString(<StatCard label="Delta" value="-12.5" unit="%" animateValue />);
+      expect(html).toContain('class="sr-only">-12.5<');
+      expect(html).toMatch(/data-stat-countup="true"[^>]*>0\.0<\/span>/);
+
+      act(() => {
+        root!.render(<StatCard label="Delta" value="-12.5" unit="%" animateValue />);
+      });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(container!.querySelector('[data-stat-countup="true"]')?.textContent).toBe('-12.5');
+    });
+
     it('skips count-up for zero, non-numeric, NaN, Infinity, and unavailable values', () => {
       mockUseReducedMotionValue = false;
       const cases: Array<string | number | null | undefined> = [0, '4/6', 'N/A', NaN, Infinity, null, undefined, '—'];

@@ -137,7 +137,7 @@ export const Layout: React.FC<LayoutProps> = ({ activeTab, onTabChange, onPrewar
   const [showTooltip, setShowTooltip] = useState(false);
   const syncTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const motionReduced = useReducedMotion();
-  const shouldReduceMotion = Boolean(motionReduced) || prefersReducedMotion();
+  const shouldReduceMotion = motionReduced ?? prefersReducedMotion();
 
   React.useEffect(() => {
     if (!showTooltip) return;

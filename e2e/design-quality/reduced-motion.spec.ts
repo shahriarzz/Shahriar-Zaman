@@ -326,8 +326,7 @@ test.describe('@design-quality Reduced Motion & Motion Transitions', () => {
     await expect(firstToggle).toHaveAttribute('aria-expanded', 'true');
     const panelId = await firstToggle.getAttribute('aria-controls');
 
-    // Blur input first to avoid the pre-existing src/index.css :has(input:focus) 62px mid-tap layout shift
-    await firstWeightInput.blur();
+    // Tap accordion toggle directly while weight input is focused (verifies src/index.css preserves nav/header slot height)
     const states: Array<string | null> = [];
     for (let i = 0; i < 4; i++) {
       await firstToggle.click();

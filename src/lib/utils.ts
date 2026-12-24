@@ -15,3 +15,24 @@ export function prefersReducedMotion(): boolean {
   );
 }
 
+/** Compact deterministic FNV-1a signature over all rendered chart point identities and values. */
+export function computeSeriesSignature(
+  prefix: string,
+  points: ReadonlyArray<{ id: string; value: number }>
+): string {
+  let hash = 0x811c9dc5;
+  const feed = (str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      hash ^= str.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+  };
+  feed(prefix);
+  feed(`|len:${points.length}`);
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    feed(`|${pt.id}:${Number.isFinite(pt.value) ? pt.value : 'NaN'}`);
+  }
+  return `${prefix}|${points.length}|${(hash >>> 0).toString(36)}`;
+}
+

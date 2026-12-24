@@ -25,6 +25,8 @@ interface RecordedCall {
 const areaCalls: RecordedCall[] = [];
 const lineCalls: RecordedCall[] = [];
 const tooltipCalls: RecordedCall[] = [];
+let areaMountCount = 0;
+let lineMountCount = 0;
 
 vi.mock('recharts', async () => {
   const ReactActual = await import('react');
@@ -43,6 +45,9 @@ vi.mock('recharts', async () => {
       return null;
     },
     Area: (props: Record<string, any>) => {
+      ReactActual.useEffect(() => {
+        areaMountCount += 1;
+      }, []);
       areaCalls.push({ props });
       return ReactActual.createElement('div', {
         'data-mock': 'area-series',
@@ -52,6 +57,9 @@ vi.mock('recharts', async () => {
       });
     },
     Line: (props: Record<string, any>) => {
+      ReactActual.useEffect(() => {
+        lineMountCount += 1;
+      }, []);
       lineCalls.push({ props });
       return ReactActual.createElement('div', {
         'data-mock': 'line-series',
@@ -71,6 +79,8 @@ describe('Motion Refinement Round 2 — Selective Chart & Summary Count-Up Contr
     areaCalls.length = 0;
     lineCalls.length = 0;
     tooltipCalls.length = 0;
+    areaMountCount = 0;
+    lineMountCount = 0;
     mockReducedMotion = false;
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -178,6 +188,49 @@ describe('Motion Refinement Round 2 — Selective Chart & Summary Count-Up Contr
       expect(areaCalls).toHaveLength(1);
       expect(areaCalls[0].props.isAnimationActive).toBe(false);
     });
+
+    it('updates Area series key when an interior data point changes with identical first, last, and count', () => {
+      const trendA = [
+        { date: '2026-10-01', displayDate: 'Oct 1', epley1RM: 100, setDetail: '80kg × 8' },
+        { date: '2026-10-08', displayDate: 'Oct 8', epley1RM: 102, setDetail: '82kg × 8' },
+        { date: '2026-10-15', displayDate: 'Oct 15', epley1RM: 105, setDetail: '85kg × 7' },
+      ];
+      const trendB = [
+        { date: '2026-10-01', displayDate: 'Oct 1', epley1RM: 100, setDetail: '80kg × 8' },
+        { date: '2026-10-08', displayDate: 'Oct 8', epley1RM: 108, setDetail: '88kg × 8' },
+        { date: '2026-10-15', displayDate: 'Oct 15', epley1RM: 105, setDetail: '85kg × 7' },
+      ];
+
+      act(() => {
+        root.render(
+          <Estimated1RMProgressionSection
+            timeRange="90d"
+            unitSystem="metric"
+            liftSelectorOptions={[{ id: 'bench', name: 'Bench Press' }]}
+            active1RMExerciseId="bench"
+            active1RMExerciseName="Bench Press"
+            onSelect1RMExercise={vi.fn()}
+            active1RMTrend={trendA}
+          />
+        );
+      });
+      expect(areaMountCount).toBe(1);
+
+      act(() => {
+        root.render(
+          <Estimated1RMProgressionSection
+            timeRange="90d"
+            unitSystem="metric"
+            liftSelectorOptions={[{ id: 'bench', name: 'Bench Press' }]}
+            active1RMExerciseId="bench"
+            active1RMExerciseName="Bench Press"
+            onSelect1RMExercise={vi.fn()}
+            active1RMTrend={trendB}
+          />
+        );
+      });
+      expect(areaMountCount).toBe(2);
+    });
   });
 
   describe('HistoryProgressionChart', () => {
@@ -260,6 +313,29 @@ describe('Motion Refinement Round 2 — Selective Chart & Summary Count-Up Contr
       });
       expect(lineCalls).toHaveLength(1);
       expect(lineCalls[0].props.isAnimationActive).toBe(false);
+    });
+
+    it('updates Line series key when an interior point changes with identical first, last, and count', () => {
+      const pointsA: ExerciseChartPoint[] = [
+        samplePoints[0],
+        { ...samplePoints[0], pointKey: '2026-10-04_1', logId: 'log-mid', date: '2026-10-04', displayDate: 'Oct 4', value: 101 },
+        samplePoints[1],
+      ];
+      const pointsB: ExerciseChartPoint[] = [
+        samplePoints[0],
+        { ...samplePoints[0], pointKey: '2026-10-04_1', logId: 'log-mid', date: '2026-10-04', displayDate: 'Oct 4', value: 107.5 },
+        samplePoints[1],
+      ];
+
+      act(() => {
+        root.render(<HistoryProgressionChart exerciseName="Bench Press" points={pointsA} metricConfig={e1rmMetric} />);
+      });
+      expect(lineMountCount).toBe(1);
+
+      act(() => {
+        root.render(<HistoryProgressionChart exerciseName="Bench Press" points={pointsB} metricConfig={e1rmMetric} />);
+      });
+      expect(lineMountCount).toBe(2);
     });
   });
 

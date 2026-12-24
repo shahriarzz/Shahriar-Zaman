@@ -261,15 +261,18 @@ describe('State Architecture, Reliability & UX Audit Remediation Test Suite', ()
         openBtn.click();
       });
 
-      // Dialog is open
-      expect(container.textContent).toContain('Delete Data');
+      // Dialog is rendered through createPortal into document.body
+      const dialog = document.body.querySelector('[role="dialog"]');
+      expect(dialog).not.toBeNull();
+      expect(dialog?.textContent).toContain('Delete Data');
 
       // Dispatch Enter event on window (e.g. from an unrelated focused element)
       await act(async () => {
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
       });
 
-      // INVARIANT: Dialog is NOT confirmed by global Enter; result is still idle
+      // INVARIANT: Dialog remains open and is NOT confirmed by global Enter; result is still idle
+      expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
       const resultDisplay = container.querySelector('#result-display');
       expect(resultDisplay?.textContent).toBe('idle');
     });
