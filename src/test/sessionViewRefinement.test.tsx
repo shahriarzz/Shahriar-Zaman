@@ -424,7 +424,7 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     return mockCtx;
   }
 
-  it('retains Weight->Reps and Reps->next Reps keyboard navigation, preserves native Done IME on final set, and keeps focus on Done button without auto-expanding', () => {
+  it('retains Weight->Reps and Reps->next Reps keyboard navigation, preserves native Done IME on final set, and keeps focus on Done button without auto-expanding', async () => {
     renderSession();
 
     const benchPanel = () => container.querySelector('#exercise-panel-a-bench')!;
@@ -483,14 +483,18 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
 
     // 4. Reps Enter on last set of Ex 1 -> expands Ex 2 (collapsing Ex 1) & focuses Ex 2 Set 1 Reps
     let crossExNotPrevented = true;
-    act(() => {
+    await act(async () => {
       crossExNotPrevented = dispatchKeyDown(r2, 'Enter');
     });
     expect(crossExNotPrevented).toBe(false);
-    expect(container.querySelector('#exercise-panel-a-bench')).toBeNull();
+    expect(container.querySelector('button[aria-controls="exercise-panel-a-bench"]')?.getAttribute('aria-expanded')).toBe('false');
     expect(rowPanel()).not.toBeNull();
     const rowR1 = rowPanel()!.querySelector('input[aria-label="Set 1 reps"]') as HTMLInputElement;
     expect(document.activeElement).toBe(rowR1);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 260));
+    });
+    expect(container.querySelector('#exercise-panel-a-bench')).toBeNull();
 
     // 5. Final workout Reps field: Enter does NOT preventDefault (native IME Done preserved) and does NOT jump to Finish/Exit
     const rowR2 = rowPanel()!.querySelector('input[aria-label="Set 2 reps"]') as HTMLInputElement;
@@ -508,7 +512,7 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
     expect(document.activeElement).not.toBe(exitBtn);
   });
 
-  it('keeps Weight decimal and Reps numeric inputModes, avoids sticky GPU promotion, and honors manual collapse without reopening', () => {
+  it('keeps Weight decimal and Reps numeric inputModes, avoids sticky GPU promotion, and honors manual collapse without reopening', async () => {
     renderSession();
 
     const stickyHeader = container.querySelector('.session-sticky-header') as HTMLElement;
@@ -527,8 +531,12 @@ describe('SessionView Refinement — Done Focus Retention, Enter Navigation, Int
 
     // Manual collapse stays collapsed (auto-expand only runs once per workout load)
     const benchHeaderBtn = container.querySelector('button[aria-controls="exercise-panel-a-bench"]') as HTMLButtonElement;
-    act(() => {
+    await act(async () => {
       benchHeaderBtn.click();
+    });
+    expect(benchHeaderBtn.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 260));
     });
     expect(container.querySelector('#exercise-panel-a-bench')).toBeNull();
     expect(container.querySelectorAll('button[aria-label="Get Coach tip"]').length).toBe(0);

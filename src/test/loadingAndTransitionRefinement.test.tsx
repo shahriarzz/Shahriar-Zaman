@@ -14,6 +14,15 @@ import { ToastContainer, showToast } from '../components/ui/Toast';
 import { SessionSetRow } from '../components/session/SessionSetRow';
 import { MOTION_CONFIG, DURATION, TRANSITION } from '../styles/tokens';
 
+let mockReducedMotion: boolean | null = null;
+vi.mock('motion/react', async () => {
+  const actual = await vi.importActual<typeof import('motion/react')>('motion/react');
+  return {
+    ...actual,
+    useReducedMotion: () => mockReducedMotion,
+  };
+});
+
 describe('GAINLOG Loading and Transition Refinement Suite (Behavioral)', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -383,6 +392,7 @@ describe('GAINLOG Loading and Transition Refinement Suite (Behavioral)', () => {
     });
 
     it('suppresses initial load entrance animation on non-session tabs and excludes Session from the motion wrapper', () => {
+      mockReducedMotion = false;
       const restoreMatchMedia = installReducedMotionMock(false);
       const mockFitness = createMockFitnessContext();
 
@@ -436,6 +446,7 @@ describe('GAINLOG Loading and Transition Refinement Suite (Behavioral)', () => {
     });
 
     it('renders tab transitions statically when prefers-reduced-motion is enabled', () => {
+      mockReducedMotion = true;
       const restoreMatchMedia = installReducedMotionMock(true);
       const mockFitness = createMockFitnessContext();
 
@@ -470,6 +481,7 @@ describe('GAINLOG Loading and Transition Refinement Suite (Behavioral)', () => {
 
     it('animates Toast items with immediate reduced-motion dismissal and preserves the 3-toast cap', async () => {
       vi.useFakeTimers();
+      mockReducedMotion = true;
       const restoreMatchMedia = installReducedMotionMock(true);
 
       try {
@@ -496,6 +508,7 @@ describe('GAINLOG Loading and Transition Refinement Suite (Behavioral)', () => {
         expect(container.textContent).toContain('Fourth');
         expect(container.querySelectorAll('[data-testid="toast-item"]')).toHaveLength(3);
       } finally {
+        mockReducedMotion = null;
         restoreMatchMedia();
         vi.useRealTimers();
       }
@@ -544,7 +557,7 @@ describe('GAINLOG Loading and Transition Refinement Suite (Behavioral)', () => {
 
         const incompleteBtn = container.querySelector('button[aria-label="Mark set complete"]') as HTMLButtonElement;
         const incompleteIcon = incompleteBtn.querySelector('svg') as SVGSVGElement;
-        expect(incompleteIcon.getAttribute('class')).toContain('transition-[transform,opacity]');
+        expect(incompleteIcon.getAttribute('class')).toContain('transition-[scale,opacity]');
         expect(incompleteIcon.getAttribute('class')).toContain('duration-[120ms]');
         expect(incompleteIcon.getAttribute('class')).toContain('motion-reduce:transition-none');
         expect(incompleteIcon.getAttribute('class')).toContain('scale-[0.96]');

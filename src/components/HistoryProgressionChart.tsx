@@ -1,8 +1,14 @@
 import React, { useMemo } from 'react';
+import { useReducedMotion } from 'motion/react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { ChartTooltip, CHART_THEME, CHART_GRID_PROPS, CHART_AXIS_PROPS, CHART_TOOLTIP_CURSOR, TYPOGRAPHY } from './ui';
 import { ExerciseChartPoint, HistoryMetricConfig } from '../utils/historySelectors';
-import { cn } from '../lib/utils';
+import { cn, prefersReducedMotion } from '../lib/utils';
+
+const HISTORY_CHART_MARGIN = { top: 8, right: 12, left: -4, bottom: 4 };
+const HISTORY_LINE_DOT = { r: 3, fill: CHART_THEME.indigo, strokeWidth: 0 };
+const HISTORY_LINE_ACTIVE_DOT = { r: 5, fill: CHART_THEME.orange, stroke: CHART_THEME.text, strokeWidth: 1.5 };
+const CHART_ANIMATION_DURATION_MS = 360;
 
 export interface HistoryProgressionChartProps {
   exerciseName: string;
@@ -15,11 +21,14 @@ function formatMetricValue(value: number, unit: 'kg' | 'lbs' | 'reps'): string {
   return unit === 'reps' ? `${rounded} reps` : `${rounded}${unit}`;
 }
 
-export const HistoryProgressionChart: React.FC<HistoryProgressionChartProps> = ({
+export const HistoryProgressionChart = React.memo(({
   exerciseName,
   points,
   metricConfig,
-}) => {
+}: HistoryProgressionChartProps) => {
+  const motionReduced = useReducedMotion();
+  const shouldReduceMotion = motionReduced ?? prefersReducedMotion();
+
   const displayDateByKey = useMemo(() => {
     const map = new Map<string, string>();
     points.forEach((pt) => {
@@ -28,6 +37,12 @@ export const HistoryProgressionChart: React.FC<HistoryProgressionChartProps> = (
     return map;
   }, [points]);
 
+  const seriesKey = useMemo(() => {
+    const first = points[0];
+    const last = points[points.length - 1];
+    return `${exerciseName}|${metricConfig.value}|${metricConfig.unit}|${points.length}|${first?.pointKey ?? ''}:${first?.value ?? ''}|${last?.pointKey ?? ''}:${last?.value ?? ''}`;
+  }, [exerciseName, metricConfig.value, metricConfig.unit, points]);
+
   return (
     <div
       className="h-44 sm:h-52 w-full pt-1"
@@ -35,7 +50,7 @@ export const HistoryProgressionChart: React.FC<HistoryProgressionChartProps> = (
       aria-label={`${metricConfig.label} progression line chart for ${exerciseName} across ${points.length} sessions`}
     >
       <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={points} margin={{ top: 8, right: 12, left: -4, bottom: 4 }}>
+        <LineChart data={points} margin={HISTORY_CHART_MARGIN}>
           <CartesianGrid {...CHART_GRID_PROPS} vertical={false} />
           <XAxis
             dataKey="pointKey"
@@ -83,16 +98,21 @@ export const HistoryProgressionChart: React.FC<HistoryProgressionChartProps> = (
             }}
           />
           <Line
-            isAnimationActive={false}
+            key={seriesKey}
+            isAnimationActive={shouldReduceMotion ? false : 'auto'}
+            animationDuration={CHART_ANIMATION_DURATION_MS}
+            animationEasing="ease-out"
             type="monotone"
             dataKey="value"
             stroke={CHART_THEME.indigo}
             strokeWidth={2}
-            dot={{ r: 3, fill: CHART_THEME.indigo, strokeWidth: 0 }}
-            activeDot={{ r: 5, fill: CHART_THEME.orange, stroke: CHART_THEME.text, strokeWidth: 1.5 }}
+            dot={HISTORY_LINE_DOT}
+            activeDot={HISTORY_LINE_ACTIVE_DOT}
           />
         </LineChart>
       </ResponsiveContainer>
     </div>
   );
-};
+});
+
+HistoryProgressionChart.displayName = 'HistoryProgressionChart';

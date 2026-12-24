@@ -30,6 +30,8 @@ interface DashboardProps {
   onPrewarmSession?: () => void;
 }
 
+let hasAnimatedDashboardKPIs = false;
+
 export const Dashboard: React.FC<DashboardProps> = ({
   onStartWorkout,
   onNavigateToHistory,
@@ -66,6 +68,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
   const { confirm } = useConfirm();
   const shouldReduceMotion = useReducedMotion();
+  const shouldAnimateDashboardKPIsRef = React.useRef(!hasAnimatedDashboardKPIs);
+
+  React.useEffect(() => {
+    hasAnimatedDashboardKPIs = true;
+  }, []);
 
   const strengthSampleLabel =
     strengthTrend.comparableExercises >= 3
@@ -92,7 +99,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         {/* Stable 4-KPI Overview Grid (Locked slot identities) */}
         <Grid cols={2} colsMd={4} gap="md" data-testid="dashboard-overview-stats">
           <StatCard
-            animateValue={!trainingStreak.isUnavailable}
+            animateValue={shouldAnimateDashboardKPIsRef.current && !trainingStreak.isUnavailable}
             label="Scheduled Streak"
             value={trainingStreak.isUnavailable ? '—' : trainingStreak.currentStreak}
             unit={trainingStreak.isUnavailable ? undefined : (trainingStreak.currentStreak === 1 ? 'session' : 'sessions')}
@@ -142,7 +149,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             } : undefined}
           />
           <StatCard
-            animateValue
+            animateValue={shouldAnimateDashboardKPIsRef.current}
             label="Strength Progress"
             value={strengthTrend.percentChange}
             formatValue={(val) => `${val >= 0 ? '+' : ''}${val.toFixed(1)}`}

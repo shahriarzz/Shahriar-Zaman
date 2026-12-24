@@ -1,5 +1,5 @@
-import React, { useContext, useId, useMemo, useState } from 'react';
-import { MotionConfigContext, useReducedMotion } from 'motion/react';
+import React, { useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { MotionConfigContext, animate, useMotionValue, useReducedMotion } from 'motion/react';
 import { Info, ArrowUpRight } from 'lucide-react';
 import { Card, CardProps } from './Card';
 import { Badge } from './Badge';
@@ -43,7 +43,7 @@ export interface StatCardProps {
   formatValue?: (val: number) => string;
   animateValue?: boolean;
   disableAnimation?: boolean;
-  /** @deprecated Numeric transitions now use a fixed 160ms CSS opacity reveal. */
+  /** Optional override for count-up duration in ms (defaults to DURATION.countUp / 420ms). */
   animationDuration?: number;
   icon?: IconProp;
   accent?: SemanticColor;
@@ -176,7 +176,7 @@ export const StatCard: React.FC<StatCardProps> = ({
   formatValue,
   animateValue = false,
   disableAnimation = false,
-  animationDuration: _animationDuration,
+  animationDuration = DURATION.countUp,
   icon,
   accent = 'zinc',
   colorOverride,
@@ -213,6 +213,7 @@ export const StatCard: React.FC<StatCardProps> = ({
   const motionReduced = useReducedMotion();
   const shouldReduceMotion = motionConfig?.reducedMotion === 'always' || (motionReduced ?? prefersReducedMotion());
   const shouldAnimate = Boolean(animateValue) && !disableAnimation && !shouldReduceMotion && !effectiveUnavailable;
+  const shouldCountUp = shouldAnimate && parsed.isNumeric && parsed.target !== 0;
 
   const displayString = useMemo(() => {
     if (effectiveUnavailable) return '—';
@@ -220,11 +221,19 @@ export const StatCard: React.FC<StatCardProps> = ({
     return formatAnimatedValue(parsed.target, parsed);
   }, [effectiveUnavailable, parsed, value]);
 
-  const prevTargetRef = React.useRef<string | number | null | undefined>(null);
-  const isFirstMountRef = React.useRef(true);
-  const [isValueChanging, setIsValueChanging] = React.useState(false);
+  const parsedRef = useRef(parsed);
+  parsedRef.current = parsed;
+  const displayStringRef = useRef(displayString);
+  displayStringRef.current = displayString;
+  const countUpSpanRef = useRef<HTMLSpanElement | null>(null);
+  const countMotionValue = useMotionValue(0);
+  const hasCountedUpRef = useRef(false);
 
-  React.useEffect(() => {
+  const prevTargetRef = useRef<string | number | null | undefined>(null);
+  const isFirstMountRef = useRef(true);
+  const [isValueChanging, setIsValueChanging] = useState(false);
+
+  useEffect(() => {
     if (isFirstMountRef.current) {
       isFirstMountRef.current = false;
       prevTargetRef.current = value;
@@ -242,6 +251,39 @@ export const StatCard: React.FC<StatCardProps> = ({
       return () => clearTimeout(timer);
     }
   }, [value, shouldAnimate]);
+
+  useEffect(() => {
+    const el = countUpSpanRef.current;
+    if (!shouldCountUp || !el) {
+      countMotionValue.set(parsedRef.current.isNumeric ? parsedRef.current.target : 0);
+      return;
+    }
+
+    const fromValue = hasCountedUpRef.current ? countMotionValue.get() : 0;
+    const toValue = parsed.target;
+    hasCountedUpRef.current = true;
+    countMotionValue.set(fromValue);
+
+    el.textContent = formatAnimatedValue(fromValue, parsedRef.current);
+    const controls = animate(countMotionValue, toValue, {
+      duration: Math.max(0, animationDuration) / 1000,
+      ease: 'easeOut',
+      onUpdate: (latest) => {
+        if (countUpSpanRef.current) {
+          countUpSpanRef.current.textContent = formatAnimatedValue(latest, parsedRef.current);
+        }
+      },
+      onComplete: () => {
+        if (countUpSpanRef.current) {
+          countUpSpanRef.current.textContent = displayStringRef.current;
+        }
+      },
+    });
+
+    return () => {
+      controls.stop();
+    };
+  }, [shouldCountUp, parsed.isNumeric, parsed.target, effectiveUnavailable, animationDuration, countMotionValue]);
 
   const trendColorClass = trendDirection === 'positive'
     ? 'text-emerald-400'
@@ -283,7 +325,16 @@ export const StatCard: React.FC<StatCardProps> = ({
           effectiveUnavailable && "text-zinc-500 font-mono tracking-normal"
         )}
       >
-        {displayString}
+        {shouldCountUp ? (
+          <>
+            <span className="sr-only">{displayString}</span>
+            <span ref={countUpSpanRef} data-stat-countup="true" aria-hidden="true">
+              {displayString}
+            </span>
+          </>
+        ) : (
+          displayString
+        )}
       </span>
       {unit && !effectiveUnavailable && (
         <>

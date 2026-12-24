@@ -82,11 +82,13 @@ export const ICON_SIZE = {
  * - fast (120ms): Micro-interactions, button feedback, opacity reveals
  * - standard (160ms): Interactive hovers, dialog surfaces, accordion collapses, stat reveals
  * - slow (220ms): View entrances, smooth transforms, and progress-bar transitions
+ * - countUp (420ms): Selective numeric KPI count-up on Dashboard first appearance and Session Summary
  */
 export const DURATION = {
   fast: 120,
   standard: 160,
   slow: 220,
+  countUp: 420,
 } as const;
 
 // Reusable Tailwind CSS transition utility tokens.
@@ -96,9 +98,9 @@ export const TRANSITION = {
   transform: 'transition-transform duration-[220ms] ease-out motion-reduce:transition-none',
   opacity: 'transition-opacity duration-[120ms] ease-out motion-reduce:transition-none',
   interactive: 'transition-[background-color,border-color,color] duration-[160ms] ease-out motion-reduce:transition-none',
-  button: 'transition-[background-color,border-color,color,transform] duration-[120ms] ease-out motion-reduce:transition-none',
+  button: 'transition-[background-color,border-color,color,transform,scale] duration-[120ms] ease-out motion-reduce:transition-none',
   progressBar: 'transition-[width,background-color] duration-[220ms] ease-out motion-reduce:transition-none',
-  statReveal: 'transition-[opacity,transform] duration-[160ms] ease-out motion-reduce:transition-none',
+  statReveal: 'transition-[opacity,transform,translate] duration-[160ms] ease-out motion-reduce:transition-none',
 } as const;
 
 /**

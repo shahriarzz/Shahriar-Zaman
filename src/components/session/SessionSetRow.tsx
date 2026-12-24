@@ -421,7 +421,7 @@ export const SessionSetRow: React.FC<SessionSetRowProps> = ({
               <CheckCircle2
                 size={20}
                 className={cn(
-                  "transition-[transform,opacity] duration-[120ms] ease-out motion-reduce:transition-none",
+                  "transition-[scale,opacity] duration-[120ms] ease-out motion-reduce:transition-none",
                   s.done ? "scale-100 opacity-100" : "scale-[0.96] opacity-75"
                 )}
               />

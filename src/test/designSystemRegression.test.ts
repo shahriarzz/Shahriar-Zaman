@@ -315,10 +315,11 @@ describe('Design System Consolidation & Token Contracts', () => {
   });
 
   describe('6. Motion Tokens & DESIGN_SYSTEM.md Integration Invariants', () => {
-    it('exports canonical DURATION scale (fast, standard, slow) without relaxed alias', () => {
+    it('exports canonical DURATION scale (fast, standard, slow, countUp) without relaxed alias', () => {
       expect(DURATION.fast).toBe(120);
       expect(DURATION.standard).toBe(160);
       expect(DURATION.slow).toBe(220);
+      expect(DURATION.countUp).toBe(420);
       expect((DURATION as Record<string, unknown>).relaxed).toBeUndefined();
     });
 
@@ -366,12 +367,15 @@ describe('Design System Consolidation & Token Contracts', () => {
 
       // Combined button classes must preserve TRANSITION.button without dropping its multi-property definition
       const mergedButton = cn(TRANSITION.button, INTERACTIVE.hover, INTERACTIVE.active);
-      expect(mergedButton).toContain('transition-[background-color,border-color,color,transform]');
+      expect(mergedButton).toContain('transition-[background-color,border-color,color,transform,scale]');
       expect(mergedButton).toContain('duration-[120ms]');
       expect(mergedButton).toContain('motion-reduce:transition-none');
       expect(mergedButton).toContain('hover:bg-zinc-800/60');
       expect(mergedButton).toContain('hover:text-white');
       expect(mergedButton).toContain('active:scale-[0.98]');
+      expect(TRANSITION.statReveal).toContain('transition-[opacity,transform,translate]');
+      expect(TRANSITION.statReveal).toContain('duration-[160ms]');
+      expect(TRANSITION.statReveal).toContain('motion-reduce:transition-none');
 
       // Interactive rows and cards combining TRANSITION.interactive and INTERACTIVE.hover
       const mergedInteractive = cn(TRANSITION.interactive, INTERACTIVE.hover);
@@ -389,7 +393,7 @@ describe('Design System Consolidation & Token Contracts', () => {
       expect(sessionSetRowSrc).toContain('TRANSITION.colors');
       expect(sessionSetRowSrc).not.toContain('duration-500');
       expect(sessionSetRowSrc).toContain('isFlashing ? "bg-emerald-500/10" : "bg-transparent"');
-      expect(sessionSetRowSrc).toContain('transition-[transform,opacity] duration-[120ms] ease-out motion-reduce:transition-none');
+      expect(sessionSetRowSrc).toContain('transition-[scale,opacity] duration-[120ms] ease-out motion-reduce:transition-none');
       expect(sessionSetRowSrc).toContain('s.done ? "scale-100 opacity-100" : "scale-[0.96] opacity-75"');
     });
 
@@ -648,11 +652,12 @@ describe('Design System Consolidation & Token Contracts', () => {
         );
       });
 
-      const dialogEl = container.querySelector('[role="dialog"]');
+      const dialogEl = document.body.querySelector('[role="dialog"]');
       expect(dialogEl).toBeTruthy();
       expect(dialogEl?.getAttribute('aria-label')).toBe('System Protocol Confirmation');
       expect(dialogEl?.getAttribute('aria-labelledby')).toBeNull();
       expect(dialogEl?.getAttribute('aria-modal')).toBe('true');
+      expect(container.querySelector('[role="dialog"]')).toBeNull();
     });
 
     it('sets aria-labelledby pointing to existing element when ariaLabelledBy is passed', () => {
@@ -667,7 +672,7 @@ describe('Design System Consolidation & Token Contracts', () => {
         );
       });
 
-      const dialogEl = container.querySelector('[role="dialog"]');
+      const dialogEl = document.body.querySelector('[role="dialog"]');
       expect(dialogEl).toBeTruthy();
       expect(dialogEl?.getAttribute('aria-labelledby')).toBe('external-heading-id');
       expect(document.getElementById('external-heading-id')).toBeTruthy();
@@ -685,12 +690,12 @@ describe('Design System Consolidation & Token Contracts', () => {
         );
       });
 
-      const dialogEl = container.querySelector('[role="dialog"]');
+      const dialogEl = document.body.querySelector('[role="dialog"]');
       expect(dialogEl).toBeTruthy();
       const labelledBy = dialogEl?.getAttribute('aria-labelledby');
       expect(labelledBy).toBeTruthy();
 
-      const titleEl = container.querySelector(`#${labelledBy}`);
+      const titleEl = document.body.querySelector(`#${labelledBy}`);
       expect(titleEl).toBeTruthy();
       expect(titleEl?.textContent).toBe('Purge Archive Logs');
     });
@@ -706,7 +711,7 @@ describe('Design System Consolidation & Token Contracts', () => {
         );
       });
 
-      const dialogEl = container.querySelector('[role="dialog"]');
+      const dialogEl = document.body.querySelector('[role="dialog"]');
       expect(dialogEl).toBeTruthy();
       // Must NOT render a dangling aria-labelledby pointing to non-existent element
       const labelledBy = dialogEl?.getAttribute('aria-labelledby');
@@ -2482,12 +2487,17 @@ describe('Design System Consolidation & Token Contracts', () => {
       expect(container.querySelector(`#${firstToggle.getAttribute('aria-controls')}`)).toBeTruthy();
       expect(container.querySelector(`#${secondToggle.getAttribute('aria-controls')}`)).toBeNull();
 
-      // Clicking second toggle expands it and connects aria-controls to mounted panel
+      // Clicking second toggle expands it, connects aria-controls, and collapses the first (allow 160ms exit to finish)
       await act(async () => {
         secondToggle.click();
       });
+      expect(firstToggle.getAttribute('aria-expanded')).toBe('false');
       expect(secondToggle.getAttribute('aria-expanded')).toBe('true');
       expect(container.querySelector(`#${secondToggle.getAttribute('aria-controls')}`)).toBeTruthy();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 260));
+      });
+      expect(container.querySelector(`#${firstToggle.getAttribute('aria-controls')}`)).toBeNull();
 
       // 3. Coach tip button lives strictly inside the expanded card (never on collapsed cards, never nested inside expandable button) and is >= 44px
       const coachTipButtons = Array.from(

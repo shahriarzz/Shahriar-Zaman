@@ -219,4 +219,150 @@ test.describe('@design-quality Reduced Motion & Motion Transitions', () => {
     expect(Number(completeIconStyle.opacity)).toBe(1);
     expect(completeIconStyle.btnBg).not.toBe('rgba(0, 0, 0, 0)');
   });
+
+  test('verifies Round 2 computed CSS transitions (scale, translate, opacity), Dialog portal mid-tab-transition stacking, accordion rapid toggling, Dashboard count-up non-replay, and chart animations', async ({
+    page,
+  }) => {
+    await seedDeterministicTrainingHistory(page);
+
+    for (const viewport of [
+      { width: 360, height: 844, label: '360px' },
+      { width: 390, height: 844, label: '390px' },
+      { width: 1280, height: 900, label: 'desktop' },
+    ]) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.reload();
+      await expect(page.getByRole('heading', { level: 1, name: 'Stay Aggressive' })).toBeVisible();
+
+      // 1. Computed CSS transitions: button scale, mobile nav scale, StatCard translate+opacity
+      const buttonTransition = await page.getByRole('button', { name: 'Start Session' }).evaluate((el) => {
+        const s = window.getComputedStyle(el);
+        return { transitionProperty: s.transitionProperty, transitionDuration: s.transitionDuration };
+      });
+      expect(buttonTransition.transitionProperty, `Button transition @ ${viewport.label}`).toContain('scale');
+      expect(buttonTransition.transitionDuration).toContain('0.12s');
+
+      if (viewport.width < 1024) {
+        const mobileNavTransition = await page.locator('#mobile-nav-item-history').evaluate((el) => {
+          const s = window.getComputedStyle(el);
+          return { transitionProperty: s.transitionProperty, transitionDuration: s.transitionDuration };
+        });
+        expect(mobileNavTransition.transitionProperty, `Mobile nav transition @ ${viewport.label}`).toContain('scale');
+        expect(mobileNavTransition.transitionDuration).toContain('0.12s');
+      }
+
+      const statTransition = await page.locator('[data-stat-transition="opacity"]').first().evaluate((el) => {
+        const s = window.getComputedStyle(el);
+        return { transitionProperty: s.transitionProperty, transitionDuration: s.transitionDuration };
+      });
+      expect(statTransition.transitionProperty, `StatCard transition @ ${viewport.label}`).toContain('translate');
+      expect(statTransition.transitionProperty).toContain('opacity');
+      expect(statTransition.transitionDuration).toContain('0.16s');
+
+      // 2. Dashboard KPI count-up on first load does NOT replay after tab switch away and back
+      await waitForAnimationsToSettle(page);
+      const firstMountCountUpCount = await page.locator('[data-stat-countup="true"]').count();
+      expect(firstMountCountUpCount).toBeGreaterThanOrEqual(1);
+      await clickPrimaryTab(page, 'history');
+      await expect(page.locator('[data-testid="tab-content-transition"]')).toHaveAttribute('data-tab', 'history');
+
+      // 3. Open StatCard info Dialog immediately after switching back to Dashboard (during the 160ms tab transition)
+      await clickPrimaryTab(page, 'dashboard');
+      const infoBtn = page.getByRole('button', { name: 'Explain Scheduled Streak' });
+      await infoBtn.click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog).toBeVisible();
+
+      const portalCheck = await dialog.evaluate((el) => {
+        const overlay = el.closest('.fixed');
+        return {
+          isDirectBodyChild: overlay?.parentElement === document.body,
+          overlayZIndex: overlay ? Number(window.getComputedStyle(overlay).zIndex) : 0,
+        };
+      });
+      expect(portalCheck.isDirectBodyChild).toBe(true);
+      expect(portalCheck.overlayZIndex).toBeGreaterThanOrEqual(9999);
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+
+      // Returning to Dashboard must NOT replay count-up
+      expect(await page.locator('[data-stat-countup="true"]').count()).toBe(0);
+    }
+
+    // 4. Session check-icon computed scale/opacity transition + completion/reversal + accordion open/close/rapid toggle
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole('button', { name: 'Start Session' }).click();
+    await expect(page.getByTestId('session-finish-button')).toBeVisible();
+
+    const firstDoneBtn = page.getByRole('button', { name: 'Mark set complete' }).first();
+    const checkIconStyle = await firstDoneBtn.evaluate((btn) => {
+      const svg = btn.querySelector('svg');
+      const s = svg ? window.getComputedStyle(svg) : null;
+      return {
+        transitionProperty: s?.transitionProperty,
+        transitionDuration: s?.transitionDuration,
+        opacity: s?.opacity,
+      };
+    });
+    expect(checkIconStyle.transitionProperty).toContain('scale');
+    expect(checkIconStyle.transitionProperty).toContain('opacity');
+    expect(checkIconStyle.transitionDuration).toContain('0.12s');
+    expect(Number(checkIconStyle.opacity)).toBeCloseTo(0.75, 2);
+
+    // Complete & reverse
+    await firstDoneBtn.click();
+    const undoBtn = page.getByRole('button', { name: 'Mark set incomplete' }).first();
+    await expect(undoBtn).toBeVisible();
+    await waitForAnimationsToSettle(page);
+    expect(Number(await undoBtn.locator('svg').evaluate((el) => window.getComputedStyle(el).opacity))).toBe(1);
+    await undoBtn.click();
+    await expect(page.getByRole('button', { name: 'Mark set complete' }).first()).toBeVisible();
+
+    // Preserving unsaved set input & focus across rapid accordion toggling
+    const firstWeightInput = page.getByLabel('Set 1 weight').first();
+    await firstWeightInput.fill('92.5');
+    const toggleButtons = page.locator('button[aria-expanded][aria-controls^="exercise-panel-"]');
+    const firstToggle = toggleButtons.first();
+    await expect(firstToggle).toHaveAttribute('aria-expanded', 'true');
+    const panelId = await firstToggle.getAttribute('aria-controls');
+
+    // Blur input first to avoid the pre-existing src/index.css :has(input:focus) 62px mid-tap layout shift
+    await firstWeightInput.blur();
+    const states: Array<string | null> = [];
+    for (let i = 0; i < 4; i++) {
+      await firstToggle.click();
+      states.push(await firstToggle.getAttribute('aria-expanded'));
+    }
+    expect(states).toEqual(['false', 'true', 'false', 'true']);
+    await expect(firstToggle).toBeFocused();
+    await expect(page.locator(`#${panelId}`)).toBeVisible();
+    await expect(page.getByLabel('Set 1 weight').first()).toHaveValue('92.5');
+
+    // Full collapse unmounts panel cleanly after 160ms
+    await firstToggle.click();
+    await expect(firstToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.locator(`#${panelId}`)).toBeHidden();
+
+    // Exit session back to Dashboard
+    await page.getByRole('button', { name: 'Exit session' }).click();
+    await page.getByRole('button', { name: 'EXECUTE' }).click();
+
+    // 5. Chart SVG rendering on Analytics (and instant tooltip/no animation under reduced motion)
+    await clickPrimaryTab(page, 'analytics');
+    const chapter03 = page.getByText('03 · Records & Long-Term Progress');
+    await chapter03.scrollIntoViewIfNeeded();
+    const chartImg = page.locator('[role="img"][aria-label*="Estimated 1RM progression chart"]');
+    await expect(chartImg).toBeVisible();
+    await expect(chartImg.locator('svg.recharts-surface')).toBeVisible();
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.reload();
+    await clickPrimaryTab(page, 'analytics');
+    await page.getByText('03 · Records & Long-Term Progress').scrollIntoViewIfNeeded();
+    await chartImg.scrollIntoViewIfNeeded();
+    await expect(chartImg.locator('svg.recharts-surface')).toBeVisible();
+    await expect(chartImg.locator('svg.recharts-surface .recharts-area, svg.recharts-surface .recharts-dot').first()).toBeAttached();
+    const activeChartAnims = await chartImg.evaluate((el) => el.getAnimations({ subtree: true }).length);
+    expect(activeChartAnims).toBe(0);
+  });
 });

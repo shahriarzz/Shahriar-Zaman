@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useReducedMotion } from 'motion/react';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -14,7 +15,7 @@ import { ExerciseProgressionComparisonItem } from '../../utils/trainingIntellige
 import { convertWeightForDisplay, formatWeight, getWeightUnitLabel } from '../../utils/unitConversion';
 import { TimeRange } from '../../hooks/useAnalyticsData';
 import { haptics } from '../../utils/haptics';
-import { cn } from '../../lib/utils';
+import { cn, prefersReducedMotion } from '../../lib/utils';
 import {
   Section,
   EmptyState,
@@ -36,12 +37,99 @@ import {
   CONTROL_HEIGHT
 } from '../ui';
 
+const E1RM_CHART_MARGIN = { top: 12, right: 16, left: -4, bottom: 8 };
+const E1RM_Y_DOMAIN: [string, string] = ['dataMin - 5', 'dataMax + 5'];
+const E1RM_AREA_DOT = { fill: CHART_THEME.indigo, r: 4, stroke: CHART_THEME.background, strokeWidth: 2 };
+const E1RM_AREA_ACTIVE_DOT = { r: 6, fill: CHART_THEME.orange, stroke: CHART_THEME.text, strokeWidth: 2 };
+const CHART_ANIMATION_DURATION_MS = 360;
+
 export interface E1RMTrendPoint {
   date: string;
   displayDate: string;
   epley1RM: number;
   setDetail: string;
 }
+
+interface E1RMChartDatum extends E1RMTrendPoint {
+  displayE1RM: number;
+}
+
+interface E1RMAreaChartProps {
+  chartTrend: E1RMChartDatum[];
+  active1RMExerciseName: string;
+  unitLabel: string;
+  seriesKey: string;
+  shouldReduceMotion: boolean;
+}
+
+const E1RMAreaChart: React.FC<E1RMAreaChartProps> = React.memo(({
+  chartTrend,
+  active1RMExerciseName,
+  unitLabel,
+  seriesKey,
+  shouldReduceMotion,
+}) => (
+  <div
+    className="h-64 sm:h-72 w-full"
+    role="img"
+    aria-label={`Estimated 1RM progression chart for ${active1RMExerciseName} across ${chartTrend.length} sessions`}
+  >
+    <ResponsiveContainer width="100%" height="100%">
+      <AreaChart data={chartTrend} margin={E1RM_CHART_MARGIN}>
+        <CartesianGrid {...CHART_GRID_PROPS} vertical={false} />
+        <XAxis
+          dataKey="displayDate"
+          {...CHART_AXIS_PROPS}
+          dy={6}
+          interval="preserveStartEnd"
+          minTickGap={24}
+        />
+        <YAxis
+          {...CHART_AXIS_PROPS}
+          width={48}
+          tickFormatter={(v) => `${Math.round(v)}${unitLabel}`}
+          domain={E1RM_Y_DOMAIN}
+        />
+        <Tooltip
+          cursor={CHART_TOOLTIP_CURSOR}
+          isAnimationActive={false}
+          animationDuration={0}
+          content={({ active, payload }) => {
+            if (active && payload && payload.length) {
+              const data = payload[0].payload;
+              return (
+                <ChartTooltip>
+                  <p className="text-zinc-400 font-bold">{data.date}</p>
+                  <p className="text-indigo-400 font-black text-sm tabular-nums">
+                    Est. 1RM (e1RM): {data.displayE1RM} {unitLabel}
+                  </p>
+                  <p className={cn(TYPOGRAPHY.caption)}>Best Set: {data.setDetail}</p>
+                </ChartTooltip>
+              );
+            }
+            return null;
+          }}
+        />
+        <Area
+          key={seriesKey}
+          isAnimationActive={shouldReduceMotion ? false : 'auto'}
+          animationDuration={CHART_ANIMATION_DURATION_MS}
+          animationEasing="ease-out"
+          type="monotone"
+          dataKey="displayE1RM"
+          stroke={CHART_THEME.indigo}
+          strokeWidth={2.5}
+          fill={CHART_THEME.indigo}
+          fillOpacity={0.08}
+          dot={E1RM_AREA_DOT}
+          activeDot={E1RM_AREA_ACTIVE_DOT}
+        />
+      </AreaChart>
+    </ResponsiveContainer>
+  </div>
+));
+
+E1RMAreaChart.displayName = 'E1RMAreaChart';
 
 export interface Estimated1RMProgressionSectionProps {
   timeRange: TimeRange;
@@ -66,6 +154,8 @@ export const Estimated1RMProgressionSection: React.FC<Estimated1RMProgressionSec
 }) => {
   const [showPriorComparisons, setShowPriorComparisons] = useState<boolean>(false);
   const [showAllPriorComparisons, setShowAllPriorComparisons] = useState<boolean>(false);
+  const motionReduced = useReducedMotion();
+  const shouldReduceMotion = motionReduced ?? prefersReducedMotion();
   const unitLabel = getWeightUnitLabel(unitSystem);
 
   const chartTrend = useMemo(
@@ -76,6 +166,12 @@ export const Estimated1RMProgressionSection: React.FC<Estimated1RMProgressionSec
       })),
     [active1RMTrend, unitSystem]
   );
+
+  const seriesKey = useMemo(() => {
+    const first = chartTrend[0];
+    const last = chartTrend[chartTrend.length - 1];
+    return `${timeRange}|${active1RMExerciseId ?? ''}|${unitSystem}|${chartTrend.length}|${first?.date ?? ''}:${first?.displayE1RM ?? ''}|${last?.date ?? ''}:${last?.displayE1RM ?? ''}`;
+  }, [timeRange, active1RMExerciseId, unitSystem, chartTrend]);
 
   const visibleComparisons = showAllPriorComparisons
     ? exerciseProgressions
@@ -118,61 +214,13 @@ export const Estimated1RMProgressionSection: React.FC<Estimated1RMProgressionSec
     >
       <Stack spacing="lg">
         {chartTrend.length > 0 ? (
-          <div
-            className="h-64 sm:h-72 w-full"
-            role="img"
-            aria-label={`Estimated 1RM progression chart for ${active1RMExerciseName} across ${chartTrend.length} sessions`}
-          >
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={chartTrend} margin={{ top: 12, right: 16, left: -4, bottom: 8 }}>
-                <CartesianGrid {...CHART_GRID_PROPS} vertical={false} />
-                <XAxis
-                  dataKey="displayDate"
-                  {...CHART_AXIS_PROPS}
-                  dy={6}
-                  interval="preserveStartEnd"
-                  minTickGap={24}
-                />
-                <YAxis
-                  {...CHART_AXIS_PROPS}
-                  width={48}
-                  tickFormatter={(v) => `${Math.round(v)}${unitLabel}`}
-                  domain={['dataMin - 5', 'dataMax + 5']}
-                />
-                <Tooltip
-                  cursor={CHART_TOOLTIP_CURSOR}
-                  isAnimationActive={false}
-                  animationDuration={0}
-                  content={({ active, payload }) => {
-                    if (active && payload && payload.length) {
-                      const data = payload[0].payload;
-                      return (
-                        <ChartTooltip>
-                          <p className="text-zinc-400 font-bold">{data.date}</p>
-                          <p className="text-indigo-400 font-black text-sm tabular-nums">
-                            Est. 1RM (e1RM): {data.displayE1RM} {unitLabel}
-                          </p>
-                          <p className={cn(TYPOGRAPHY.caption)}>Best Set: {data.setDetail}</p>
-                        </ChartTooltip>
-                      );
-                    }
-                    return null;
-                  }}
-                />
-                <Area
-                  isAnimationActive={false}
-                  type="monotone"
-                  dataKey="displayE1RM"
-                  stroke={CHART_THEME.indigo}
-                  strokeWidth={2.5}
-                  fill={CHART_THEME.indigo}
-                  fillOpacity={0.08}
-                  dot={{ fill: CHART_THEME.indigo, r: 4, stroke: CHART_THEME.background, strokeWidth: 2 }}
-                  activeDot={{ r: 6, fill: CHART_THEME.orange, stroke: CHART_THEME.text, strokeWidth: 2 }}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
+          <E1RMAreaChart
+            chartTrend={chartTrend}
+            active1RMExerciseName={active1RMExerciseName}
+            unitLabel={unitLabel}
+            seriesKey={seriesKey}
+            shouldReduceMotion={shouldReduceMotion}
+          />
         ) : (
           <EmptyState
             icon={TrendingUp}

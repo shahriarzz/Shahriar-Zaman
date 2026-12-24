@@ -51,7 +51,7 @@ const isPersistentToast = (item: ToastItem): boolean => {
 export const ToastContainer: React.FC = () => {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const motionReduced = useReducedMotion();
-  const shouldReduceMotion = Boolean(motionReduced) || prefersReducedMotion();
+  const shouldReduceMotion = motionReduced ?? prefersReducedMotion();
   const timersRef = React.useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const visibleRef = React.useRef<ToastItem[]>([]);
   const pendingQueueRef = React.useRef<ToastItem[]>([]);

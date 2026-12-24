@@ -420,34 +420,89 @@ describe('StatCard Architecture & Display Regression Suite', () => {
       expect(renderCount).toBe(1);
     });
 
-    it('renders target immediately with CSS opacity reveal metadata when animateValue is enabled (zero RAF loops)', () => {
-      const rafSpy = vi.spyOn(window, 'requestAnimationFrame');
+    it('animates numeric count-up via MotionValue with zero per-frame React renders and stable sr-only final value', () => {
+      let renderCount = 0;
+      mockUseReducedMotionValue = false;
       act(() => {
-        root!.render(<StatCard label="Volume" value={100} animateValue />);
+        root!.render(
+          <React.Profiler id="countup-stat" onRender={() => { renderCount += 1; }}>
+            <StatCard label="Volume" value={100} animateValue />
+          </React.Profiler>
+        );
       });
-      expect(container!.textContent).toContain('100');
       expect(container!.querySelector('[data-stat-transition="opacity"]')).not.toBeNull();
       expect(container!.querySelector('.animate-stat-reveal')).not.toBeNull();
-      expect(rafSpy).not.toHaveBeenCalled();
+
+      const srOnly = container!.querySelector('.sr-only');
+      const ticking = container!.querySelector('[data-stat-countup="true"]') as HTMLElement | null;
+      expect(srOnly?.textContent).toBe('100');
+      expect(ticking).not.toBeNull();
+      expect(ticking?.getAttribute('aria-hidden')).toBe('true');
+
+      const rendersAfterMount = renderCount;
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(renderCount).toBe(rendersAfterMount);
+      expect(ticking?.textContent).toBe('100');
     });
 
-    it('decimal value renders immediately when animateValue is enabled', () => {
+    it('preserves prefixes, suffixes, commas, and decimals during count-up', () => {
+      mockUseReducedMotionValue = false;
       act(() => {
-        root!.render(<StatCard label="Frequency" value={4.2} animateValue />);
+        root!.render(<StatCard label="Delta" value="+1,250.5k" unit="kg" animateValue />);
       });
-      expect(container!.textContent).toContain('4.2');
-    });
+      const srOnly = container!.querySelector('.sr-only');
+      const ticking = container!.querySelector('[data-stat-countup="true"]') as HTMLElement | null;
+      expect(srOnly?.textContent).toBe('+1,250.5k');
+      expect(ticking?.textContent).toMatch(/^\+[\d,]+\.\dk$/);
 
-    it('formatted numeric value renders immediately when animateValue is enabled', () => {
       act(() => {
-        root!.render(<StatCard label="Volume" value="124.6k" unit="kg" animateValue />);
+        vi.advanceTimersByTime(500);
       });
-      expect(container!.textContent).toContain('124.6k');
+      expect(ticking?.textContent).toBe('+1,250.5k');
       expect(container!.textContent).toContain('kg');
     });
 
-    it('formatValue receives target numeric value directly when animateValue is enabled', () => {
+    it('decimal value renders immediately in sr-only and settles on final formatted value when animateValue is enabled', () => {
+      mockUseReducedMotionValue = false;
+      act(() => {
+        root!.render(<StatCard label="Frequency" value={4.2} animateValue />);
+      });
+      expect(container!.querySelector('.sr-only')?.textContent).toBe('4.2');
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(container!.querySelector('[data-stat-countup="true"]')?.textContent).toBe('4.2');
+    });
+
+    it('formatted numeric value renders immediately in sr-only and settles on final string when animateValue is enabled', () => {
+      mockUseReducedMotionValue = false;
+      act(() => {
+        root!.render(<StatCard label="Volume" value="124.6k" unit="kg" animateValue />);
+      });
+      expect(container!.querySelector('.sr-only')?.textContent).toBe('124.6k');
+      expect(container!.textContent).toContain('kg');
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(container!.querySelector('[data-stat-countup="true"]')?.textContent).toBe('124.6k');
+    });
+
+    it('skips count-up for zero, non-numeric, NaN, Infinity, and unavailable values', () => {
+      mockUseReducedMotionValue = false;
+      const cases: Array<string | number | null | undefined> = [0, '4/6', 'N/A', NaN, Infinity, null, undefined, '—'];
+      for (const val of cases) {
+        act(() => {
+          root!.render(<StatCard label="Test" value={val} animateValue />);
+        });
+        expect(container!.querySelector('[data-stat-countup="true"]')).toBeNull();
+      }
+    });
+
+    it('formatValue receives final target for sr-only and ticks visually from 0 without restarting on inline formatValue identity changes', () => {
       const receivedValues: number[] = [];
+      mockUseReducedMotionValue = false;
       act(() => {
         root!.render(
           <StatCard
@@ -461,8 +516,32 @@ describe('StatCard Architecture & Display Regression Suite', () => {
           />
         );
       });
-      expect(receivedValues).toEqual([500]);
-      expect(container!.textContent).toContain('500kg');
+      expect(receivedValues[0]).toBe(500);
+      expect(receivedValues[1]).toBe(0);
+      expect(container!.querySelector('.sr-only')?.textContent).toBe('500kg');
+
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(container!.querySelector('[data-stat-countup="true"]')?.textContent).toBe('500kg');
+
+      // Re-render with a new inline formatValue arrow function for the same numeric target
+      const callsBeforeRerender = receivedValues.length;
+      act(() => {
+        root!.render(
+          <StatCard
+            label="Tonnage"
+            value={500}
+            animateValue
+            formatValue={(val) => {
+              receivedValues.push(val);
+              return `${Math.round(val)}kg`;
+            }}
+          />
+        );
+      });
+      expect(receivedValues.slice(callsBeforeRerender)).toEqual([500]);
+      expect(container!.querySelector('[data-stat-countup="true"]')?.textContent).toBe('500kg');
     });
 
     it('disableAnimation overrides animateValue and omits CSS reveal class', () => {

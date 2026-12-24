@@ -25,6 +25,15 @@ import { ErrorFallback } from '../components/ui/ErrorFallback';
 import { CURRENT_SCHEMA_VERSION, Routine } from '../types/fitness';
 import { makeTestAppState, makeTestExercise, makeTestProgram, makeTestRoutine, makeTestRoutineExercise, makeTestSessionLog } from './testFixtures';
 
+let mockReducedMotion: boolean | null = null;
+vi.mock('motion/react', async () => {
+  const actual = await vi.importActual<typeof import('motion/react')>('motion/react');
+  return {
+    ...actual,
+    useReducedMotion: () => mockReducedMotion,
+  };
+});
+
 describe('GAINLOG Supporting-Code Audit Test Suite', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -504,9 +513,10 @@ describe('GAINLOG Supporting-Code Audit Test Suite', () => {
         });
 
         expect(document.body.style.overflow).toBe('hidden');
-        const dialog = container.querySelector('[role="dialog"]');
+        const dialog = document.body.querySelector('[role="dialog"]');
         expect(dialog).not.toBeNull();
         expect(dialog?.getAttribute('aria-modal')).toBe('true');
+        expect(container.querySelector('[role="dialog"]')).toBeNull();
 
         await act(async () => {
           vi.advanceTimersByTime(60);
@@ -538,6 +548,7 @@ describe('GAINLOG Supporting-Code Audit Test Suite', () => {
   describe('8. Toast Timer Cleanup & FIFO Queue Safeguards', () => {
     it('mounts ToastContainer, caps visible toasts at 3, queues overflow in FIFO order without dropping persistent errors, promotes queued toasts on expiry/dismiss, and clears timers cleanly on unmount', async () => {
       vi.useFakeTimers();
+      mockReducedMotion = true;
       const origMatchMedia = window.matchMedia;
       window.matchMedia = vi.fn().mockImplementation((query: string) => ({
         matches: query.includes('prefers-reduced-motion'),
@@ -622,6 +633,7 @@ describe('GAINLOG Supporting-Code Audit Test Suite', () => {
         });
         expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(clearsBeforeUnmount);
       } finally {
+        mockReducedMotion = null;
         act(() => {
           root.unmount();
         });

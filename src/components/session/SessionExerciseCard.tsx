@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { motion, useReducedMotion } from 'motion/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ArrowLeftRight, CheckCircle2, ChevronDown, Plus, Trophy, Zap } from 'lucide-react';
 import {
   DistanceUnit,
@@ -26,7 +26,7 @@ import {
   WeightPRRecord,
 } from '../../utils/fitnessDerivedSelectors';
 import { haptics } from '../../utils/haptics';
-import { cn } from '../../lib/utils';
+import { cn, prefersReducedMotion } from '../../lib/utils';
 import { Badge, Banner, Button } from '../ui';
 import {
   BORDER,
@@ -311,7 +311,8 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
     focusedFieldRef.current = fieldId;
   }, []);
 
-  const shouldReduceMotion = useReducedMotion();
+  const motionReduced = useReducedMotion();
+  const shouldReduceMotion = motionReduced ?? prefersReducedMotion();
 
   const bestPreviousSet = useMemo(
     () => (isExpanded ? selectBestPreviousSet(lastSession) : null),
@@ -401,13 +402,17 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
         </button>
       </div>
 
-      {isExpanded && (
-        <motion.div
-          id={panelId}
-          initial={shouldReduceMotion ? false : { opacity: 0, y: -4 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={shouldReduceMotion ? { duration: 0 } : { duration: DURATION.fast / 1000, ease: 'easeOut' }}
-        >
+      <AnimatePresence initial={false}>
+        {isExpanded && (
+          <motion.div
+            key="exercise-content"
+            id={panelId}
+            initial={shouldReduceMotion ? false : MOTION_CONFIG.collapse.initial}
+            animate={MOTION_CONFIG.collapse.animate}
+            exit={shouldReduceMotion ? undefined : MOTION_CONFIG.collapse.exit}
+            transition={shouldReduceMotion ? { duration: 0 } : MOTION_CONFIG.collapse.transition}
+            className="overflow-hidden"
+          >
           {/* Compact Previous-Performance Intelligence Strip */}
           <div className={cn("px-3 sm:px-6 py-2.5 border-y", SURFACE.recessed, BORDER.subtle)}>
             {!lastSession && !allTimePR ? (
@@ -638,8 +643,9 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
               </div>
             )}
           </div>
-        </motion.div>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </motion.div>
   );
 });

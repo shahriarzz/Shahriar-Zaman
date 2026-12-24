@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { cn } from '../../lib/utils';
 import { RADIUS, BORDER, SURFACE, SHADOW, SPACING, TYPOGRAPHY, MOTION_CONFIG, DURATION } from '../../styles/tokens';
@@ -156,7 +157,7 @@ export const Dialog: React.FC<DialogProps> = ({
     full: 'max-w-full',
   };
 
-  return (
+  const dialogContent = (
     <AnimatePresence>
       {isOpen && (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4">
@@ -207,6 +208,12 @@ export const Dialog: React.FC<DialogProps> = ({
       )}
     </AnimatePresence>
   );
+
+  if (typeof document === 'undefined') {
+    return dialogContent;
+  }
+
+  return createPortal(dialogContent, document.body);
 };
 
 export interface DialogHeaderProps extends React.HTMLAttributes<HTMLDivElement> {

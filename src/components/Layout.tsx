@@ -77,6 +77,7 @@ const NavigationItem: React.FC<NavItemProps> = ({ id, label, icon, active, onCli
         CONTROL_HEIGHT.touchTarget,
         "flex items-center justify-center relative select-none rounded-full h-12",
         !active && "w-12",
+        TRANSITION.button,
         FOCUS.visible,
         INTERACTIVE.active
       )}
