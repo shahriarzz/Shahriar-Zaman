@@ -26,6 +26,8 @@ export interface DialogProps {
   closeOnBackdropClick?: boolean;
   ariaLabel?: string;
   ariaLabelledBy?: string;
+  /** Optional identity key to return focus to the first dialog control when queued content replaces the active modal view. */
+  initialFocusKey?: string | number;
 }
 
 export const Dialog: React.FC<DialogProps> = ({
@@ -38,6 +40,7 @@ export const Dialog: React.FC<DialogProps> = ({
   closeOnBackdropClick = true,
   ariaLabel,
   ariaLabelledBy,
+  initialFocusKey,
 }) => {
   const generatedId = React.useId();
   const defaultTitleId = `dialog-title-${generatedId.replace(/:/g, '')}`;
@@ -124,7 +127,8 @@ export const Dialog: React.FC<DialogProps> = ({
     };
   }, [releaseLockAndRestoreFocus]);
 
-  // Initial focus only runs while opening; focus trap stays active until exit completes.
+  // Initial focus runs on open (and when queued modal content replaces the active request).
+  // Focus trap and scroll lock stay active continuously until AnimatePresence exit completes.
   useEffect(() => {
     if (!isOpen) return;
 
@@ -144,7 +148,7 @@ export const Dialog: React.FC<DialogProps> = ({
     return () => {
       clearTimeout(timer);
     };
-  }, [isOpen]);
+  }, [isOpen, initialFocusKey]);
 
   useEffect(() => {
     if (!isActive) return;
@@ -152,6 +156,7 @@ export const Dialog: React.FC<DialogProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && closeOnEscape) {
         if (isOpenRef.current && onClose) {
+          e.preventDefault();
           e.stopPropagation();
           onClose();
         }

@@ -92,8 +92,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const motionReduced = useReducedMotion();
   const shouldReduceMotion = motionReduced ?? prefersReducedMotion();
 
-  const isStreakEligible = !trainingStreak.isUnavailable && trainingStreak.currentStreak !== 0;
-  const isStrengthEligible = strengthTrend.percentChange !== null && strengthTrend.percentChange !== 0;
+  const hasValidStreakValue =
+    !trainingStreak.isUnavailable && Number.isFinite(trainingStreak.currentStreak);
+  const isStreakUnavailable = !hasValidStreakValue;
+  const isStreakEligible = hasValidStreakValue && trainingStreak.currentStreak !== 0;
+
+  const hasValidStrengthValue =
+    typeof strengthTrend.percentChange === 'number' &&
+    Number.isFinite(strengthTrend.percentChange);
+  const strengthPercent = hasValidStrengthValue ? strengthTrend.percentChange : null;
+  const isStrengthUnavailable = !hasValidStrengthValue;
+  const isStrengthEligible = strengthPercent !== null && strengthPercent !== 0;
 
   const kpiMountPermissionRef = React.useRef<{
     accountKey: string;
@@ -149,14 +158,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
         <Grid cols={2} colsMd={4} gap="md" data-testid="dashboard-overview-stats">
           <StatCard
             key={`streak-${accountKey}`}
-            animateValue={allowStreakAnimation && !trainingStreak.isUnavailable}
+            animateValue={allowStreakAnimation && hasValidStreakValue}
             label="Scheduled Streak"
-            value={trainingStreak.isUnavailable ? '—' : trainingStreak.currentStreak}
-            unit={trainingStreak.isUnavailable ? undefined : (trainingStreak.currentStreak === 1 ? 'session' : 'sessions')}
-            isUnavailable={Boolean(trainingStreak.isUnavailable)}
+            value={isStreakUnavailable ? '—' : trainingStreak.currentStreak}
+            unit={isStreakUnavailable ? undefined : (trainingStreak.currentStreak === 1 ? 'session' : 'sessions')}
+            isUnavailable={isStreakUnavailable}
             unavailableLabel="No active program"
             sublabel={
-              trainingStreak.isUnavailable
+              isStreakUnavailable
                 ? 'Select an active program to track streak'
                 : `Best: ${trainingStreak.longestStreak} ${trainingStreak.longestStreak === 1 ? 'session' : 'sessions'} · Recovery days neutral`
             }
@@ -200,32 +209,32 @@ export const Dashboard: React.FC<DashboardProps> = ({
           />
           <StatCard
             key={`strength-${accountKey}`}
-            animateValue={allowStrengthAnimation && strengthTrend.percentChange !== null}
+            animateValue={allowStrengthAnimation && hasValidStrengthValue}
             label="Strength Progress"
-            value={strengthTrend.percentChange}
+            value={strengthPercent}
             formatValue={(val) => `${val >= 0 ? '+' : ''}${val.toFixed(1)}`}
             unit="%"
             sublabel={
-              strengthTrend.percentChange !== null
+              strengthPercent !== null
                 ? `Last 28d vs prior 28d · ${strengthTrend.comparableExercises} ${strengthTrend.comparableExercises === 1 ? 'paired lift' : 'paired lifts'} (${strengthSampleLabel})`
                 : 'Need paired lifts across two 28d windows'
             }
-            isUnavailable={strengthTrend.percentChange === null}
+            isUnavailable={isStrengthUnavailable}
             accent={
-              strengthTrend.percentChange === null
+              strengthPercent === null
                 ? 'zinc'
-                : strengthTrend.percentChange > 0
+                : strengthPercent > 0
                   ? 'emerald'
-                  : strengthTrend.percentChange < 0
+                  : strengthPercent < 0
                     ? 'red'
                     : 'zinc'
             }
             trendDirection={
-              strengthTrend.percentChange === null
+              strengthPercent === null
                 ? undefined
-                : strengthTrend.percentChange > 0
+                : strengthPercent > 0
                   ? 'positive'
-                  : strengthTrend.percentChange < 0
+                  : strengthPercent < 0
                     ? 'negative'
                     : 'neutral'
             }

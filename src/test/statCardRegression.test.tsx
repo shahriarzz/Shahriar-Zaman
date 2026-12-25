@@ -590,6 +590,52 @@ describe('StatCard Architecture & Display Regression Suite', () => {
       expect(container!.querySelector('[data-stat-countup="true"]')?.textContent).toBe('-12.5');
     });
 
+    it('normalizes signed zero on intermediate frames for negative values with Dashboard Strength Progress custom formatter', () => {
+      mockUseReducedMotionValue = false;
+      const strengthFormatter = (val: number) => `${val >= 0 ? '+' : ''}${val.toFixed(1)}`;
+      const observedFrames: string[] = [];
+
+      const html = renderToString(
+        <StatCard
+          label="Strength Progress"
+          value={-4.2}
+          formatValue={strengthFormatter}
+          unit="%"
+          animateValue
+        />
+      );
+      expect(html).toContain('class="sr-only">-4.2<');
+      expect(html).toMatch(/data-stat-countup="true"[^>]*>0\.0<\/span>/);
+      expect(html).not.toMatch(/data-stat-countup="true"[^>]*>[+-]0\.0<\/span>/);
+
+      act(() => {
+        root!.render(
+          <StatCard
+            label="Strength Progress"
+            value={-4.2}
+            formatValue={strengthFormatter}
+            unit="%"
+            animateValue
+          />
+        );
+      });
+
+      const ticking = container!.querySelector('[data-stat-countup="true"]') as HTMLElement;
+      expect(ticking).not.toBeNull();
+      observedFrames.push(ticking.textContent || '');
+
+      for (const stepMs of [16, 16, 32, 64, 128, 250]) {
+        act(() => {
+          vi.advanceTimersByTime(stepMs);
+        });
+        observedFrames.push(ticking.textContent || '');
+      }
+
+      expect(observedFrames.some((txt) => txt === '-0.0' || txt === '+0.0')).toBe(false);
+      expect(ticking.textContent).toBe('-4.2');
+      expect(container!.querySelector('.sr-only')?.textContent).toBe('-4.2');
+    });
+
     it('skips count-up for zero, non-numeric, NaN, Infinity, and unavailable values', () => {
       mockUseReducedMotionValue = false;
       const cases: Array<string | number | null | undefined> = [0, '4/6', 'N/A', NaN, Infinity, null, undefined, '—'];

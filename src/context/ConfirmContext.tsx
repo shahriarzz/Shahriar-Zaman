@@ -35,7 +35,6 @@ export const ConfirmProvider: React.FC<{ children: React.ReactNode }> = ({ child
   
   // Map of requestId -> resolve function
   const resolversRef = useRef<Map<string, (val: boolean) => void>>(new Map());
-  const previousActiveElementRef = useRef<HTMLElement | null>(null);
 
   // Unmount safety: resolve all pending promises on unmount with false
   useEffect(() => {
@@ -56,45 +55,7 @@ export const ConfirmProvider: React.FC<{ children: React.ReactNode }> = ({ child
     resolversRef.current.delete(activeRequest.id);
     resolver(value);
     dispatch({ type: 'RESOLVE', requestId: activeRequest.id });
-
-    // Restore focus to the element that triggered the confirmation
-    if (previousActiveElementRef.current && typeof previousActiveElementRef.current.focus === 'function') {
-      try {
-        previousActiveElementRef.current.focus();
-      } catch {}
-      previousActiveElementRef.current = null;
-    }
   }, [activeRequest]);
-
-  // Escape key support to safely cancel the active dialog
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        handleClose(false);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isOpen, handleClose]);
-
-  const abortButtonRef = useRef<HTMLButtonElement | null>(null);
-
-  // Capture activeElement and focus default ABORT button on open for accessibility and keyboard safety
-  useEffect(() => {
-    if (isOpen) {
-      if (document.activeElement instanceof HTMLElement) {
-        previousActiveElementRef.current = document.activeElement;
-      }
-      const timer = setTimeout(() => {
-        abortButtonRef.current?.focus();
-      }, 50);
-      return () => clearTimeout(timer);
-    }
-  }, [isOpen, activeRequest?.id]);
 
   const confirm = useCallback((opts: ConfirmOptions): Promise<boolean> => {
     const id = `confirm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -123,6 +84,7 @@ export const ConfirmProvider: React.FC<{ children: React.ReactNode }> = ({ child
         onClose={() => handleClose(false)}
         size="md"
         ariaLabel={activeRequest?.title || 'System Protocol Confirmation'}
+        initialFocusKey={activeRequest?.id}
       >
         {activeRequest && (
           <>
@@ -143,7 +105,6 @@ export const ConfirmProvider: React.FC<{ children: React.ReactNode }> = ({ child
             {/* Action Buttons: focused control activates on Enter via standard HTML button semantics */}
             <DialogFooter>
               <Button
-                ref={abortButtonRef}
                 type="button"
                 variant="outline"
                 size="md"

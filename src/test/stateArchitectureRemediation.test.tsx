@@ -299,6 +299,180 @@ describe('State Architecture, Reliability & UX Audit Remediation Test Suite', ()
       const resultDisplay = container.querySelector('#result-display');
       expect(resultDisplay?.textContent).toBe('cancelled');
     });
+
+    it('resolves Escape once, keeps scroll lock and modal focus during exit, and restores opener focus once after exit completes', async () => {
+      const waitFor = async (predicate: () => boolean, timeoutMs = 1500) => {
+        const start = Date.now();
+        while (!predicate()) {
+          if (Date.now() - start > timeoutMs) {
+            throw new Error(`Timed out after ${timeoutMs}ms waiting for dialog exit transition`);
+          }
+          await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 16));
+          });
+        }
+      };
+
+      document.body.style.overflow = 'auto';
+      try {
+        const results: string[] = [];
+        const QueueHarness = () => {
+          const { confirm } = useConfirm();
+          return (
+            <button
+              id="open-single-btn"
+              onClick={async () => {
+                const ok = await confirm({ title: 'Single Confirm', message: 'Confirm once.' });
+                results.push(ok ? 'ok' : 'cancel');
+              }}
+            >
+              Open Single
+            </button>
+          );
+        };
+
+        root = createRoot(container);
+        await act(async () => {
+          root!.render(
+            <ConfirmProvider>
+              <QueueHarness />
+            </ConfirmProvider>
+          );
+        });
+
+        const openBtn = container.querySelector('#open-single-btn') as HTMLButtonElement;
+        openBtn.focus();
+        const focusSpy = vi.spyOn(openBtn, 'focus');
+
+        await act(async () => {
+          openBtn.click();
+        });
+        expect(document.body.style.overflow).toBe('hidden');
+        await waitFor(() => {
+          const activeDialog = document.body.querySelector('[role="dialog"]');
+          return Boolean(activeDialog && activeDialog.contains(document.activeElement));
+        });
+
+        const dialog = document.body.querySelector('[role="dialog"]') as HTMLElement;
+        expect(dialog.contains(document.activeElement)).toBe(true);
+
+        // Press Escape twice rapidly; confirmation must resolve exactly once
+        await act(async () => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        });
+        expect(results).toEqual(['cancel']);
+        // During exit animation, lock stays active and opener has NOT received focus yet
+        expect(document.body.style.overflow).toBe('hidden');
+        expect(focusSpy).toHaveBeenCalledTimes(0);
+
+        // Once exit animation finishes, scroll lock and focus restore exactly once
+        await waitFor(() => document.body.style.overflow === 'auto');
+        expect(document.body.style.overflow).toBe('auto');
+        expect(document.activeElement).toBe(openBtn);
+        expect(focusSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        document.body.style.overflow = '';
+      }
+    });
+
+    it('keeps dialog open, preserves scroll lock and focus inside modal across queued confirmations, and restores opener focus once after final exit', async () => {
+      const waitFor = async (predicate: () => boolean, timeoutMs = 1500) => {
+        const start = Date.now();
+        while (!predicate()) {
+          if (Date.now() - start > timeoutMs) {
+            throw new Error(`Timed out after ${timeoutMs}ms waiting for dialog exit transition`);
+          }
+          await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 16));
+          });
+        }
+      };
+
+      document.body.style.overflow = 'auto';
+      try {
+        const results: string[] = [];
+        const QueueHarness = () => {
+          const { confirm } = useConfirm();
+          return (
+            <button
+              id="open-queued-btn"
+              onClick={() => {
+                void confirm({ title: 'First Confirm', message: 'Step 1' }).then((ok) => results.push(`1:${ok}`));
+                void confirm({ title: 'Second Confirm', message: 'Step 2', isDanger: true }).then((ok) => results.push(`2:${ok}`));
+              }}
+            >
+              Open Queued
+            </button>
+          );
+        };
+
+        root = createRoot(container);
+        await act(async () => {
+          root!.render(
+            <ConfirmProvider>
+              <QueueHarness />
+            </ConfirmProvider>
+          );
+        });
+
+        const openBtn = container.querySelector('#open-queued-btn') as HTMLButtonElement;
+        openBtn.focus();
+        const focusSpy = vi.spyOn(openBtn, 'focus');
+
+        await act(async () => {
+          openBtn.click();
+        });
+        await waitFor(() => {
+          const activeDialog = document.body.querySelector('[role="dialog"]');
+          return Boolean(activeDialog && activeDialog.contains(document.activeElement));
+        });
+
+        let dialog = document.body.querySelector('[role="dialog"]') as HTMLElement;
+        expect(dialog.textContent).toContain('First Confirm');
+        expect(document.body.style.overflow).toBe('hidden');
+
+        // Click EXECUTE on first request -> queued second request must stay open with scroll lock intact
+        const executeBtn = Array.from(dialog.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes('EXECUTE')
+        ) as HTMLButtonElement;
+        await act(async () => {
+          executeBtn.click();
+        });
+        await waitFor(() => {
+          const activeDialog = document.body.querySelector('[role="dialog"]');
+          return Boolean(
+            activeDialog &&
+            activeDialog.textContent?.includes('Second Confirm') &&
+            activeDialog.contains(document.activeElement) &&
+            document.activeElement?.textContent?.trim() === 'ABORT'
+          );
+        });
+
+        dialog = document.body.querySelector('[role="dialog"]') as HTMLElement;
+        expect(dialog).not.toBeNull();
+        expect(dialog.textContent).toContain('Second Confirm');
+        expect(document.body.style.overflow).toBe('hidden');
+        expect(focusSpy).toHaveBeenCalledTimes(0);
+        expect(dialog.contains(document.activeElement)).toBe(true);
+        expect(document.activeElement?.textContent?.trim()).toBe('ABORT');
+
+        // Escape closes the final confirmation; focus restores once after exit completes
+        await act(async () => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        });
+        expect(document.body.style.overflow).toBe('hidden');
+        expect(focusSpy).toHaveBeenCalledTimes(0);
+
+        await waitFor(() => document.body.style.overflow === 'auto');
+        expect(results).toEqual(['1:true', '2:false']);
+        expect(document.body.style.overflow).toBe('auto');
+        expect(document.activeElement).toBe(openBtn);
+        expect(focusSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        document.body.style.overflow = '';
+      }
+    });
   });
 
   // P0.5: Backup import recovery safety

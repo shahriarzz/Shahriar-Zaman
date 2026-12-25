@@ -146,13 +146,23 @@ function parseStatValue(
   return { isNumeric: false, target: 0, prefix: '', suffix: '', decimals: 0, hasCommas: false };
 }
 
+function normalizeFormattedZero(formatted: string): string {
+  const match = formatted.match(/^([+-])([\d,]+(?:\.\d+)?)(.*)$/);
+  if (match && parseFloat(match[2].replace(/,/g, '')) === 0) {
+    return `${match[2]}${match[3]}`;
+  }
+  return formatted;
+}
+
 function formatAnimatedValue(
   current: number,
-  parsed: ParsedStatValue
+  parsed: ParsedStatValue,
+  isIntermediate = false
 ): string {
   const safeCurrent = Object.is(current, -0) ? 0 : current;
   if (parsed.formatFn) {
-    return parsed.formatFn(safeCurrent);
+    const formatted = parsed.formatFn(safeCurrent);
+    return isIntermediate ? normalizeFormattedZero(formatted) : formatted;
   }
 
   let formattedNum = '';
@@ -304,13 +314,13 @@ export const StatCard: React.FC<StatCardProps> = ({
     countMotionValue.set(0);
 
     let cancelled = false;
-    el.textContent = formatAnimatedValue(0, parsedRef.current);
+    el.textContent = formatAnimatedValue(0, parsedRef.current, true);
     const controls = animate(countMotionValue, parsed.target, {
       duration: Math.max(0, animationDuration) / 1000,
       ease: 'easeOut',
       onUpdate: (latest) => {
         if (!cancelled && countUpSpanRef.current) {
-          countUpSpanRef.current.textContent = formatAnimatedValue(latest, parsedRef.current);
+          countUpSpanRef.current.textContent = formatAnimatedValue(latest, parsedRef.current, true);
         }
       },
       onComplete: () => {
@@ -381,7 +391,7 @@ export const StatCard: React.FC<StatCardProps> = ({
             <span ref={countUpSpanRef} data-stat-countup="true" aria-hidden="true">
               {hasStartedCountUpRef.current || hasCompletedInitialRef.current
                 ? displayString
-                : formatAnimatedValue(0, parsed)}
+                : formatAnimatedValue(0, parsed, true)}
             </span>
           </>
         ) : (

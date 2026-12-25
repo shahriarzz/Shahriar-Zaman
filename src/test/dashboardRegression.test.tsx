@@ -1542,5 +1542,45 @@ describe('GAINLOG Dashboard Audit & Regression Test Suite', () => {
       });
       expect(container.querySelectorAll('[data-stat-countup="true"]')).toHaveLength(2);
     });
+
+    it('treats NaN and Infinity KPI values as unavailable without consuming animation permission', () => {
+      const spy = vi.spyOn(useDashboardDataModule, 'useDashboardData');
+      spy.mockReturnValue(makeMockDashboardData({
+        trainingStreak: { currentStreak: Number.NaN, longestStreak: 0, streakStartDate: null, streakEndDate: null, isUnavailable: false },
+        strengthTrend: { percentChange: Number.POSITIVE_INFINITY, currentValue: 0, previousValue: 0, comparableExercises: 0, confidence: 'low', exerciseBreakdown: [] },
+      }));
+
+      act(() => {
+        root.render(renderWithAccount('user-invalid'));
+      });
+      expect(container.textContent).not.toContain('NaN');
+      expect(container.textContent).not.toContain('Infinity');
+      expect(container.querySelectorAll('[data-stat-countup="true"]')).toHaveLength(0);
+
+      // Only Streak becomes valid -> only Streak counts up; Strength stays unconsumed
+      spy.mockReturnValue(makeMockDashboardData({
+        trainingStreak: { currentStreak: 4, longestStreak: 6, streakStartDate: '2026-10-20', streakEndDate: '2026-11-01', isUnavailable: false },
+        strengthTrend: { percentChange: Number.NEGATIVE_INFINITY, currentValue: 0, previousValue: 0, comparableExercises: 0, confidence: 'low', exerciseBreakdown: [] },
+      }));
+      act(() => {
+        root.render(renderWithAccount('user-invalid'));
+      });
+      expect(container.textContent).not.toContain('Infinity');
+      expect(container.querySelectorAll('[data-stat-countup="true"]')).toHaveLength(1);
+
+      // Navigate away and return with valid Strength -> Streak does NOT replay, Strength animates once
+      act(() => {
+        root.unmount();
+      });
+      root = createRoot(container);
+      spy.mockReturnValue(makeMockDashboardData({
+        trainingStreak: { currentStreak: 4, longestStreak: 6, streakStartDate: '2026-10-20', streakEndDate: '2026-11-01', isUnavailable: false },
+        strengthTrend: { percentChange: -3.2, currentValue: 96.8, previousValue: 100, comparableExercises: 3, confidence: 'high', exerciseBreakdown: [] },
+      }));
+      act(() => {
+        root.render(renderWithAccount('user-invalid'));
+      });
+      expect(container.querySelectorAll('[data-stat-countup="true"]')).toHaveLength(1);
+    });
   });
 });
