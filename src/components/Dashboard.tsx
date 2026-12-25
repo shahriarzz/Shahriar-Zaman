@@ -19,8 +19,9 @@ import {
   Stack,
   Grid,
   CONTROL_HEIGHT,
+  MOTION_CONFIG,
 } from './ui';
-import { cn, prefersReducedMotion } from '../lib/utils';
+import { cn, resolveReducedMotion } from '../lib/utils';
 import { FitnessContext } from '../context/FitnessContext';
 
 interface DashboardProps {
@@ -89,8 +90,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const { confirm } = useConfirm();
   const fitnessCtx = React.useContext(FitnessContext);
   const accountKey = fitnessCtx?.user?.uid ?? 'local';
-  const motionReduced = useReducedMotion();
-  const shouldReduceMotion = motionReduced ?? prefersReducedMotion();
+  const shouldReduceMotion = resolveReducedMotion(useReducedMotion());
 
   const hasValidStreakValue =
     !trainingStreak.isUnavailable && Number.isFinite(trainingStreak.currentStreak);
@@ -286,9 +286,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
         {unfinishedSession && (
           <motion.div
             data-testid="unfinished-session-banner"
-            initial={{ opacity: 0, y: shouldReduceMotion ? 0 : -8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={shouldReduceMotion ? { duration: 0 } : undefined}
+            initial={shouldReduceMotion ? false : MOTION_CONFIG.viewEntrance.initial}
+            animate={MOTION_CONFIG.viewEntrance.animate}
+            transition={shouldReduceMotion ? { duration: 0 } : MOTION_CONFIG.viewEntrance.transition}
           >
             <Banner
               variant="warning"

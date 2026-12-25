@@ -15,7 +15,7 @@ import { ExerciseProgressionComparisonItem } from '../../utils/trainingIntellige
 import { convertWeightForDisplay, formatWeight, getWeightUnitLabel } from '../../utils/unitConversion';
 import { TimeRange } from '../../hooks/useAnalyticsData';
 import { haptics } from '../../utils/haptics';
-import { cn, computeSeriesSignature, prefersReducedMotion } from '../../lib/utils';
+import { cn, computeSeriesSignature, resolveReducedMotion } from '../../lib/utils';
 import {
   Section,
   EmptyState,
@@ -33,6 +33,7 @@ import {
   CHART_GRID_PROPS,
   CHART_AXIS_PROPS,
   CHART_TOOLTIP_CURSOR,
+  DURATION,
   SEMANTIC_PALETTE,
   CONTROL_HEIGHT
 } from '../ui';
@@ -41,7 +42,6 @@ const E1RM_CHART_MARGIN = { top: 12, right: 16, left: -4, bottom: 8 };
 const E1RM_Y_DOMAIN: [string, string] = ['dataMin - 5', 'dataMax + 5'];
 const E1RM_AREA_DOT = { fill: CHART_THEME.indigo, r: 4, stroke: CHART_THEME.background, strokeWidth: 2 };
 const E1RM_AREA_ACTIVE_DOT = { r: 6, fill: CHART_THEME.orange, stroke: CHART_THEME.text, strokeWidth: 2 };
-const CHART_ANIMATION_DURATION_MS = 360;
 
 export interface E1RMTrendPoint {
   date: string;
@@ -113,7 +113,7 @@ const E1RMAreaChart: React.FC<E1RMAreaChartProps> = React.memo(({
         <Area
           key={seriesKey}
           isAnimationActive={shouldReduceMotion ? false : 'auto'}
-          animationDuration={CHART_ANIMATION_DURATION_MS}
+          animationDuration={DURATION.chart}
           animationEasing="ease-out"
           type="monotone"
           dataKey="displayE1RM"
@@ -154,8 +154,7 @@ export const Estimated1RMProgressionSection: React.FC<Estimated1RMProgressionSec
 }) => {
   const [showPriorComparisons, setShowPriorComparisons] = useState<boolean>(false);
   const [showAllPriorComparisons, setShowAllPriorComparisons] = useState<boolean>(false);
-  const motionReduced = useReducedMotion();
-  const shouldReduceMotion = motionReduced ?? prefersReducedMotion();
+  const shouldReduceMotion = resolveReducedMotion(useReducedMotion());
   const unitLabel = getWeightUnitLabel(unitSystem);
 
   const chartTrend = useMemo(

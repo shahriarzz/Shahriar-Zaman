@@ -16,7 +16,7 @@ import { RoutineExercise } from '../types/fitness';
 import { HistoryNavigationTarget } from '../types/tabViewState';
 import { haptics } from '../utils/haptics';
 import { useCalendarGrid } from '../hooks/useCalendarGrid';
-import { cn } from '../lib/utils';
+import { cn, resolveReducedMotion } from '../lib/utils';
 import { CalendarDayDetailPanel } from './calendar/CalendarDayDetailPanel';
 import {
   SectionHeader,
@@ -56,7 +56,7 @@ export const Calendar: React.FC<CalendarProps> = ({ onNavigateToHistory, onStart
   const [currentMonth, setCurrentMonth] = useState<Date>(() => todayDate);
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
   const [selectedLogId, setSelectedLogId] = useState<string | null>(null);
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = resolveReducedMotion(useReducedMotion());
 
   // 1. Shared Calendar Grid hook for month dates and log mapping consuming canonical FitnessIndex
   const {

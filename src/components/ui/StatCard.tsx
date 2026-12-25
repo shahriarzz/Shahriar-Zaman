@@ -5,7 +5,7 @@ import { Card, CardProps } from './Card';
 import { Badge } from './Badge';
 import { Button } from './Button';
 import { Dialog, DialogHeader, DialogBody, DialogFooter } from './Dialog';
-import { cn, prefersReducedMotion } from '../../lib/utils';
+import { cn, resolveReducedMotion } from '../../lib/utils';
 import {
   SemanticColor,
   SEMANTIC_COLORS,
@@ -228,7 +228,7 @@ export const StatCard: React.FC<StatCardProps> = ({
 
   const motionConfig = useContext(MotionConfigContext);
   const motionReduced = useReducedMotion();
-  const shouldReduceMotion = motionConfig?.reducedMotion === 'always' || (motionReduced ?? prefersReducedMotion());
+  const shouldReduceMotion = motionConfig?.reducedMotion === 'always' || resolveReducedMotion(motionReduced);
   const shouldAnimate = Boolean(animateValue) && !disableAnimation && !shouldReduceMotion && !effectiveUnavailable;
   const isEligibleForCountUp = shouldAnimate && parsed.isNumeric && parsed.target !== 0;
 

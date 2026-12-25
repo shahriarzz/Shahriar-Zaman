@@ -12,6 +12,7 @@ import {
   Textarea,
   BORDER,
   CONTROL_HEIGHT,
+  MOTION_CONFIG,
   RADIUS,
   SURFACE,
   TYPOGRAPHY,
@@ -153,11 +154,11 @@ export const BackupImportDrawer: React.FC<BackupImportDrawerProps> = ({
       <AnimatePresence>
         {showPasteBox && (
           <motion.div
-            initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 10 }}
-            transition={shouldReduceMotion ? { duration: 0 } : undefined}
-            className={cn('p-4 border space-y-3', SURFACE.recessed, BORDER.standard, RADIUS.card)}
+            initial={shouldReduceMotion ? false : MOTION_CONFIG.collapse.initial}
+            animate={shouldReduceMotion ? { opacity: 1 } : MOTION_CONFIG.collapse.animate}
+            exit={shouldReduceMotion ? { opacity: 0 } : MOTION_CONFIG.collapse.exit}
+            transition={shouldReduceMotion ? { duration: 0 } : MOTION_CONFIG.collapse.transition}
+            className={cn('overflow-hidden p-4 border space-y-3', SURFACE.recessed, BORDER.standard, RADIUS.card)}
           >
             <Textarea
               label="Raw Backup JSON Structure"

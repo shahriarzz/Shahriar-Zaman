@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
-import { cn, prefersReducedMotion } from '../../lib/utils';
+import { cn, resolveReducedMotion } from '../../lib/utils';
 import { RADIUS, BORDER, SURFACE, SHADOW, SPACING, TYPOGRAPHY, MOTION_CONFIG, DURATION } from '../../styles/tokens';
 
 export interface DialogContextValue {
@@ -77,8 +77,7 @@ export const Dialog: React.FC<DialogProps> = ({
   isOpenRef.current = isOpen;
 
   const [isRendered, setIsRendered] = useState(isOpen);
-  const motionReduced = useReducedMotion();
-  const shouldReduceMotion = motionReduced ?? prefersReducedMotion();
+  const shouldReduceMotion = resolveReducedMotion(useReducedMotion());
   const isActive = isOpen || isRendered;
 
   const releaseLockAndRestoreFocus = useCallback(() => {

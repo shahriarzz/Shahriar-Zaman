@@ -17,8 +17,9 @@ import {
   SURFACE,
   RADIUS,
   CONTROL_HEIGHT,
+  MOTION_CONFIG,
 } from '../ui';
-import { cn } from '../../lib/utils';
+import { cn, resolveReducedMotion } from '../../lib/utils';
 import { BackupExportSection } from './BackupExportSection';
 import { BackupImportDrawer, BackupImportSection, PendingImportState } from './BackupImportSection';
 import { RestorePointsSection } from './RestorePointsSection';
@@ -53,7 +54,7 @@ export const DataMaintenanceSection: React.FC = () => {
     isBackupsLoading,
   } = useFitness();
   const { confirm } = useConfirm();
-  const shouldReduceMotion = Boolean(useReducedMotion());
+  const shouldReduceMotion = resolveReducedMotion(useReducedMotion());
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
@@ -475,10 +476,11 @@ export const DataMaintenanceSection: React.FC = () => {
         <AnimatePresence>
           {bannerMessage && (
             <motion.div
-              initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
-              animate={shouldReduceMotion ? { opacity: 1 } : { opacity: 1, height: 'auto' }}
-              exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
-              transition={shouldReduceMotion ? { duration: 0 } : undefined}
+              initial={shouldReduceMotion ? false : MOTION_CONFIG.collapse.initial}
+              animate={shouldReduceMotion ? { opacity: 1 } : MOTION_CONFIG.collapse.animate}
+              exit={shouldReduceMotion ? { opacity: 0 } : MOTION_CONFIG.collapse.exit}
+              transition={shouldReduceMotion ? { duration: 0 } : MOTION_CONFIG.collapse.transition}
+              className="overflow-hidden"
             >
               <Banner
                 variant={bannerMessage.type}

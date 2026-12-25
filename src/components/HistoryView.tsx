@@ -10,7 +10,7 @@ import {
   compileMonthlySummaries,
   partitionSessionPREvents,
 } from '../utils/historySelectors';
-import { cn } from '../lib/utils';
+import { cn, resolveReducedMotion } from '../lib/utils';
 import { haptics } from '../utils/haptics';
 import {
   SectionHeader,
@@ -138,7 +138,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     distanceUnit,
     onCloudSyncWarning: setCloudSyncNotice,
   });
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = resolveReducedMotion(useReducedMotion());
 
   const consumedInitialTargetRef = useRef<string | null>(null);
   const [consumedTargetSignature, setConsumedTargetSignature] = useState<string | null>(null);

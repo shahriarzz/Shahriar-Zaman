@@ -82,13 +82,17 @@ export const ICON_SIZE = {
  * - fast (120ms): Micro-interactions, button feedback, opacity reveals
  * - standard (160ms): Interactive hovers, dialog surfaces, accordion collapses, stat reveals
  * - slow (220ms): View entrances, smooth transforms, and progress-bar transitions
+ * - chart (360ms): Selective Recharts progression animations (Analytics e1RM Area, History Line)
  * - countUp (420ms): Selective numeric KPI count-up on Dashboard first appearance and Session Summary
+ * - completion (520ms): Synchronized Session finish ring and button pulse feedback
  */
 export const DURATION = {
   fast: 120,
   standard: 160,
   slow: 220,
+  chart: 360,
   countUp: 420,
+  completion: 520,
 } as const;
 
 // Reusable Tailwind CSS transition utility tokens.
@@ -110,9 +114,9 @@ export const TRANSITION = {
  * 1. Compositor-friendly entrances:
  *    - `viewEntrance`, `dialogSurface`, `calendarPanel`, `tabContent`, `toast`: operate strictly on GPU-accelerated
  *      properties (opacity, translateY, scale) with small displacements (<=6px) to prevent layout reflow.
- * 2. Layout-affecting accordion collapses:
- *    - `collapse`: animates `height: 0` to `height: 'auto'` with overflow clipping. Reserved exclusively
- *      for progressive drawer disclosure where content layout expansion is functionally required.
+ * 2. Layout-affecting collapses:
+ *    - `collapse`: animates `height: 0` to `height: 'auto'` with overflow clipping. Applies to
+ *      progressive drawer disclosures and in-flow content whose height needs to expand/collapse smoothly.
  */
 export const MOTION_CONFIG = {
   // View/modal drill-down entrance (e.g. Program Editor, Fullscreen views)

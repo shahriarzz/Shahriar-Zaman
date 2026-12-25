@@ -34,7 +34,7 @@ import {
   INTERACTIVE,
   TRANSITION,
 } from './ui';
-import { cn } from '../lib/utils';
+import { cn, resolveReducedMotion } from '../lib/utils';
 
 type ManageScreen = 'overview' | ProgramEditorArea | 'preferences_data';
 
@@ -57,7 +57,7 @@ export const ManageView: React.FC = () => {
   const [activeScreen, setActiveScreen] = useState<ManageScreen>('overview');
   const [showPrivacyPolicy, setShowPrivacyPolicy] = useState(false);
   const [isRetryingSync, setIsRetryingSync] = useState(false);
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = resolveReducedMotion(useReducedMotion());
 
   const activeRoutinesCount = useMemo(
     () => (routines || []).filter((r) => r.status !== 'archived').length,

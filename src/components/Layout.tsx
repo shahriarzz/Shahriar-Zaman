@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { LayoutDashboard, History, BarChart3, Settings, Dumbbell } from 'lucide-react';
 import { haptics } from '../utils/haptics';
-import { cn, prefersReducedMotion } from '../lib/utils';
+import { cn, resolveReducedMotion } from '../lib/utils';
 import { useFitness } from '../context/FitnessContext';
 import { useActiveSessionMeta } from '../context/ActiveSessionContext';
 import { TYPOGRAPHY, BORDER, INTERACTIVE, SURFACE, RADIUS, NAV, GAP, SHADOW, TRANSITION, FOCUS, DURATION, CONTROL_HEIGHT, MOTION_CONFIG } from '../styles/tokens';
@@ -136,8 +136,7 @@ export const Layout: React.FC<LayoutProps> = ({ activeTab, onTabChange, onPrewar
   } = useActiveSessionMeta();
   const [showTooltip, setShowTooltip] = useState(false);
   const syncTriggerRef = React.useRef<HTMLButtonElement | null>(null);
-  const motionReduced = useReducedMotion();
-  const shouldReduceMotion = motionReduced ?? prefersReducedMotion();
+  const shouldReduceMotion = resolveReducedMotion(useReducedMotion());
 
   React.useEffect(() => {
     if (!showTooltip) return;

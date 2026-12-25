@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
-import { cn, prefersReducedMotion } from '../../lib/utils';
+import { cn, resolveReducedMotion } from '../../lib/utils';
 import { SURFACE, BORDER, RADIUS, SHADOW, TYPOGRAPHY, MOTION_CONFIG } from '../../styles/tokens';
 import { ToastTone, ToastItem, showToast, subscribeToasts } from '../../lib/toastBus';
 import { Button } from './Button';
@@ -50,8 +50,7 @@ const isPersistentToast = (item: ToastItem): boolean => {
 
 export const ToastContainer: React.FC = () => {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const motionReduced = useReducedMotion();
-  const shouldReduceMotion = motionReduced ?? prefersReducedMotion();
+  const shouldReduceMotion = resolveReducedMotion(useReducedMotion());
   const timersRef = React.useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const visibleRef = React.useRef<ToastItem[]>([]);
   const pendingQueueRef = React.useRef<ToastItem[]>([]);

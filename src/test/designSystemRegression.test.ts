@@ -315,12 +315,116 @@ describe('Design System Consolidation & Token Contracts', () => {
   });
 
   describe('6. Motion Tokens & DESIGN_SYSTEM.md Integration Invariants', () => {
-    it('exports canonical DURATION scale (fast, standard, slow, countUp) without relaxed alias', () => {
+    it('exports canonical DURATION scale (fast, standard, slow, chart, countUp, completion) without relaxed alias', () => {
       expect(DURATION.fast).toBe(120);
       expect(DURATION.standard).toBe(160);
       expect(DURATION.slow).toBe(220);
+      expect(DURATION.chart).toBe(360);
       expect(DURATION.countUp).toBe(420);
+      expect(DURATION.completion).toBe(520);
       expect((DURATION as Record<string, unknown>).relaxed).toBeUndefined();
+    });
+
+    it('resolves reduced-motion preference deterministically without unnecessary matchMedia calls', async () => {
+      const { resolveReducedMotion } = await import('../lib/utils');
+      const originalMatchMedia = window.matchMedia;
+      const matchMediaSpy = vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('prefers-reduced-motion: reduce'),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+      window.matchMedia = matchMediaSpy;
+
+      try {
+        // Explicit booleans bypass matchMedia completely
+        expect(resolveReducedMotion(true)).toBe(true);
+        expect(resolveReducedMotion(false)).toBe(false);
+        expect(matchMediaSpy).not.toHaveBeenCalled();
+
+        // null / undefined fall back to matchMedia
+        expect(resolveReducedMotion(null)).toBe(true);
+        expect(resolveReducedMotion(undefined)).toBe(true);
+        expect(matchMediaSpy).toHaveBeenCalledTimes(2);
+
+        // Missing matchMedia is safe and defaults to false
+        (window as unknown as { matchMedia?: typeof window.matchMedia }).matchMedia = undefined;
+        expect(resolveReducedMotion(null)).toBe(false);
+        expect(resolveReducedMotion(undefined)).toBe(false);
+      } finally {
+        window.matchMedia = originalMatchMedia;
+      }
+    });
+
+    it('centralizes chart/completion durations, replaces implicit banner/drawer transitions, and standardizes resolveReducedMotion usage', () => {
+      const readSrc = (rel: string) => fs.readFileSync(path.join(rootDir, rel), 'utf8');
+
+      // 1. Both selective charts use DURATION.chart without local duration constants
+      const historyChartSrc = readSrc('src/components/HistoryProgressionChart.tsx');
+      const e1rmChartSrc = readSrc('src/components/analytics/Estimated1RMProgressionSection.tsx');
+      expect(historyChartSrc).toContain('animationDuration={DURATION.chart}');
+      expect(historyChartSrc).not.toContain('CHART_ANIMATION_DURATION_MS');
+      expect(e1rmChartSrc).toContain('animationDuration={DURATION.chart}');
+      expect(e1rmChartSrc).not.toContain('CHART_ANIMATION_DURATION_MS');
+
+      // 2. Session finish ring and button pulse synchronize on DURATION.completion
+      const headerSrc = readSrc('src/components/session/SessionHeaderBar.tsx');
+      expect(headerSrc.match(/DURATION\.completion \/ 1000/g)).toHaveLength(2);
+      expect(headerSrc).not.toContain('duration: 0.52');
+      expect(headerSrc).not.toContain('duration: 0.5,');
+
+      // 3. Dashboard warning banner uses MOTION_CONFIG.viewEntrance (no -8px / undefined transition)
+      const dashboardSrc = readSrc('src/components/Dashboard.tsx');
+      expect(dashboardSrc).toContain('MOTION_CONFIG.viewEntrance.initial');
+      expect(dashboardSrc).toContain('MOTION_CONFIG.viewEntrance.animate');
+      expect(dashboardSrc).toContain('MOTION_CONFIG.viewEntrance.transition');
+      expect(dashboardSrc).not.toContain('shouldReduceMotion ? 0 : -8');
+      expect(dashboardSrc).not.toContain('shouldReduceMotion ? { duration: 0 } : undefined');
+
+      // 4. Backup Import drawer and Data Maintenance feedback banner use MOTION_CONFIG.collapse + overflow-hidden
+      const backupDrawerSrc = readSrc('src/components/manage/BackupImportSection.tsx');
+      const dataMaintSrc = readSrc('src/components/manage/DataMaintenanceSection.tsx');
+      for (const src of [backupDrawerSrc, dataMaintSrc]) {
+        expect(src).toContain('MOTION_CONFIG.collapse.initial');
+        expect(src).toContain('MOTION_CONFIG.collapse.animate');
+        expect(src).toContain('MOTION_CONFIG.collapse.exit');
+        expect(src).toContain('MOTION_CONFIG.collapse.transition');
+        expect(src).toContain('overflow-hidden');
+        expect(src).not.toContain('shouldReduceMotion ? { duration: 0 } : undefined');
+      }
+      expect(backupDrawerSrc).not.toContain('y: 10');
+
+      // 5. Audited components use resolveReducedMotion(useReducedMotion()) rather than direct hook checks
+      const standardizedFiles = [
+        'src/components/DeferredViewSection.tsx',
+        'src/components/ManageView.tsx',
+        'src/components/Calendar.tsx',
+        'src/components/AnalyticsView.tsx',
+        'src/components/SessionView.tsx',
+        'src/components/HistoryView.tsx',
+        'src/components/session/SessionHeaderBar.tsx',
+        'src/components/session/SessionExerciseCard.tsx',
+        'src/components/manage/WorkoutEditor.tsx',
+        'src/components/manage/DataMaintenanceSection.tsx',
+        'src/components/Dashboard.tsx',
+        'src/components/Layout.tsx',
+        'src/components/HistoryProgressionChart.tsx',
+        'src/components/analytics/Estimated1RMProgressionSection.tsx',
+        'src/components/ui/Dialog.tsx',
+        'src/components/ui/Toast.tsx',
+      ];
+      for (const rel of standardizedFiles) {
+        const src = readSrc(rel);
+        expect(src, rel).toContain('resolveReducedMotion(useReducedMotion())');
+      }
+
+      // StatCard preserves MotionConfigContext override while using resolveReducedMotion fallback
+      const statCardSrc = readSrc('src/components/ui/StatCard.tsx');
+      expect(statCardSrc).toContain("motionConfig?.reducedMotion === 'always' || resolveReducedMotion(motionReduced)");
     });
 
     it('exports MOTION_CONFIG as the canonical preset object without unused entrance or stagger helpers', () => {

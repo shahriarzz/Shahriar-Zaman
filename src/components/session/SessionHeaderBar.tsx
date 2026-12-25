@@ -3,11 +3,12 @@ import { motion, useReducedMotion } from 'motion/react';
 import { Check, ChevronLeft, Clock } from 'lucide-react';
 import { Routine } from '../../types/fitness';
 import { WORKOUT_COLORS } from '../../utils/fitnessHelpers';
-import { cn } from '../../lib/utils';
+import { cn, resolveReducedMotion } from '../../lib/utils';
 import { Badge, Button, ProgressBar } from '../ui';
 import {
   BORDER,
   CONTROL_HEIGHT,
+  DURATION,
   RADIUS,
   SURFACE,
   TRANSITION,
@@ -64,7 +65,7 @@ export const SessionHeaderBar: React.FC<SessionHeaderBarProps> = ({
   onExitAttempt,
   onFinishClick,
 }) => {
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = resolveReducedMotion(useReducedMotion());
 
   return (
     <div
@@ -127,7 +128,7 @@ export const SessionHeaderBar: React.FC<SessionHeaderBarProps> = ({
                 aria-hidden="true"
                 initial={{ opacity: 0.75, scale: 0.98 }}
                 animate={{ opacity: 0, scale: 1.08 }}
-                transition={{ duration: 0.52, ease: 'easeOut' }}
+                transition={{ duration: DURATION.completion / 1000, ease: 'easeOut' }}
                 className={cn(
                   "pointer-events-none absolute inset-0 border border-orange-400/50",
                   RADIUS.button
@@ -145,7 +146,7 @@ export const SessionHeaderBar: React.FC<SessionHeaderBarProps> = ({
               transition={
                 shouldReduceMotion
                   ? { duration: 0 }
-                  : { duration: 0.5, ease: 'easeOut' }
+                  : { duration: DURATION.completion / 1000, ease: 'easeOut' }
               }
             >
               <Button

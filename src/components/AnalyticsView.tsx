@@ -21,6 +21,7 @@ import {
 import { useAnalyticsData, TimeRange, MuscleMetric } from '../hooks/useAnalyticsData';
 import { useFitnessDerivedData } from '../hooks/useFitnessDerivedData';
 import { haptics } from '../utils/haptics';
+import { resolveReducedMotion } from '../lib/utils';
 import {
   Section,
   SectionHeader,
@@ -46,7 +47,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   const [selected1RMExerciseId, setSelected1RMExerciseId] = useState<string | null>(savedState?.selected1RMExerciseId ?? null);
   const [currentHeatmapMonth, setCurrentHeatmapMonth] = useState<Date>(savedState?.currentHeatmapMonth ?? new Date());
   const [weeklyTrendMetric, setWeeklyTrendMetric] = useState<WeeklyTrendMetric>(savedState?.weeklyTrendMetric ?? 'volume');
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = resolveReducedMotion(useReducedMotion());
 
   useEffect(() => {
     onSaveState?.({

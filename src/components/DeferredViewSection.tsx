@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useReducedMotion } from 'motion/react';
-import { cn } from '../lib/utils';
+import { cn, resolveReducedMotion } from '../lib/utils';
 import { BORDER, RADIUS, SURFACE } from '../styles/tokens';
 
 interface DeferredViewSectionProps {
@@ -25,7 +25,7 @@ export const DeferredViewSection: React.FC<DeferredViewSectionProps> = ({
   placeholder
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = resolveReducedMotion(useReducedMotion());
   const [isRendered, setIsRendered] = useState(() => {
     // If IntersectionObserver is not supported (e.g. older browser or JSDOM), render immediately
     return typeof IntersectionObserver === 'undefined';

@@ -15,6 +15,14 @@ export function prefersReducedMotion(): boolean {
   );
 }
 
+/** Resolves reduced-motion preference, returning an explicit boolean immediately and falling back to prefersReducedMotion() only when null or undefined. */
+export function resolveReducedMotion(motionPreference: boolean | null | undefined): boolean {
+  if (typeof motionPreference === 'boolean') {
+    return motionPreference;
+  }
+  return prefersReducedMotion();
+}
+
 /** Compact deterministic FNV-1a signature over all rendered chart point identities and values. */
 export function computeSeriesSignature(
   prefix: string,

@@ -26,7 +26,7 @@ import {
   WeightPRRecord,
 } from '../../utils/fitnessDerivedSelectors';
 import { haptics } from '../../utils/haptics';
-import { cn, prefersReducedMotion } from '../../lib/utils';
+import { cn, resolveReducedMotion } from '../../lib/utils';
 import { Badge, Banner, Button } from '../ui';
 import {
   BORDER,
@@ -311,8 +311,7 @@ export const ExerciseCard: React.FC<ExerciseCardProps> = React.memo(({
     focusedFieldRef.current = fieldId;
   }, []);
 
-  const motionReduced = useReducedMotion();
-  const shouldReduceMotion = motionReduced ?? prefersReducedMotion();
+  const shouldReduceMotion = resolveReducedMotion(useReducedMotion());
 
   const bestPreviousSet = useMemo(
     () => (isExpanded ? selectBestPreviousSet(lastSession) : null),

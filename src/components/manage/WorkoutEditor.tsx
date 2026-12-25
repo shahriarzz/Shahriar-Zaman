@@ -47,7 +47,7 @@ import {
   EDITOR_HEADER,
   CONTROL_HEIGHT,
 } from '../ui';
-import { cn } from '../../lib/utils';
+import { cn, resolveReducedMotion } from '../../lib/utils';
 import { RoutineMetaCard } from './RoutineMetaCard';
 import { RestDayProtocolCard } from './RestDayProtocolCard';
 import { RoutineAssignmentCard } from './RoutineAssignmentCard';
@@ -81,7 +81,7 @@ export const WorkoutEditor: React.FC<WorkoutEditorProps> = ({
 }) => {
   const { confirm } = useConfirm();
   const { exerciseDefinitions, addExerciseDefinition, appState } = useFitness();
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = resolveReducedMotion(useReducedMotion());
 
   const unitSystem = appState?.preferences?.unitSystem ?? DEFAULT_USER_PREFERENCES.unitSystem;
   const distanceUnit = appState?.preferences?.distanceUnit ?? (unitSystem === 'imperial' ? 'mi' : 'km');

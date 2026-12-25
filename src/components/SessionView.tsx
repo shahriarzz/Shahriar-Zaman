@@ -20,7 +20,7 @@ import {
 } from '../utils/sessionSelectors';
 import { getWeightUnitLabel } from '../utils/unitConversion';
 import { useFitnessDerivedData } from '../hooks/useFitnessDerivedData';
-import { cn } from '../lib/utils';
+import { cn, resolveReducedMotion } from '../lib/utils';
 import { haptics } from '../utils/haptics';
 import {
   initialSessionLifecycleState,
@@ -133,7 +133,7 @@ export const SessionView: React.FC<SessionViewProps> = ({ onExit, routineId, wor
   const isSubmitting = sessionLifecycle.phase === 'validating' || sessionLifecycle.phase === 'committing';
   const isFinishing = sessionLifecycle.phase === 'completed';
   const [expandedExId, setExpandedExId] = useState<string | null>(null);
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = resolveReducedMotion(useReducedMotion());
 
   const defsMap = useMemo(() => createExerciseDefinitionMap(exerciseDefinitions), [exerciseDefinitions]);
 

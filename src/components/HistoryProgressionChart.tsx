@@ -1,14 +1,13 @@
 import React, { useMemo } from 'react';
 import { useReducedMotion } from 'motion/react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import { ChartTooltip, CHART_THEME, CHART_GRID_PROPS, CHART_AXIS_PROPS, CHART_TOOLTIP_CURSOR, TYPOGRAPHY } from './ui';
+import { ChartTooltip, CHART_THEME, CHART_GRID_PROPS, CHART_AXIS_PROPS, CHART_TOOLTIP_CURSOR, DURATION, TYPOGRAPHY } from './ui';
 import { ExerciseChartPoint, HistoryMetricConfig } from '../utils/historySelectors';
-import { cn, computeSeriesSignature, prefersReducedMotion } from '../lib/utils';
+import { cn, computeSeriesSignature, resolveReducedMotion } from '../lib/utils';
 
 const HISTORY_CHART_MARGIN = { top: 8, right: 12, left: -4, bottom: 4 };
 const HISTORY_LINE_DOT = { r: 3, fill: CHART_THEME.indigo, strokeWidth: 0 };
 const HISTORY_LINE_ACTIVE_DOT = { r: 5, fill: CHART_THEME.orange, stroke: CHART_THEME.text, strokeWidth: 1.5 };
-const CHART_ANIMATION_DURATION_MS = 360;
 
 export interface HistoryProgressionChartProps {
   exerciseName: string;
@@ -26,8 +25,7 @@ export const HistoryProgressionChart = React.memo(({
   points,
   metricConfig,
 }: HistoryProgressionChartProps) => {
-  const motionReduced = useReducedMotion();
-  const shouldReduceMotion = motionReduced ?? prefersReducedMotion();
+  const shouldReduceMotion = resolveReducedMotion(useReducedMotion());
 
   const displayDateByKey = useMemo(() => {
     const map = new Map<string, string>();
@@ -103,7 +101,7 @@ export const HistoryProgressionChart = React.memo(({
           <Line
             key={seriesKey}
             isAnimationActive={shouldReduceMotion ? false : 'auto'}
-            animationDuration={CHART_ANIMATION_DURATION_MS}
+            animationDuration={DURATION.chart}
             animationEasing="ease-out"
             type="monotone"
             dataKey="value"
