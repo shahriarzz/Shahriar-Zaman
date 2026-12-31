@@ -77,7 +77,7 @@ interface CalendarDayDetailPanelProps {
   unitSystem: UnitSystem;
   unitLabel: string;
   distanceUnit: DistanceUnit;
-  shouldReduceMotion: boolean | null;
+  shouldReduceMotion: boolean;
   onClose: () => void;
   onSelectLogId: (logId: string) => void;
   onNavigateToHistory?: (target?: string | HistoryNavigationTarget) => void;

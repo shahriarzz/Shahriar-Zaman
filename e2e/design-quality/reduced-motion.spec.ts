@@ -364,4 +364,391 @@ test.describe('@design-quality Reduced Motion & Motion Transitions', () => {
     const activeChartAnims = await chartImg.evaluate((el) => el.getAnimations({ subtree: true }).length);
     expect(activeChartAnims).toBe(0);
   });
+
+  test('verifies Dashboard unfinished-session warning banner uses viewEntrance normally and is immediate under reduced motion', async ({
+    page,
+  }) => {
+    await seedDeterministicTrainingHistory(page);
+
+    // Create a persisted unfinished session draft in localStorage so Dashboard mounts the warning banner
+    await page.getByRole('button', { name: 'Start Session' }).click();
+    await expect(page.getByTestId('session-finish-button')).toBeVisible();
+
+    const installBannerObserver = async () => {
+      await page.evaluate(() => {
+        const samples: Array<{ opacity: string; transform: string; animCount: number; ts: number }> = [];
+        const record = (el: HTMLElement) => {
+          const s = window.getComputedStyle(el);
+          samples.push({
+            opacity: s.opacity,
+            transform: s.transform,
+            animCount: el.getAnimations({ subtree: false }).length,
+            ts: performance.now(),
+          });
+        };
+        const observer = new MutationObserver(() => {
+          const banner = document.querySelector('[data-testid="unfinished-session-banner"]') as HTMLElement | null;
+          if (!banner) return;
+          record(banner);
+          const tick = (remaining: number) => {
+            if (!banner.isConnected || remaining <= 0) return;
+            record(banner);
+            requestAnimationFrame(() => tick(remaining - 1));
+          };
+          requestAnimationFrame(() => tick(8));
+          observer.disconnect();
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        (window as unknown as { __bannerMotionSamples?: typeof samples }).__bannerMotionSamples = samples;
+      });
+    };
+
+    // Normal motion: initial load stays static under Layout's AnimatePresence initial={false};
+    // navigating to History and back to Dashboard mounts the banner with MOTION_CONFIG.viewEntrance.
+    await page.reload();
+    const banner = page.getByTestId('unfinished-session-banner');
+    await expect(banner).toBeVisible();
+    await clickPrimaryTab(page, 'history');
+    await expect(page.locator('[data-testid="tab-content-transition"]')).toHaveAttribute('data-tab', 'history');
+    await installBannerObserver();
+    await clickPrimaryTab(page, 'dashboard');
+    await expect(banner).toBeVisible();
+    await waitForAnimationsToSettle(page);
+
+    const normalSamples = await page.evaluate(
+      () =>
+        (window as unknown as {
+          __bannerMotionSamples?: Array<{ opacity: string; transform: string; animCount: number; ts: number }>;
+        }).__bannerMotionSamples ?? []
+    );
+    expect(normalSamples.length).toBeGreaterThan(0);
+    const sawViewEntrance = normalSamples.some(
+      (sample) =>
+        Number(sample.opacity) < 1 || sample.transform !== 'none' || sample.animCount > 0
+    );
+    expect(sawViewEntrance, `Expected viewEntrance samples, got ${JSON.stringify(normalSamples)}`).toBe(true);
+
+    const normalSettled = await banner.evaluate((el) => {
+      const s = window.getComputedStyle(el);
+      return { opacity: s.opacity, transform: s.transform };
+    });
+    expect(normalSettled.opacity).toBe('1');
+    expect(normalSettled.transform).toBe('none');
+
+    // Reduced motion: immediate opacity:1, transform:none, zero animations across tab return
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.reload();
+    await expect(banner).toBeVisible();
+    await clickPrimaryTab(page, 'history');
+    await expect(page.locator('[data-testid="tab-content-transition"]')).toHaveAttribute('data-tab', 'history');
+    await installBannerObserver();
+    await clickPrimaryTab(page, 'dashboard');
+    await expect(banner).toBeVisible();
+
+    const reducedSamples = await page.evaluate(
+      () =>
+        (window as unknown as {
+          __bannerMotionSamples?: Array<{ opacity: string; transform: string; animCount: number; ts: number }>;
+        }).__bannerMotionSamples ?? []
+    );
+    expect(reducedSamples.length).toBeGreaterThan(0);
+    for (const sample of reducedSamples) {
+      expect(Number(sample.opacity)).toBe(1);
+      expect(sample.transform).toBe('none');
+      expect(sample.animCount).toBe(0);
+    }
+  });
+
+  test('verifies Backup Import Paste JSON drawer and Data Maintenance feedback banner respect reduced motion and preserve collapse/content behavior', async ({
+    page,
+  }) => {
+    const startHeightWatcher = async (selector: string) => {
+      await page.evaluate((sel) => {
+        const state = {
+          heights: [] as number[],
+          inlineHeights: [] as string[],
+          animCount: 0,
+          firstAt: 0,
+          lastHeightChangeAt: 0,
+          active: true,
+        };
+        const record = (el: HTMLElement) => {
+          const h = Math.round(el.getBoundingClientRect().height * 10) / 10;
+          const prev = state.heights[state.heights.length - 1];
+          if (prev === undefined || prev !== h) {
+            state.heights.push(h);
+            state.lastHeightChangeAt = performance.now();
+          }
+          const inlineH = el.style.height;
+          if (inlineH && !state.inlineHeights.includes(inlineH)) {
+            state.inlineHeights.push(inlineH);
+          }
+          const anims = el.getAnimations({ subtree: false }).length;
+          if (anims > state.animCount) state.animCount = anims;
+        };
+        const poll = () => {
+          if (!state.active) return;
+          const el = document.querySelector(sel) as HTMLElement | null;
+          if (el) {
+            if (!state.firstAt) state.firstAt = performance.now();
+            record(el);
+          }
+          requestAnimationFrame(poll);
+        };
+        state.firstAt = 0;
+        requestAnimationFrame(poll);
+        (window as unknown as { __heightWatch?: typeof state }).__heightWatch = state;
+      }, selector);
+    };
+
+    const stopHeightWatcher = async () =>
+      page.evaluate(() => {
+        const state = (window as unknown as {
+          __heightWatch?: {
+            heights: number[];
+            inlineHeights: string[];
+            animCount: number;
+            firstAt: number;
+            lastHeightChangeAt: number;
+            active: boolean;
+          };
+        }).__heightWatch;
+        if (!state) return null;
+        state.active = false;
+        return {
+          heights: state.heights,
+          inlineHeights: state.inlineHeights,
+          animCount: state.animCount,
+          elapsedMs: state.firstAt ? state.lastHeightChangeAt - state.firstAt : 0,
+        };
+      });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await seedDeterministicTrainingHistory(page);
+
+    // 1. Normal mode: Backup Import Paste JSON drawer animates height over ~160ms and preserves content
+    await clickPrimaryTab(page, 'manage');
+    await page.getByTestId('manage-area-preferences_data').click();
+    const pasteBtn = page.getByRole('button', { name: 'Paste JSON' });
+    await pasteBtn.scrollIntoViewIfNeeded();
+
+    const drawerSelector = 'div.overflow-hidden:has(textarea)';
+    await startHeightWatcher(drawerSelector);
+    await pasteBtn.click();
+    const textarea = page.getByLabel('Raw Backup JSON Structure');
+    await expect(textarea).toBeVisible();
+    await waitForAnimationsToSettle(page);
+    const normalDrawerOpen = await stopHeightWatcher();
+    expect(normalDrawerOpen).not.toBeNull();
+    const sawDrawerCollapseOpen =
+      normalDrawerOpen!.heights.length > 1 || normalDrawerOpen!.inlineHeights.length > 0;
+    expect(
+      sawDrawerCollapseOpen,
+      `Expected Backup Import drawer height animation in normal mode, got ${JSON.stringify(normalDrawerOpen)}`
+    ).toBe(true);
+
+    // Fill malformed JSON, verify usable input & trigger Data Maintenance feedback banner
+    const malformedPayload = '{invalid backup json';
+    await textarea.fill(malformedPayload);
+    await expect(textarea).toHaveValue(malformedPayload);
+
+    const bannerWrapperSelector = 'div.overflow-hidden:has(button[aria-label="Dismiss"])';
+    await startHeightWatcher(bannerWrapperSelector);
+    await page.getByRole('button', { name: 'Preview Import' }).click();
+    const dismissBtn = page.getByRole('button', { name: 'Dismiss' }).first();
+    await expect(dismissBtn).toBeVisible();
+    await waitForAnimationsToSettle(page);
+    const normalBannerOpen = await stopHeightWatcher();
+    expect(normalBannerOpen).not.toBeNull();
+    expect(
+      normalBannerOpen!.heights.length > 1 || normalBannerOpen!.inlineHeights.length > 0,
+      `Expected Data Maintenance feedback banner collapse in normal mode, got ${JSON.stringify(normalBannerOpen)}`
+    ).toBe(true);
+
+    // Dismiss feedback banner and close drawer in normal mode (textarea content preserved until cleared)
+    await startHeightWatcher(bannerWrapperSelector);
+    await dismissBtn.click();
+    await expect(dismissBtn).toBeHidden();
+    const normalBannerClose = await stopHeightWatcher();
+    expect(normalBannerClose).not.toBeNull();
+    expect(normalBannerClose!.heights.length > 1 || normalBannerClose!.inlineHeights.length > 0).toBe(true);
+
+    await startHeightWatcher(drawerSelector);
+    await page.getByRole('button', { name: 'Close' }).click();
+    await expect(textarea).toBeHidden();
+    const normalDrawerClose = await stopHeightWatcher();
+    expect(normalDrawerClose).not.toBeNull();
+    expect(normalDrawerClose!.heights.length > 1 || normalDrawerClose!.inlineHeights.length > 0).toBe(true);
+
+    // Reopen and confirm content was not lost
+    await page.getByRole('button', { name: 'Paste JSON' }).click();
+    await expect(textarea).toHaveValue(malformedPayload);
+
+    // 2. Reduced motion: open/close drawer & feedback banner have ZERO height animation
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.reload();
+    await clickPrimaryTab(page, 'manage');
+    await page.getByTestId('manage-area-preferences_data').click();
+    await page.getByRole('button', { name: 'Paste JSON' }).scrollIntoViewIfNeeded();
+
+    await startHeightWatcher(drawerSelector);
+    await page.getByRole('button', { name: 'Paste JSON' }).click();
+    await expect(textarea).toBeVisible();
+    const reducedDrawerOpen = await stopHeightWatcher();
+    expect(reducedDrawerOpen).not.toBeNull();
+    expect(reducedDrawerOpen!.inlineHeights).toEqual([]);
+    expect(reducedDrawerOpen!.heights.length).toBeLessThanOrEqual(1);
+    expect(reducedDrawerOpen!.animCount).toBe(0);
+
+    await textarea.fill(malformedPayload);
+    await expect(textarea).toHaveValue(malformedPayload);
+
+    await startHeightWatcher(bannerWrapperSelector);
+    await page.getByRole('button', { name: 'Preview Import' }).click();
+    await expect(dismissBtn).toBeVisible();
+    const reducedBannerOpen = await stopHeightWatcher();
+    expect(reducedBannerOpen).not.toBeNull();
+    expect(reducedBannerOpen!.inlineHeights).toEqual([]);
+    expect(reducedBannerOpen!.heights.length).toBeLessThanOrEqual(1);
+    expect(reducedBannerOpen!.animCount).toBe(0);
+
+    await startHeightWatcher(bannerWrapperSelector);
+    await dismissBtn.click();
+    await expect(dismissBtn).toBeHidden();
+    const reducedBannerClose = await stopHeightWatcher();
+    expect(reducedBannerClose).not.toBeNull();
+    expect(reducedBannerClose!.inlineHeights).toEqual([]);
+    expect(reducedBannerClose!.animCount).toBe(0);
+
+    await startHeightWatcher(drawerSelector);
+    await page.getByRole('button', { name: 'Close' }).click();
+    await expect(textarea).toBeHidden();
+    const reducedDrawerClose = await stopHeightWatcher();
+    expect(reducedDrawerClose).not.toBeNull();
+    expect(reducedDrawerClose!.inlineHeights).toEqual([]);
+    expect(reducedDrawerClose!.animCount).toBe(0);
+
+    await page.getByRole('button', { name: 'Paste JSON' }).click();
+    await expect(textarea).toHaveValue(malformedPayload);
+  });
+
+  test('verifies Session exercise accordion has zero height animation and immediate removal under reduced motion while preserving normal transitions, inputs, and focus', async ({
+    page,
+  }) => {
+    const startPanelWatch = async (panelSelector: string) => {
+      await page.evaluate((sel) => {
+        const state = {
+          heights: [] as number[],
+          inlineHeights: [] as string[],
+          animCount: 0,
+          active: true,
+        };
+        const poll = () => {
+          if (!state.active) return;
+          const el = document.querySelector(sel) as HTMLElement | null;
+          if (el) {
+            const h = Math.round(el.getBoundingClientRect().height * 10) / 10;
+            const prev = state.heights[state.heights.length - 1];
+            if (prev === undefined || prev !== h) state.heights.push(h);
+            if (el.style.height && el.style.height !== 'auto' && !state.inlineHeights.includes(el.style.height)) {
+              state.inlineHeights.push(el.style.height);
+            }
+            const anims = el.getAnimations({ subtree: false }).length;
+            if (anims > state.animCount) state.animCount = anims;
+          }
+          requestAnimationFrame(poll);
+        };
+        requestAnimationFrame(poll);
+        (window as unknown as { __panelWatch?: typeof state }).__panelWatch = state;
+      }, panelSelector);
+    };
+
+    const stopPanelWatch = async () =>
+      page.evaluate(() => {
+        const state = (window as unknown as {
+          __panelWatch?: { heights: number[]; inlineHeights: string[]; animCount: number; active: boolean };
+        }).__panelWatch;
+        if (!state) return null;
+        state.active = false;
+        return { heights: state.heights, inlineHeights: state.inlineHeights, animCount: state.animCount };
+      });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await seedDeterministicTrainingHistory(page);
+    await page.getByRole('button', { name: 'Start Session' }).click();
+
+    const firstToggle = page.locator('button[aria-expanded][aria-controls^="exercise-panel-"]').first();
+    await expect(firstToggle).toHaveAttribute('aria-expanded', 'true');
+    const panelId = await firstToggle.getAttribute('aria-controls');
+    const panelSelector = `#${panelId}`;
+
+    // Verify normal mode CSS keyboard-occlusion exception on mobile nav (0.2s)
+    const firstWeight = page.getByLabel('Set 1 weight').first();
+    await firstWeight.fill('87.5');
+    const normalNavTransition = await page.evaluate(() => {
+      const nav = document.querySelector('.session-active nav');
+      return nav ? window.getComputedStyle(nav).transitionDuration : '';
+    });
+    expect(normalNavTransition).toContain('0.2s');
+
+    // Normal mode close & open animates height smoothly
+    await startPanelWatch(panelSelector);
+    await firstToggle.click();
+    await expect(page.locator(panelSelector)).toBeHidden();
+    const normalClose = await stopPanelWatch();
+    expect(normalClose).not.toBeNull();
+    expect(normalClose!.heights.length > 1 || normalClose!.inlineHeights.length > 0).toBe(true);
+    await expect(firstToggle).toBeFocused();
+
+    await startPanelWatch(panelSelector);
+    await firstToggle.click();
+    await expect(page.locator(panelSelector)).toBeVisible();
+    await waitForAnimationsToSettle(page);
+    const normalOpen = await stopPanelWatch();
+    expect(normalOpen).not.toBeNull();
+    expect(normalOpen!.heights.length > 1 || normalOpen!.inlineHeights.length > 0).toBe(true);
+    await expect(firstWeight).toHaveValue('87.5');
+
+    // Reduced motion: reload so motion/react useReducedMotion() mounts with reduce preference
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.reload();
+    await expect(page.getByTestId('unfinished-session-banner')).toBeVisible();
+    await page.getByRole('button', { name: 'Resume Session' }).click();
+    await expect(firstToggle).toHaveAttribute('aria-expanded', 'true');
+    const rmPanelId = await firstToggle.getAttribute('aria-controls');
+    const rmPanelSelector = `#${rmPanelId}`;
+    const rmFirstWeight = page.getByLabel('Set 1 weight').first();
+    await rmFirstWeight.fill('87.5');
+    await rmFirstWeight.focus();
+
+    const reducedNavTransition = await page.evaluate(() => {
+      const nav = document.querySelector('.session-active nav');
+      return nav ? window.getComputedStyle(nav).transitionDuration : '';
+    });
+    expect(reducedNavTransition === '0s' || reducedNavTransition === '').toBe(true);
+
+    await startPanelWatch(rmPanelSelector);
+    await firstToggle.click();
+    // Immediate removal check via synchronous DOM check after ARIA toggle
+    const reducedCloseCheck = await page.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      return { exists: Boolean(el), activeTag: document.activeElement?.tagName };
+    }, rmPanelSelector);
+    const reducedClose = await stopPanelWatch();
+    expect(reducedCloseCheck.exists).toBe(false);
+    expect(reducedClose).not.toBeNull();
+    expect(reducedClose!.inlineHeights).toEqual([]);
+    expect(reducedClose!.animCount).toBe(0);
+    await expect(firstToggle).toBeFocused();
+
+    await startPanelWatch(rmPanelSelector);
+    await firstToggle.click();
+    await expect(page.locator(rmPanelSelector)).toBeVisible();
+    const reducedOpen = await stopPanelWatch();
+    expect(reducedOpen).not.toBeNull();
+    expect(reducedOpen!.inlineHeights).toEqual([]);
+    expect(reducedOpen!.heights.length).toBeLessThanOrEqual(1);
+    expect(reducedOpen!.animCount).toBe(0);
+    await expect(rmFirstWeight).toHaveValue('87.5');
+  });
 });

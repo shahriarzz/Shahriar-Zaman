@@ -37,6 +37,38 @@ function firebaseConfigFallbackPlugin(): Plugin {
   };
 }
 
+const BASE_ALLOWED_HOSTS = ['localhost', '127.0.0.1'] as const;
+
+// APP_URL is the documented Cloud Run service URL injected at runtime (.env.example).
+// When unset, placeholder, or malformed, fail closed to localhost and 127.0.0.1 rather than broadening the allowlist.
+export function resolveAllowedHosts(env: NodeJS.ProcessEnv = process.env): string[] {
+  const hosts: string[] = [...BASE_ALLOWED_HOSTS];
+  const rawAppUrl = env.APP_URL?.trim();
+
+  if (rawAppUrl && rawAppUrl !== 'MY_APP_URL') {
+    try {
+      const parsed = new URL(rawAppUrl);
+      const hostname = parsed.hostname.trim().toLowerCase();
+      const isHttpProtocol = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+      const isExactHostname =
+        hostname.length > 0 &&
+        !hostname.startsWith('.') &&
+        !hostname.endsWith('.') &&
+        !hostname.includes('..') &&
+        !hostname.includes('*') &&
+        !hostname.includes('%');
+
+      if (isHttpProtocol && isExactHostname && !hosts.includes(hostname)) {
+        hosts.push(hostname);
+      }
+    } catch {
+      // Ignore malformed APP_URL values and keep the minimal loopback allowlist.
+    }
+  }
+
+  return hosts;
+}
+
 export default defineConfig(() => {
   return {
     test: {
@@ -76,7 +108,7 @@ export default defineConfig(() => {
       ],
     },
     server: {
-      allowedHosts: ['.run.app', 'localhost', '127.0.0.1'],
+      allowedHosts: resolveAllowedHosts(process.env),
       proxy: {
         '/api': {
           target: 'http://localhost:3000',

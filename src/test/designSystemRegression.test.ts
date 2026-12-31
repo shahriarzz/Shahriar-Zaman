@@ -425,6 +425,49 @@ describe('Design System Consolidation & Token Contracts', () => {
       // StatCard preserves MotionConfigContext override while using resolveReducedMotion fallback
       const statCardSrc = readSrc('src/components/ui/StatCard.tsx');
       expect(statCardSrc).toContain("motionConfig?.reducedMotion === 'always' || resolveReducedMotion(motionReduced)");
+
+      // 6. Obsolete count-up duration constant stays removed; DURATION.countUp (420ms) is canonical
+      const utilsSrc = readSrc('src/lib/utils.ts');
+      expect(utilsSrc).not.toContain('DEFAULT_COUNT_UP_DURATION_MS');
+
+      // 7. Components receiving resolved motion preferences require boolean (not boolean | null)
+      const booleanPropFiles = [
+        'src/components/calendar/CalendarDayDetailPanel.tsx',
+        'src/components/history/HistorySessionDetail.tsx',
+        'src/components/history/HistorySessionsSection.tsx',
+        'src/components/history/HistoryMonthlyReportsSection.tsx',
+        'src/components/manage/RoutineAssignmentCard.tsx',
+        'src/components/session/useSessionCompletion.ts',
+      ];
+      for (const rel of booleanPropFiles) {
+        const src = readSrc(rel);
+        expect(src, rel).toContain('shouldReduceMotion: boolean;');
+        expect(src, rel).not.toContain('shouldReduceMotion: boolean | null');
+      }
+
+      // 8. Intentional CSS-level motion exceptions in src/index.css are documented and reduced-motion guarded
+      const cssSrc = readSrc('src/index.css');
+      expect(cssSrc).toContain('.animate-stat-reveal');
+      expect(cssSrc).toContain('animation: gainlog-stat-reveal 160ms ease-out both;');
+      expect(cssSrc).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*\.animate-stat-reveal[\s\S]*animation: none;/);
+      expect(cssSrc).toContain('.session-active:has(input:focus) nav');
+      expect(cssSrc).toContain('transition: transform 0.2s, opacity 0.2s;');
+      expect(cssSrc).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*\.session-active:has\(input:focus\) nav[\s\S]*transition: none;/);
+
+      const designSystemSrc = readSrc('DESIGN_SYSTEM.md');
+      for (const componentName of [
+        'SessionExerciseCard',
+        'HistorySessionDetail',
+        'HistorySessionsSection',
+        'HistoryMonthlyReportsSection',
+        'RoutineAssignmentCard',
+        'BackupImportSection',
+        'DataMaintenanceSection',
+        '.animate-stat-reveal',
+        '.session-active:has(input:focus) nav',
+      ]) {
+        expect(designSystemSrc, componentName).toContain(componentName);
+      }
     });
 
     it('exports MOTION_CONFIG as the canonical preset object without unused entrance or stagger helpers', () => {

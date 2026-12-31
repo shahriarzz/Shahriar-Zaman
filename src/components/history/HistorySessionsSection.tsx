@@ -92,7 +92,7 @@ export interface HistorySessionsDisplayPreferences {
   unitSystem: UnitSystem;
   distanceUnit: DistanceUnit;
   unitLabel: string;
-  shouldReduceMotion: boolean | null;
+  shouldReduceMotion: boolean;
 }
 
 export interface HistorySessionsSectionProps {

@@ -42,7 +42,7 @@ export interface HistoryMonthlyReportsSectionProps {
   showMonthlyReports: boolean;
   unitSystem: UnitSystem;
   unitLabel: string;
-  shouldReduceMotion: boolean | null;
+  shouldReduceMotion: boolean;
   getStrengthTrendForRange: (currentRange: DateRange, comparisonRange: DateRange) => StrengthTrendInsight;
   onToggleShowMonthlyReports: () => void;
   onSelectMonthTab: (monthKey: string | null) => void;

@@ -78,7 +78,7 @@ export interface RoutineAssignmentCardProps {
   unitSystem: UnitSystem;
   distanceUnit: DistanceUnit;
   weightUnitLabel: string;
-  shouldReduceMotion: boolean | null;
+  shouldReduceMotion: boolean;
   onToggleSupersetSelect: (assignmentId: string) => void;
   onToggleExpand: (assignmentId: string) => void;
   onMove: (index: number, direction: 'up' | 'down') => void;

@@ -36,7 +36,7 @@ export interface HistorySessionDetailProps {
   exerciseIndex: Map<string, ExerciseIndexEntry>;
   unitSystem: UnitSystem;
   distanceUnit: DistanceUnit;
-  shouldReduceMotion: boolean | null;
+  shouldReduceMotion: boolean;
   onSelectExKey: (exKey: string | null) => void;
   onOpenExerciseFromSession: (normId: string) => void;
 }

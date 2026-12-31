@@ -51,7 +51,7 @@ export interface UseSessionCompletionContext {
   startTime: number | null;
   isSubmitting: boolean;
   isFinishing: boolean;
-  shouldReduceMotion: boolean | null;
+  shouldReduceMotion: boolean;
 }
 
 export interface UseSessionCompletionPersistence {
